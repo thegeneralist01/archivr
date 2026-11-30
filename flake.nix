@@ -107,10 +107,10 @@
           # new zipapp URL and paste the sri output into `hash`.
           ytDlp = pkgs.stdenv.mkDerivation {
             pname = "yt-dlp";
-            version = "2026.10.26";
+            version = "2026.11.23";
             src = pkgs.fetchurl {
-              url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp";
-              hash = "sha256-5R5p6JSJ8ZlTDxPTKkNC2j3bLPNIQvNkYDoGbbBa+/M=";
+              url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp";
+              hash = "sha256-6GZe1k1rkXJ3PoEviR+3B6DLHujZ70/BrLAMq+5MUlY=";
             };
             dontUnpack = true;
             nativeBuildInputs = [ pkgs.makeWrapper ];
