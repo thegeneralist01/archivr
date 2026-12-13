@@ -147,6 +147,7 @@ function makeItem(locator = '') {
     status: 'idle', error: null, jobUid: null, archiveId: null,
     // playlist probe state
     playlistProbeState: 'idle',  // 'idle' | 'probing' | 'done' | 'error'
+    playlistProbeError: null,    // server error message when playlistProbeState is 'error'
     playlistInfo: null,          // raw API response or null
     playlistItems: null,         // [{id, url, title, qualities, has_audio, quality}] or null
     playlistQuality: null,       // selected playlist-level quality string or null
@@ -720,7 +721,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     setItems(prev => prev.map(it =>
       it.id === id
         ? { ...it, locator: val, probeState: 'idle', probeQualities: null, probeHasAudio: false, quality: 'best',
-            playlistProbeState: 'idle', playlistInfo: null, playlistItems: null, playlistQuality: null, playlistExpanded: false }
+            playlistProbeState: 'idle', playlistProbeError: null, playlistInfo: null, playlistItems: null, playlistQuality: null, playlistExpanded: false }
         : it
     ))
 
@@ -756,17 +757,22 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           const result = await apiRef.current.probePlaylist(archiveIdRef.current, val.trim())
           setItems(prev => prev.map(it => {
             if (it.id !== id || it.locator !== val) return it // stale — locator changed again
+            const playlistItems = result.items.map(pi => ({ ...pi, quality: null }))
+            // Audio-only playlist (YouTube Music, Spotify): nothing to choose, preselect audio
+            const audioOnly = playlistItems.length > 0 && playlistItems.every(pi => pi.qualities.length === 0 && pi.has_audio)
             return {
               ...it,
               playlistProbeState: 'done',
               playlistInfo: result,
-              playlistItems: result.items.map(pi => ({ ...pi, quality: null })),
-              playlistQuality: null,
+              playlistItems: audioOnly ? applyPlaylistQuality('audio', playlistItems) : playlistItems,
+              playlistQuality: audioOnly ? 'audio' : null,
             }
           }))
-        } catch {
+        } catch (error) {
           setItems(prev => prev.map(it =>
-            it.id === id ? { ...it, playlistProbeState: 'error' } : it
+            it.id === id && it.locator === val
+              ? { ...it, playlistProbeState: 'error', playlistProbeError: error.message || null }
+              : it
           ))
         }
       }, 800)
@@ -1335,6 +1341,9 @@ function CaptureRow({ item, autoFocus, onLocatorChange, onQualityChange, onRemov
       </div>
       {item.error && (
         <p className="capture-row-error">{item.error}</p>
+      )}
+      {isPlaylistSource(item.locator) && item.playlistProbeState === 'error' && item.playlistProbeError && (
+        <p className="capture-row-error">{item.playlistProbeError}</p>
       )}
       {isPlaylistSource(item.locator) && item.playlistProbeState === 'done' && item.playlistExpanded ? (
         <div className="capture-playlist-items">
