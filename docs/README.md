@@ -30,3 +30,4 @@ Repository-wide documentation. Each module also documents itself in its own `REA
 ## Branding
 
 [`branding/`](branding/) holds the logo, banner and favicon assets and the [style guide](branding/style-guide.html).
+
