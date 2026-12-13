@@ -21,15 +21,18 @@ pub fn routes() -> Router<AppState> {
             "/api/auth/sessions",
             get(list_sessions).delete(revoke_other_sessions),
         )
-        .route("/api/auth/sessions/:handle", delete(revoke_session))
-        .route("/api/admin/users/:uid/password", post(admin_reset_password))
+        .route("/api/auth/sessions/{handle}", delete(revoke_session))
         .route(
-            "/api/admin/users/:uid/sessions",
+            "/api/admin/users/{uid}/password",
+            post(admin_reset_password),
+        )
+        .route(
+            "/api/admin/users/{uid}/sessions",
             delete(admin_revoke_sessions),
         )
-        .route("/api/admin/users/:uid/tokens", get(admin_list_tokens))
+        .route("/api/admin/users/{uid}/tokens", get(admin_list_tokens))
         .route(
-            "/api/admin/users/:uid/tokens/:token_uid",
+            "/api/admin/users/{uid}/tokens/{token_uid}",
             delete(admin_revoke_token),
         )
 }

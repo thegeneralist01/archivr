@@ -14,9 +14,9 @@ use crate::routes::{ApiError, AppState};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/admin/users/:uid", delete(admin_delete_user))
+        .route("/api/admin/users/{uid}", delete(admin_delete_user))
         .route(
-            "/api/admin/roles/:slug",
+            "/api/admin/roles/{slug}",
             patch(admin_rename_role).delete(admin_delete_role),
         )
 }

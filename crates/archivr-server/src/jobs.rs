@@ -17,7 +17,7 @@ use crate::routes::{ApiError, AppState, AuthUser, ROLE_ADMIN, ROLE_USER, mounted
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(
-        "/api/archives/:archive_id/capture_jobs",
+        "/api/archives/{archive_id}/capture_jobs",
         get(list_capture_jobs_handler),
     )
 }

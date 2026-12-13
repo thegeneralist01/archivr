@@ -258,43 +258,43 @@ pub fn app_with_state(state: AppState) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/api/archives", get(list_archives))
-        .route("/api/archives/:archive_id/entries", get(list_entries))
+        .route("/api/archives/{archive_id}/entries", get(list_entries))
         .route(
-            "/api/archives/:archive_id/entries/search",
+            "/api/archives/{archive_id}/entries/search",
             get(search_entries_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid",
+            "/api/archives/{archive_id}/entries/{entry_uid}",
             get(entry_detail)
                 .patch(patch_entry_handler)
                 .delete(delete_entry_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/children",
+            "/api/archives/{archive_id}/entries/{entry_uid}/children",
             get(list_entry_children),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/children/order",
+            "/api/archives/{archive_id}/entries/{entry_uid}/children/order",
             put(reorder_entry_children_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/artifacts/:artifact_index",
+            "/api/archives/{archive_id}/entries/{entry_uid}/artifacts/{artifact_index}",
             get(serve_artifact),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/artifacts/:artifact_index/media-token",
+            "/api/archives/{archive_id}/entries/{entry_uid}/artifacts/{artifact_index}/media-token",
             post(issue_media_token),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/rearchive",
+            "/api/archives/{archive_id}/entries/{entry_uid}/rearchive",
             post(rearchive_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/thread-title",
+            "/api/archives/{archive_id}/entries/{entry_uid}/thread-title",
             post(generate_thread_title_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/summary",
+            "/api/archives/{archive_id}/entries/{entry_uid}/summary",
             get(entry_summary_handler)
                 .post(request_entry_summary_handler)
                 .put(put_entry_summary_handler),
@@ -304,61 +304,61 @@ pub fn app_with_state(state: AppState) -> Router {
             get(transcription_engines_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/favicon",
+            "/api/archives/{archive_id}/entries/{entry_uid}/favicon",
             get(serve_entry_favicon),
         )
-        .route("/api/archives/:archive_id/blobs/:sha256", get(serve_blob))
-        .route("/api/archives/:archive_id/runs", get(list_runs))
+        .route("/api/archives/{archive_id}/blobs/{sha256}", get(serve_blob))
+        .route("/api/archives/{archive_id}/runs", get(list_runs))
         .route("/api/captures/options", get(capture_options_handler))
         .route(
-            "/api/archives/:archive_id/captures",
+            "/api/archives/{archive_id}/captures",
             post(capture_handler).layer(DefaultBodyLimit::max(MAX_CAPTURE_REQUEST_BYTES)),
         )
         .route(
-            "/api/archives/:archive_id/captures/text/title",
+            "/api/archives/{archive_id}/captures/text/title",
             post(generate_text_title_handler)
                 .layer(DefaultBodyLimit::max(MAX_TEXT_CAPTURE_REQUEST_BYTES)),
         )
         .route(
-            "/api/archives/:archive_id/captures/text",
+            "/api/archives/{archive_id}/captures/text",
             post(capture_text_handler).layer(DefaultBodyLimit::max(MAX_TEXT_CAPTURE_REQUEST_BYTES)),
         )
         .route(
-            "/api/archives/:archive_id/uploads",
+            "/api/archives/{archive_id}/uploads",
             post(upload_handler)
                 .delete(delete_upload_handler)
                 .layer(DefaultBodyLimit::max(10 * 1024 * 1024 * 1024)),
         )
         .route(
-            "/api/archives/:archive_id/captures/probe",
+            "/api/archives/{archive_id}/captures/probe",
             get(probe_handler),
         )
         .route(
-            "/api/archives/:archive_id/captures/probe-playlist",
+            "/api/archives/{archive_id}/captures/probe-playlist",
             post(probe_playlist_handler),
         )
         .route(
-            "/api/archives/:archive_id/capture_jobs/:job_uid",
+            "/api/archives/{archive_id}/capture_jobs/{job_uid}",
             get(get_capture_job_handler),
         )
         .route(
-            "/api/archives/:archive_id/tags",
+            "/api/archives/{archive_id}/tags",
             get(list_tags).post(create_tag_handler),
         )
         .route(
-            "/api/archives/:archive_id/tags/:tag_uid",
+            "/api/archives/{archive_id}/tags/{tag_uid}",
             patch(patch_tag_handler).delete(delete_tag_handler),
         )
         .route(
-            "/api/archives/:archive_id/tags/:tag_uid/move",
+            "/api/archives/{archive_id}/tags/{tag_uid}/move",
             post(move_tag_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/tags",
+            "/api/archives/{archive_id}/entries/{entry_uid}/tags",
             get(list_entry_tags).post(assign_entry_tag_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/tags/:tag_uid",
+            "/api/archives/{archive_id}/entries/{entry_uid}/tags/{tag_uid}",
             delete(remove_entry_tag_handler),
         )
         .route(
@@ -373,7 +373,7 @@ pub fn app_with_state(state: AppState) -> Router {
             axum::routing::get(list_tokens).post(create_token),
         )
         .route(
-            "/api/auth/tokens/:token_uid",
+            "/api/auth/tokens/{token_uid}",
             axum::routing::delete(delete_token),
         )
         .route(
@@ -381,15 +381,15 @@ pub fn app_with_state(state: AppState) -> Router {
             get(admin_list_users).post(admin_create_user),
         )
         .route(
-            "/api/admin/users/:uid/status",
+            "/api/admin/users/{uid}/status",
             axum::routing::patch(admin_set_user_status),
         )
         .route(
-            "/api/admin/users/:uid/roles",
+            "/api/admin/users/{uid}/roles",
             axum::routing::post(admin_assign_role),
         )
         .route(
-            "/api/admin/users/:uid/roles/:role_slug",
+            "/api/admin/users/{uid}/roles/{role_slug}",
             axum::routing::delete(admin_remove_role),
         )
         .route(
@@ -411,33 +411,33 @@ pub fn app_with_state(state: AppState) -> Router {
             get(list_cookie_rules_handler).post(create_cookie_rule_handler),
         )
         .route(
-            "/api/admin/cookie-rules/:rule_uid",
+            "/api/admin/cookie-rules/{rule_uid}",
             patch(update_cookie_rule_handler).delete(delete_cookie_rule_handler),
         )
         .route(
-            "/api/archives/:archive_id/collections",
+            "/api/archives/{archive_id}/collections",
             get(list_collections_handler).post(create_collection_handler),
         )
         .route(
-            "/api/archives/:archive_id/collections/:coll_uid",
+            "/api/archives/{archive_id}/collections/{coll_uid}",
             get(get_collection_handler)
                 .patch(patch_collection_handler)
                 .delete(delete_collection_handler),
         )
         .route(
-            "/api/archives/:archive_id/collections/:coll_uid/entries",
+            "/api/archives/{archive_id}/collections/{coll_uid}/entries",
             post(add_entry_to_collection_handler),
         )
         .route(
-            "/api/archives/:archive_id/collections/:coll_uid/entries/:entry_uid",
+            "/api/archives/{archive_id}/collections/{coll_uid}/entries/{entry_uid}",
             delete(remove_entry_from_collection_handler).patch(update_entry_visibility_handler),
         )
         .route(
-            "/api/archives/:archive_id/entries/:entry_uid/collections",
+            "/api/archives/{archive_id}/entries/{entry_uid}/collections",
             get(list_entry_collections_handler),
         )
         .route(
-            "/api/archives/:archive_id/blob-cleanup",
+            "/api/archives/{archive_id}/blob-cleanup",
             get(blob_cleanup_scan_handler).delete(blob_cleanup_delete_handler),
         )
         .route("/api/util/resolve-tco", post(resolve_tco_handler))

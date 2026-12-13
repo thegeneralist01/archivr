@@ -50,12 +50,12 @@ const ADMIN_ROUTES: Route[] = [
   { method: "DELETE", path: `/api/archives/${ARCHIVE_ID}/blob-cleanup` },
 ];
 
-/** `/api/admin/users/:uid/status` -> `/api/admin/users/{}/status` (also maps our dummy ids). */
+/** `/api/admin/users/{uid}/status` -> `/api/admin/users/{}/status` (also maps our dummy ids). */
 const DUMMY_SEGMENTS = new Set([UID, "tok_dummy", ROLE, "rule_dummy", "user", ARCHIVE_ID]);
 const template = (p: string) =>
   p
     .split("/")
-    .map((seg) => (seg.startsWith(":") || DUMMY_SEGMENTS.has(seg) ? "{}" : seg))
+    .map((seg) => (/^\{[^{}]+\}$/.test(seg) || DUMMY_SEGMENTS.has(seg) ? "{}" : seg))
     .join("/");
 
 /** Route templates declared in the Rust sources, when the source tree sits next to the binary. */
@@ -67,7 +67,7 @@ function adminRoutesInSource(): string[] | null {
   const found = new Set<string>();
   for (const file of readdirSync(src).filter((f) => f.endsWith(".rs"))) {
     const text = readFileSync(join(src, file), "utf8");
-    for (const m of text.matchAll(/\.route\(\s*"(\/api\/(?:admin\/[^"]*|archives\/:archive_id\/(?:info|blob-cleanup)))"/g)) {
+    for (const m of text.matchAll(/\.route\(\s*"(\/api\/(?:admin\/[^"]*|archives\/\{archive_id\}\/(?:info|blob-cleanup)))"/g)) {
       found.add(template(m[1]!));
     }
   }
