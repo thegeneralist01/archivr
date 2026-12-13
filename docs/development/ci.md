@@ -8,8 +8,9 @@ tower crates) share a group, so a major bump arrives as one pull request per dir
 ## `ci.yml`
 
 Runs on every pull request, every push to `master` and on manual dispatch. Pull requests run only the jobs whose
-inputs changed; pushes to `master` and manual runs run every job. Branch protection should require the single
-**CI result** job, which fails if any selected job failed or was cancelled.
+inputs changed; pushes to `master` and manual runs run every job. The single **CI result** job summarises the run:
+it fails if any selected job failed or was cancelled. `master` does not require it, because commits pushed by
+workflows (dependency hashes, yt-dlp bumps) never start CI on their own; check it before merging.
 
 | Job | Runs when these change | Checks |
 | --- | --- | --- |
@@ -32,6 +33,6 @@ lists them.
 | Workflow | Trigger | Effect |
 | --- | --- | --- |
 | `release-extension.yml` | tag `extension-vX.Y.Z` | Verifies the tag matches `manifest.json` and `package.json`, runs the full extension suite and drafts a GitHub release with the ZIP. See the [extension release checklist](../../apps/extension/docs/release.md). |
-| `update-frontend-deps-hash.yml` | pull request or push to `master` touching `apps/web/bun.lock` or `apps/web/package.json`; manual | Recomputes the per-system `frontendDepsHash` values in `flake.nix` on native runners. On a same-repository pull request it commits them to the PR branch and re-dispatches `ci.yml` for the new head; on `master` it opens a PR. |
+| `update-frontend-deps-hash.yml` | pull request or push to `master` touching `apps/web/bun.lock` or `apps/web/package.json`; manual | Recomputes the per-system `frontendDepsHash` values in `flake.nix` on native runners, commits changed values to the triggering branch (a same-repository PR branch or `master`) and dispatches `ci.yml` for that commit. |
 | `update-ytdlp.yml` | weekly (Monday 06:00 UTC); manual | Bumps the pinned yt-dlp release in `flake.nix` and opens a PR. |
 | `labeler.yml` | pull request from a branch of this repository, opened or updated | Applies `area/*` labels from [`.github/labeler.yml`](../../.github/labeler.yml). |

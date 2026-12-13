@@ -2,10 +2,10 @@ name: Update frontend deps hash
 
 # flake.nix pins the bun-installed node_modules (a fixed-output derivation) with one
 # frontendDepsHash per system, because bun installs platform-specific native binaries.
-# This recomputes every hash on a native runner. On a same-repository pull request
-# (including Dependabot's) it commits the new hashes to the PR branch and re-dispatches
-# CI for the new head, because pushes made with GITHUB_TOKEN start no workflows. On
-# master it opens a follow-up pull request instead.
+# This recomputes every hash on a native runner and commits changed hashes to the
+# branch that triggered it: the pull request branch (same-repository PRs, Dependabot's
+# included) or master. Pushes made with GITHUB_TOKEN start no workflows, so it then
+# dispatches CI for the new commit.
 
 on:
   pull_request:
@@ -93,7 +93,6 @@ jobs:
     permissions:
       actions: write
       contents: write
-      pull-requests: write
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,10 +128,10 @@ jobs:
           echo "systems=${changed[*]:-}" >> "$GITHUB_OUTPUT"
           git diff --stat
 
-      - name: Commit to the pull request branch
-        if: github.event_name == 'pull_request' && steps.rewrite.outputs.systems != ''
+      - name: Commit and push
+        if: steps.rewrite.outputs.systems != ''
         env:
-          BRANCH: ${{ github.head_ref }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
           SYSTEMS: ${{ steps.rewrite.outputs.systems }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -140,18 +139,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "fix(flake): update frontendDepsHash (${SYSTEMS})"
+          # The branch may have moved while the hashes were computed.
+          git pull --rebase origin "$BRANCH"
           git push origin "HEAD:${BRANCH}"
           gh workflow run ci.yml --ref "$BRANCH"
-
-      - name: Open pull request
-        if: github.event_name != 'pull_request' && steps.rewrite.outputs.systems != ''
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
-        with:
-          branch: auto/frontend-deps-hash
-          delete-branch: true
-          commit-message: "fix(flake): update frontendDepsHash (${{ steps.rewrite.outputs.systems }})"
-          title: "fix(flake): update frontendDepsHash (${{ steps.rewrite.outputs.systems }})"
-          body: |
-            Automated update of the per-system `frontendDepsHash` in `flake.nix`, computed by building
-            `.#frontend-deps` on a native runner for each system. Changed: `${{ steps.rewrite.outputs.systems }}`.
-          labels: dependencies
