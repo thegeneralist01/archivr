@@ -34,4 +34,4 @@ lists them.
 | `release-extension.yml` | tag `extension-vX.Y.Z` | Verifies the tag matches `manifest.json` and `package.json`, runs the full extension suite and drafts a GitHub release with the ZIP. See the [extension release checklist](../../apps/extension/docs/release.md). |
 | `update-frontend-deps-hash.yml` | pull request or push to `master` touching `apps/web/bun.lock` or `apps/web/package.json`; manual | Recomputes the per-system `frontendDepsHash` values in `flake.nix` on native runners. On a same-repository pull request it commits them to the PR branch and re-dispatches `ci.yml` for the new head; on `master` it opens a PR. |
 | `update-ytdlp.yml` | weekly (Monday 06:00 UTC); manual | Bumps the pinned yt-dlp release in `flake.nix` and opens a PR. |
-| `labeler.yml` | pull request opened or updated | Applies `area/*` labels from [`.github/labeler.yml`](../../.github/labeler.yml). |
+| `labeler.yml` | pull request from a branch of this repository, opened or updated | Applies `area/*` labels from [`.github/labeler.yml`](../../.github/labeler.yml). |
