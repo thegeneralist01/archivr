@@ -996,7 +996,11 @@ mod tests {
 
     fn read_zip_entry(file: std::fs::File, suffix: &str) -> String {
         let mut archive = zip::ZipArchive::new(file).unwrap();
-        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.map(std::borrow::Cow::into_owned))
+            .collect::<Result<_, _>>()
+            .unwrap();
         let name = names
             .iter()
             .find(|n| n.ends_with(suffix))
@@ -1066,7 +1070,11 @@ mod tests {
         let (file, _, filename, _) = export.open().unwrap();
         assert!(filename.ends_with(".zip"));
         let archive = zip::ZipArchive::new(file).unwrap();
-        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.map(std::borrow::Cow::into_owned))
+            .collect::<Result<_, _>>()
+            .unwrap();
         assert!(
             names
                 .iter()
