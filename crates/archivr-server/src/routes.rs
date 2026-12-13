@@ -2529,15 +2529,14 @@ async fn probe_playlist_handler(
     };
     let cookies = capture::resolve_cookies_for_url(&cookie_rules, &canonical_url);
     // Shell out to yt-dlp in a blocking task.
-    let result = tokio::task::spawn_blocking(move || {
-        downloader::ytdlp::probe_playlist_qualities(&canonical_url, &cookies)
-    })
-    .await
-    .map_err(|_| ApiError::internal("probe-playlist task panicked"))?
-    .map_err(|e| ApiError {
-        status: StatusCode::BAD_GATEWAY,
-        message: format!("playlist probe failed: {e:#}"),
-    })?;
+    let result =
+        tokio::task::spawn_blocking(move || capture::probe_playlist(&canonical_url, &cookies))
+            .await
+            .map_err(|_| ApiError::internal("probe-playlist task panicked"))?
+            .map_err(|e| ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                message: format!("playlist probe failed: {e:#}"),
+            })?;
     Ok(Json(result))
 }
 

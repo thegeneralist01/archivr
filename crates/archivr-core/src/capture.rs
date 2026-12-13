@@ -713,6 +713,28 @@ pub fn locator_to_playlist_url(locator: &str) -> Option<String> {
     }
 }
 
+/// Playlist sources whose items are always captured audio-only.
+fn is_audio_playlist_source(source: &Source) -> bool {
+    matches!(
+        source,
+        Source::YouTubeMusicPlaylist | Source::SpotifyAlbum | Source::SpotifyPlaylist
+    )
+}
+
+/// Pre-capture probe of a URL from [`locator_to_playlist_url`]: per-item video
+/// qualities for video playlists and channels; the fast flat listing for
+/// audio-only playlists, whose items are always captured as audio.
+pub fn probe_playlist(
+    url: &str,
+    cookies: &HashMap<String, String>,
+) -> Result<downloader::ytdlp::PlaylistProbeResult> {
+    if is_audio_playlist_source(&determine_source(url)) {
+        downloader::ytdlp::probe_audio_playlist(url, cookies)
+    } else {
+        downloader::ytdlp::probe_playlist_qualities(url, cookies)
+    }
+}
+
 fn hash_exists(hash: &str, file_extension: &str, store_path: &Path) -> Result<bool> {
     let path = store_path.join(raw_relative_path_from_hash(hash, file_extension)?);
     Ok(path.exists())
@@ -1481,10 +1503,7 @@ pub fn perform_capture(
             (e.id, std::collections::HashSet::new())
         };
 
-        let is_audio = matches!(
-            source,
-            Source::YouTubeMusicPlaylist | Source::SpotifyAlbum | Source::SpotifyPlaylist
-        );
+        let is_audio = is_audio_playlist_source(&source);
         let child_quality: Option<&str> = if is_audio { Some("audio") } else { quality };
         let child_entity_kind = if is_audio { "music" } else { "video" };
 

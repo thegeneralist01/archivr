@@ -1199,6 +1199,8 @@ select {
   font-size: 12px;
   color: var(--accent);
   line-height: 1.45;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 /* ── Text-capture row ───────────────────────────────────────────────────

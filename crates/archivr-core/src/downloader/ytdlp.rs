@@ -1094,46 +1094,9 @@ fn normalize_item_url(entry: &serde_json::Value, id: &str, container_url: &str) 
 /// container with reliable top-level `title` / `uploader` fields plus an
 /// `entries` array of shallow per-item objects.
 ///
-/// Returns an error if yt-dlp fails, the output is not valid JSON, or
-/// the root `_type` is not `"playlist"`.
+/// Returns an error if yt-dlp produced no playlist JSON (see [`playlist_json_from_output`]).
 pub fn fetch_playlist_info(url: &str, cookies: &HashMap<String, String>) -> Result<PlaylistInfo> {
-    let ytdlp = resolve_yt_dlp();
-
-    let cookie_file: Option<PathBuf> = if !cookies.is_empty() {
-        let domain = domain_from_url(url);
-        let p =
-            std::env::temp_dir().join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
-        write_netscape_cookie_file(cookies, &domain, &p)
-            .context("failed to write yt-dlp cookie file")?;
-        Some(p)
-    } else {
-        None
-    };
-
-    let mut cmd = yt_dlp_command(&ytdlp);
-    cmd.arg("-J").arg("--flat-playlist");
-    if let Some(cf) = &cookie_file {
-        cmd.arg("--cookies").arg(cf);
-    }
-    cmd.arg(url);
-
-    let out = cmd.output();
-    if let Some(cf) = &cookie_file {
-        let _ = std::fs::remove_file(cf);
-    }
-    let out = out.with_context(|| format!("failed to spawn {}", ytdlp.display()))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        bail!("yt-dlp -J --flat-playlist failed for {url}: {stderr}");
-    }
-
-    let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).context("yt-dlp -J output is not valid JSON")?;
-
-    let ty = json.get("_type").and_then(|v| v.as_str()).unwrap_or("");
-    if ty != "playlist" {
-        bail!("yt-dlp output _type is {ty:?}, expected \"playlist\"");
-    }
+    let json = run_playlist_json(url, cookies, true)?;
 
     let playlist_id = json
         .get("id")
@@ -1202,43 +1165,7 @@ pub fn probe_playlist_qualities(
     url: &str,
     cookies: &HashMap<String, String>,
 ) -> Result<PlaylistProbeResult> {
-    let ytdlp = resolve_yt_dlp();
-
-    let cookie_file: Option<PathBuf> = if !cookies.is_empty() {
-        let domain = domain_from_url(url);
-        let p =
-            std::env::temp_dir().join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
-        write_netscape_cookie_file(cookies, &domain, &p)
-            .context("failed to write yt-dlp cookie file")?;
-        Some(p)
-    } else {
-        None
-    };
-
-    let mut cmd = yt_dlp_command(&ytdlp);
-    cmd.arg("-J"); // full metadata — NOT --flat-playlist
-    if let Some(cf) = &cookie_file {
-        cmd.arg("--cookies").arg(cf);
-    }
-    cmd.arg(url);
-
-    let out = cmd.output();
-    if let Some(cf) = &cookie_file {
-        let _ = std::fs::remove_file(cf);
-    }
-    let out = out.with_context(|| format!("failed to spawn {}", ytdlp.display()))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        bail!("yt-dlp -J failed for {url}: {stderr}");
-    }
-
-    let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).context("yt-dlp -J output is not valid JSON")?;
-
-    let ty = json.get("_type").and_then(|v| v.as_str()).unwrap_or("");
-    if ty != "playlist" {
-        bail!("yt-dlp output _type is {ty:?}, expected \"playlist\"");
-    }
+    let json = run_playlist_json(url, cookies, false)?;
 
     let playlist_id = json
         .get("id")
@@ -1304,20 +1231,175 @@ pub fn probe_playlist_qualities(
     })
 }
 
+/// Probe result for a playlist whose items are always captured as audio
+/// (YouTube Music, Spotify), built from the fast flat listing.
+///
+/// Per-item video formats are irrelevant there, and the full `-J` probe costs
+/// one extraction per track (about 1.5 minutes for 100 tracks).
+pub fn probe_audio_playlist(
+    url: &str,
+    cookies: &HashMap<String, String>,
+) -> Result<PlaylistProbeResult> {
+    let info = fetch_playlist_info(url, cookies)?;
+    Ok(PlaylistProbeResult {
+        playlist_id: info.playlist_id,
+        title: info.title,
+        uploader: info.uploader,
+        items: info
+            .items
+            .into_iter()
+            .map(|item| PlaylistItemProbe {
+                id: item.id,
+                url: item.url,
+                title: item.title,
+                qualities: Vec::new(),
+                has_audio: true,
+            })
+            .collect(),
+    })
+}
+
+/// Runs `yt-dlp -J [--flat-playlist] <url>` and returns the playlist JSON.
+fn run_playlist_json(
+    url: &str,
+    cookies: &HashMap<String, String>,
+    flat: bool,
+) -> Result<serde_json::Value> {
+    let ytdlp = resolve_yt_dlp();
+
+    let cookie_file: Option<PathBuf> = if !cookies.is_empty() {
+        let domain = domain_from_url(url);
+        let p =
+            std::env::temp_dir().join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
+        write_netscape_cookie_file(cookies, &domain, &p)
+            .context("failed to write yt-dlp cookie file")?;
+        Some(p)
+    } else {
+        None
+    };
+
+    let mut cmd = yt_dlp_command(&ytdlp);
+    cmd.arg("-J");
+    if flat {
+        cmd.arg("--flat-playlist");
+    }
+    if let Some(cf) = &cookie_file {
+        cmd.arg("--cookies").arg(cf);
+    }
+    cmd.arg(url);
+
+    let out = cmd.output();
+    if let Some(cf) = &cookie_file {
+        let _ = std::fs::remove_file(cf);
+    }
+    let out = out.with_context(|| format!("failed to spawn {}", ytdlp.display()))?;
+    playlist_json_from_output(url, out.status.success(), &out.stdout, &out.stderr)
+}
+
+/// Parses `yt-dlp -J` playlist output.
+///
+/// yt-dlp exits non-zero when any entry fails (e.g. "Video unavailable") but
+/// still prints the whole playlist with that entry as `null`. Such output is
+/// accepted, so one dead item cannot block the whole playlist; the failure is
+/// only fatal when no playlist JSON came back.
+fn playlist_json_from_output(
+    url: &str,
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<serde_json::Value> {
+    let errors = || yt_dlp_errors(&String::from_utf8_lossy(stderr));
+    let json: serde_json::Value = match serde_json::from_slice(stdout) {
+        Ok(json) => json,
+        Err(_) if !success => bail!("yt-dlp failed for {url}: {}", errors()),
+        Err(e) => return Err(e).context("yt-dlp -J output is not valid JSON"),
+    };
+
+    let ty = json.get("_type").and_then(|v| v.as_str()).unwrap_or("");
+    if ty != "playlist" {
+        if !success {
+            bail!("yt-dlp failed for {url}: {}", errors());
+        }
+        bail!("yt-dlp output _type is {ty:?}, expected \"playlist\"");
+    }
+    if !success {
+        eprintln!(
+            "warn: yt-dlp reported errors for {url}; using the playlist entries it returned: {}",
+            errors()
+        );
+    }
+    Ok(json)
+}
+
+/// The `ERROR:` lines of yt-dlp stderr, or the whole trimmed stderr when it has none
+/// (it also carries warnings such as the outdated-version notice).
+fn yt_dlp_errors(stderr: &str) -> String {
+    let errors: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("ERROR:"))
+        .collect();
+    if errors.is_empty() {
+        stderr.trim().to_owned()
+    } else {
+        errors.join("\n")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         STATE_DIR_ENV, SUBTITLE_FALLBACK_LANGS, SUBTITLE_FORMAT_SELECTOR, SubtitleKind,
         SubtitleRequest, YT_DLP_ENV, YT_DLP_FORCE_ENV, available_video_heights,
         collect_staged_outputs, has_audio_track, media_download_args, plan_subtitle_request,
-        quality_format, refresh_yt_dlp, resolve_yt_dlp, resolve_yt_dlp_uncached, run_with_timeout,
-        should_retry_media_only, state_dir, subtitle_only_args, yt_dlp_command_with,
+        playlist_json_from_output, quality_format, refresh_yt_dlp, resolve_yt_dlp,
+        resolve_yt_dlp_uncached, run_with_timeout, should_retry_media_only, state_dir,
+        subtitle_only_args, yt_dlp_command_with,
     };
     use crate::downloader::js_runtime::{DENO_ENV, JS_RUNTIME_ENV, JsRuntime, JsRuntimeKind};
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::MutexGuard;
     use std::time::Duration;
+
+    const PLAYLIST_STDERR: &[u8] =
+        b"WARNING: Your yt-dlp version (2026.03.17) is older than 90 days!\n\
+        ERROR: [youtube] c3SMAfJpi14: Video unavailable\n\
+        ERROR: [youtube] bUxpBGV6Wsc: Video unavailable\n";
+
+    #[test]
+    fn playlist_json_accepts_failed_exit_with_partial_playlist() {
+        let stdout = br#"{"_type": "playlist", "id": "PL1", "entries": [null, {"id": "a"}]}"#;
+        let json = playlist_json_from_output("https://x", false, stdout, PLAYLIST_STDERR)
+            .expect("a playlist with unavailable entries must still be usable");
+        assert_eq!(json["id"], "PL1");
+        assert_eq!(json["entries"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn playlist_json_failed_exit_without_output_reports_only_error_lines() {
+        let err = playlist_json_from_output("https://x", false, b"", PLAYLIST_STDERR)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "yt-dlp failed for https://x: ERROR: [youtube] c3SMAfJpi14: Video unavailable\n\
+             ERROR: [youtube] bUxpBGV6Wsc: Video unavailable"
+        );
+    }
+
+    #[test]
+    fn playlist_json_rejects_non_playlist_output() {
+        let video = br#"{"_type": "video", "id": "a"}"#;
+        let err = playlist_json_from_output("https://x", true, video, b"")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expected \"playlist\""), "{err}");
+        let err = playlist_json_from_output("https://x", false, video, b"ERROR: boom\n")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "yt-dlp failed for https://x: ERROR: boom");
+    }
 
     /// Clears every env var the resolvers read and hands back the shared serialising guard.
     fn env_guard() -> MutexGuard<'static, ()> {
