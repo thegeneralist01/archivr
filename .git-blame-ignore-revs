@@ -1,0 +1,5 @@
+# Revisions that only reformat code. Use with:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: apply cargo fmt across the workspace
+a2e52c2e7bc74c86995f984c265cf5d19d6afa6b
