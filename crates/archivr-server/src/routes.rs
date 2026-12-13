@@ -835,7 +835,7 @@ async fn request_entry_summary_handler(
             )
             .map(|_| ())
         };
-        if let Err(e) = run() {
+        if let Err(e) = catch_job_panic("summary", &summary_uid_bg, run) {
             eprintln!("warn: summary {summary_uid_bg}: {e:#}");
             record_background_summary_failure(&archive_path, &summary_uid_bg, &e);
         }
@@ -934,6 +934,26 @@ async fn transcription_engines_handler(
 ) -> Result<Json<Vec<archivr_core::transcriber::TranscriberInfo>>, ApiError> {
     auth_user.require_role(ROLE_USER)?;
     Ok(Json(archivr_core::transcriber::available_transcribers()))
+}
+
+/// Runs the body of a detached background job, converting a panic into an error so
+/// the caller's failure path still marks the job (and its run or summary) failed.
+/// A panic would otherwise end the task silently and leave the row `running` until
+/// the next restart. The default panic hook has already printed the panic location.
+fn catch_job_panic<T>(
+    kind: &str,
+    uid: &str,
+    job: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        eprintln!("warn: {kind} {uid}: worker panicked: {message}");
+        Err(anyhow::anyhow!("internal error: worker panicked: {message}"))
+    })
 }
 
 fn record_background_summary_failure(
@@ -1892,13 +1912,13 @@ async fn capture_handler(
             }
         };
         database::update_capture_job_status(&conn, &job_uid_bg, "running", None, None, None).ok();
-        match capture::perform_capture(
+        match catch_job_panic("capture job", &job_uid_bg, || capture::perform_capture(
             &archive_paths,
             &locator,
             Some(&archive_id_bg),
             quality.as_deref(),
             &capture_config,
-        ) {
+        )) {
             Ok(result) => {
                 let mut notes_map = serde_json::Map::new();
                 if result.ublock_skipped {
@@ -1944,15 +1964,7 @@ async fn capture_handler(
                 }
             }
             Err(e) => {
-                database::update_capture_job_status(
-                    &conn,
-                    &job_uid_bg,
-                    "failed",
-                    None,
-                    Some(&format!("{e:#}")),
-                    None,
-                )
-                .ok();
+                database::fail_capture_job_and_run(&conn, &job_uid_bg, &format!("{e:#}")).ok();
                 // Failed captures never move the file into the raw store,
                 // so clean up the staged upload here rather than waiting
                 // for the next startup or periodic prune.
@@ -2031,14 +2043,16 @@ async fn capture_text_handler(
         };
         database::update_capture_job_status(&conn, &job_uid_bg, "running", None, None, None).ok();
 
-        match capture::perform_text_capture_for_job(
-            &archive_paths,
-            &title,
-            &text_body,
-            &mime_str,
-            Some(&archive_id_bg),
-            Some(&job_uid_bg),
-        ) {
+        match catch_job_panic("capture job", &job_uid_bg, || {
+            capture::perform_text_capture_for_job(
+                &archive_paths,
+                &title,
+                &text_body,
+                &mime_str,
+                Some(&archive_id_bg),
+                Some(&job_uid_bg),
+            )
+        }) {
             Ok(result) => {
                 let job_status = if result.status == "completed" {
                     "completed"
@@ -2056,15 +2070,7 @@ async fn capture_text_handler(
                 .ok();
             }
             Err(e) => {
-                database::update_capture_job_status(
-                    &conn,
-                    &job_uid_bg,
-                    "failed",
-                    None,
-                    Some(&format!("{e:#}")),
-                    None,
-                )
-                .ok();
+                database::fail_capture_job_and_run(&conn, &job_uid_bg, &format!("{e:#}")).ok();
             }
         }
     });
@@ -2296,7 +2302,9 @@ async fn rearchive_handler(
             }
         };
         database::update_capture_job_status(&conn, &job_uid_bg, "running", None, None, None).ok();
-        match capture::perform_rearchive(&archive_paths, &entry_uid, &capture_config) {
+        match catch_job_panic("rearchive job", &job_uid_bg, || {
+            capture::perform_rearchive(&archive_paths, &entry_uid, &capture_config)
+        }) {
             Ok(result) => {
                 if result.status == "completed" {
                     database::update_capture_job_status(
@@ -4111,6 +4119,27 @@ async fn resolve_tco_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catch_job_panic_turns_panics_into_errors() {
+        assert_eq!(catch_job_panic("capture job", "job_1", || Ok(7)).unwrap(), 7);
+
+        // The reported panic: a byte-index slice inside a multi-byte character.
+        let err = catch_job_panic("capture job", "job_1", || -> anyhow::Result<()> {
+            let s = std::hint::black_box("眼");
+            let _ = &s[..1];
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("is not a char boundary"), "{err:#}");
+
+        let err = catch_job_panic("summary", "sum_1", || -> anyhow::Result<()> {
+            panic!("static message")
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "internal error: worker panicked: static message");
+    }
+
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;

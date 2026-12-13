@@ -12,38 +12,40 @@ use std::{
 
 use crate::{downloader::store, twitter::parse_tweet_id};
 
+/// Returns the part of an `http(s)://` URL after the host (no leading `/`, query and
+/// fragment kept) when the host is an X/Twitter host; `None` for any other input.
+pub(crate) fn x_url_path(path: &str) -> Option<&str> {
+    let without_scheme = path
+        .strip_prefix("https://")
+        .or_else(|| path.strip_prefix("http://"))?;
+    let (host, url_path) = without_scheme.split_once('/')?;
+    matches!(
+        host,
+        "x.com"
+            | "www.x.com"
+            | "mobile.x.com"
+            | "twitter.com"
+            | "www.twitter.com"
+            | "mobile.twitter.com"
+    )
+    .then_some(url_path)
+}
+
 /// Extracts a tweet ID from a supported X/Twitter status URL or an archivr
 /// shorthand like `"tweet:123"`.
-fn tweet_id_from_path(path: &str) -> Option<String> {
-    if let Some(without_scheme) = path
-        .strip_prefix("https://")
-        .or_else(|| path.strip_prefix("http://"))
-    {
-        let (host, url_path) = without_scheme.split_once('/')?;
-        if !matches!(
-            host,
-            "x.com"
-                | "www.x.com"
-                | "mobile.x.com"
-                | "twitter.com"
-                | "www.twitter.com"
-                | "mobile.twitter.com"
-        ) {
-            return None;
-        }
-
-        let mut segments = url_path.split('/');
-        let first = segments.next()?;
-        let id = if first == "i" && segments.next() == Some("web") {
-            (segments.next() == Some("status"))
+pub(crate) fn tweet_id_from_path(path: &str) -> Option<String> {
+    if path.starts_with("https://") || path.starts_with("http://") {
+        let url_path = x_url_path(path)?;
+        // Share links carry `?s=46`-style queries and fragments; drop them first.
+        let mut segments = url_path.split(['?', '#']).next()?.split('/');
+        let id = match (segments.next(), segments.next()) {
+            (Some("i"), Some("web")) => (segments.next() == Some("status"))
                 .then(|| segments.next())
-                .flatten()
-        } else {
-            (first != "" && segments.next() == Some("status"))
-                .then(|| segments.next())
-                .flatten()
+                .flatten(),
+            (Some(user), Some("status")) if !user.is_empty() => segments.next(),
+            _ => None,
         }?;
-        return id.split(['?', '#']).next().and_then(parse_tweet_id);
+        return parse_tweet_id(id);
     }
 
     path.split(':').next_back().and_then(parse_tweet_id)
@@ -556,6 +558,10 @@ mod tests {
             "https://x.com/eriknewsha/status/2107253221244715130",
             "https://www.x.com/eriknewsha/status/2107253221244715130?utm_source=test",
             "http://mobile.twitter.com/i/web/status/2107253221244715130/media/1#fragment",
+            "https://x.com/eriknewsha/status/2107253221244715130?s=46",
+            "https://x.com/eriknewsha/status/2107253221244715130#m",
+            "https://x.com/i/status/2107253221244715130",
+            "https://twitter.com/eriknewsha/status/2107253221244715130/photo/1?s=20",
             "tweet:2107253221244715130",
             "x:tweet:2107253221244715130",
             "x:thread:2107253221244715130",
@@ -572,6 +578,8 @@ mod tests {
         let cases = [
             "https://x.com/eriknewsha/likes/2107253221244715130",
             "https://x.com/eriknewsha/status/not-a-number",
+            "https://x.com/eriknewsha?q=/status/2107253221244715130",
+            "https://x.com//status/2107253221244715130",
             "https://example.com/eriknewsha/status/2107253221244715130",
             "https://example.com:2107253221244715130",
         ];

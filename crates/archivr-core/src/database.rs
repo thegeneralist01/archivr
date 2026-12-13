@@ -1903,6 +1903,33 @@ pub fn get_capture_job(conn: &Connection, job_uid: &str) -> Result<Option<Captur
     .map_err(Into::into)
 }
 
+/// Marks a capture job failed together with its linked run, when that run is still
+/// `in_progress`: its in-progress items and the run itself fail with `error_text`.
+/// A capture that errors out early or panics never finishes its run, which would
+/// otherwise stay `in_progress` until the next server restart.
+pub fn fail_capture_job_and_run(conn: &Connection, job_uid: &str, error_text: &str) -> Result<()> {
+    update_capture_job_status(conn, job_uid, "failed", None, Some(error_text), None)?;
+    let Some(run_uid) = get_capture_job(conn, job_uid)?.and_then(|job| job.run_uid) else {
+        return Ok(());
+    };
+    let run_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM archive_runs WHERE run_uid = ?1 AND status = 'in_progress'",
+            [&run_uid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(run_id) = run_id else {
+        return Ok(());
+    };
+    conn.execute(
+        "UPDATE archive_run_items SET status = 'failed', error_text = ?1
+         WHERE run_id = ?2 AND status = 'in_progress'",
+        params![error_text, run_id],
+    )?;
+    fail_archive_run(conn, run_id, error_text)
+}
+
 /// Marks all interrupted capture jobs, runs, and run items as failed.
 /// Called at server startup to recover from a hard shutdown mid-capture.
 ///
@@ -4550,6 +4577,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(item_status, "failed");
+    }
+
+    #[test]
+    fn fail_capture_job_and_run_fails_only_the_linked_unfinished_run() {
+        let conn = conn();
+        let user_id = ensure_default_user(&conn).unwrap();
+        let item = |run_id| {
+            create_archive_run_item(&conn, run_id, None, 0, "x:1", None, "x", "tweet").unwrap()
+        };
+        let run_status = |run_id: i64| -> (String, Option<String>, i64) {
+            conn.query_row(
+                "SELECT status, error_summary, failed_count FROM archive_runs WHERE id = ?1",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+
+        // A worker that died mid-capture: job running, linked run and item in progress.
+        let job = create_capture_job(&conn, "test").unwrap();
+        update_capture_job_status(&conn, &job, "running", None, None, None).unwrap();
+        let run = create_archive_run(&conn, user_id, 1).unwrap();
+        link_capture_job_run(&conn, &job, &run.run_uid).unwrap();
+        let stuck = item(run.id);
+        // An unrelated capture still in progress must not be touched.
+        let other = create_archive_run(&conn, user_id, 1).unwrap();
+        let other_item = item(other.id);
+
+        fail_capture_job_and_run(&conn, &job, "worker panicked").unwrap();
+
+        let job_row = get_capture_job(&conn, &job).unwrap().unwrap();
+        assert_eq!(job_row.status, "failed");
+        assert_eq!(job_row.error_text.as_deref(), Some("worker panicked"));
+        assert_eq!(job_row.run_uid.as_deref(), Some(run.run_uid.as_str()));
+        assert_eq!(
+            run_status(run.id),
+            ("failed".to_string(), Some("worker panicked".to_string()), 1)
+        );
+        let item_status = |id: i64| -> String {
+            conn.query_row("SELECT status FROM archive_run_items WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(item_status(stuck.id), "failed");
+        assert_eq!(item_status(other_item.id), "in_progress");
+        assert_eq!(run_status(other.id).0, "in_progress");
+
+        // A run the capture already finished keeps its own outcome and message.
+        let done_job = create_capture_job(&conn, "test").unwrap();
+        let done = create_archive_run(&conn, user_id, 1).unwrap();
+        link_capture_job_run(&conn, &done_job, &done.run_uid).unwrap();
+        let done_item = item(done.id);
+        fail_archive_run_item(&conn, done_item.id, "invalid tweet ID").unwrap();
+        fail_archive_run(&conn, done.id, "invalid tweet ID").unwrap();
+        fail_capture_job_and_run(&conn, &done_job, "invalid tweet ID (job)").unwrap();
+        assert_eq!(run_status(done.id).1.as_deref(), Some("invalid tweet ID"));
+
+        // A job whose worker failed before creating a run only fails the job.
+        let unlinked = create_capture_job(&conn, "test").unwrap();
+        fail_capture_job_and_run(&conn, &unlinked, "db open failed").unwrap();
+        assert_eq!(get_capture_job(&conn, &unlinked).unwrap().unwrap().status, "failed");
     }
 
     fn make_auth_conn_for_mgmt() -> Connection {

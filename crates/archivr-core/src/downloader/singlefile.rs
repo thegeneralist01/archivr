@@ -720,7 +720,7 @@ fn save_with(
             "warn: single-file produced no file at {}\n  temp dir contents: [{dir_contents}]\n  stderr: {}\n  stdout (first 200 chars): {}",
             out_file.display(),
             stderr.trim(),
-            &stdout[..stdout.len().min(200)],
+            &stdout[..stdout.char_indices().nth(200).map_or(stdout.len(), |(i, _)| i)],
         );
         bail!(
             "single-file exited successfully but produced no output file at {}; \
@@ -1025,10 +1025,17 @@ fn extract_and_save_favicon(
                 };
                 let value_end = after_quote.find(quote)?;
                 let href_value = &after_quote[..value_end];
-                if let Some(b64_start) = href_value.to_ascii_lowercase().find(";base64,") {
-                    let mime_part = &href_value[5..b64_start]; // skip "data:"
+                // `get` rather than slicing: the first 5 bytes may end inside a character.
+                let data_url = href_value
+                    .get(..5)
+                    .filter(|scheme| scheme.eq_ignore_ascii_case("data:"))
+                    .map(|_| &href_value[5..]);
+                if let Some(data_url) = data_url
+                    && let Some(b64_start) = data_url.to_ascii_lowercase().find(";base64,")
+                {
+                    let mime_part = &data_url[..b64_start];
                     let ext = mime_to_favicon_ext(mime_part)?;
-                    let b64_data = &href_value[b64_start + 8..];
+                    let b64_data = &data_url[b64_start + 8..];
                     let bytes = B64.decode(b64_data).ok()?;
                     let out_path = temp_dir.join(format!("{timestamp}.favicon{ext}"));
                     std::fs::write(&out_path, &bytes).ok()?;
@@ -1230,6 +1237,27 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn favicon_skips_malformed_data_hrefs_and_finds_valid_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let html = tmp.path().join("page.html");
+        // `;base64,` before byte 5, and a multi-byte char spanning byte 5, used to panic.
+        std::fs::write(
+            &html,
+            "<link rel=\"icon\" href=\";base64,AAAA\">\
+             <link rel=\"icon\" href=\"data\u{00e9}image/png;base64,AAAA\">\
+             <link rel=\"icon\" href=\"DATA:image/png;base64,AAECAw==\">",
+        )
+        .unwrap();
+        let (hash, ext) = extract_and_save_favicon(&html, tmp.path(), "ts").unwrap();
+        assert_eq!(ext, ".png");
+        assert_eq!(
+            std::fs::read(tmp.path().join("ts.favicon.png")).unwrap(),
+            [0u8, 1, 2, 3]
+        );
+        assert!(!hash.is_empty());
+    }
 
     #[test]
     fn extract_html_title_finds_title() {

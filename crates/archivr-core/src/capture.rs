@@ -71,12 +71,13 @@ impl PlatformMetadata {
         self.caption.as_ref().and_then(|c| {
             let t = c.trim();
             if t.is_empty() {
-                None
-            } else if t.len() > 100 {
-                Some(format!("{}...", &t[..100]))
-            } else {
-                Some(t.to_string())
+                return None;
             }
+            // Cut on a char boundary: a byte index can land inside a multi-byte character.
+            Some(match t.char_indices().nth(100) {
+                Some((cut, _)) => format!("{}...", &t[..cut]),
+                None => t.to_string(),
+            })
         })
     }
 }
@@ -615,14 +616,16 @@ pub(crate) fn determine_source(path: &str) -> Source {
             return Source::SpotifyPlaylist;
         }
 
-        if path.starts_with("https://x.com/") {
-            // Status URLs (twitter.com/{user}/status/{id}) are tweets; everything
-            // else (home, search, profiles, etc.) goes through yt-dlp as Source::X.
-            let after_domain = &path["https://x.com/".len()..];
-            if after_domain.contains("/status/") {
+        if let Some(url_path) = downloader::tweets::x_url_path(path) {
+            // Status URLs ({user}/status/{id}, i/web/status/{id}) on any X/Twitter host
+            // are tweets; other x.com pages (home, search, profiles, etc.) go through
+            // yt-dlp as Source::X.
+            if url_path.contains("/status/") {
                 return Source::Tweet;
             }
-            return Source::X;
+            if path.starts_with("https://x.com/") {
+                return Source::X;
+            }
         }
 
         if path.starts_with("https://instagram.com/")
@@ -812,21 +815,6 @@ fn local_file_extension(path: &str) -> String {
     Path::new(path.trim_start_matches("file://"))
         .extension()
         .map_or(String::new(), |ext| format!(".{}", ext.to_string_lossy()))
-}
-
-fn tweet_id_from_archive_path(path: &str) -> Option<String> {
-    // Full x.com status URL: https://x.com/{user}/status/{id}[/...]
-    if let Some(after_domain) = path.strip_prefix("https://x.com/") {
-        if let Some(status_idx) = after_domain.find("/status/") {
-            let id = after_domain[status_idx + "/status/".len()..]
-                .split('/')
-                .next()
-                .unwrap_or("");
-            return parse_tweet_id(id);
-        }
-    }
-    // Shorthand: tweet:ID, x:tweet:ID, etc.
-    path.split(':').next_back().and_then(parse_tweet_id)
 }
 
 fn create_structured_root(store_path: &Path, entry: &database::ArchivedEntry) -> Result<()> {
@@ -1980,7 +1968,7 @@ pub fn perform_capture(
 
     // Sources: Tweets or Twitter Threads
     if matches!(source, Source::Tweet | Source::TweetThread) {
-        let tweet_id = match tweet_id_from_archive_path(locator) {
+        let tweet_id = match downloader::tweets::tweet_id_from_path(locator) {
             Some(tweet_id) => tweet_id,
             None => {
                 return Err(fail_run(
@@ -2258,7 +2246,7 @@ pub fn perform_text_capture_for_job(
     if title.is_empty() {
         anyhow::bail!("title must not be empty");
     }
-    if title.len() > 500 {
+    if title.chars().count() > 500 {
         anyhow::bail!("title must not exceed 500 characters");
     }
 
@@ -3000,6 +2988,23 @@ mod tests {
                 url: "https://x.com/i/status/1234567890",
                 expected: Source::Tweet,
             },
+            // Share links with query/fragment and other X/Twitter hosts are tweets too
+            TestCase {
+                url: "https://x.com/user/status/2130397702253081084?s=46",
+                expected: Source::Tweet,
+            },
+            TestCase {
+                url: "https://www.x.com/user/status/2130397702253081084",
+                expected: Source::Tweet,
+            },
+            TestCase {
+                url: "https://twitter.com/user/status/2130397702253081084?s=20",
+                expected: Source::Tweet,
+            },
+            TestCase {
+                url: "https://mobile.twitter.com/i/web/status/2130397702253081084",
+                expected: Source::Tweet,
+            },
             TestCase {
                 url: "x:1234567890",
                 expected: Source::Tweet,
@@ -3407,6 +3412,41 @@ mod tests {
     }
 
     #[test]
+    fn test_text_capture_title_limit_counts_chars_not_bytes() {
+        let base_path = env::temp_dir().join(format!(
+            "archivr-text-title-chars-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        let store_path = base_path.join("store");
+        let archive_path = base_path.join(".archivr");
+        archive::initialize_store_directories(&store_path).unwrap();
+        fs::create_dir_all(&archive_path).unwrap();
+        fs::write(archive_path.join("name"), "test-archive").unwrap();
+        fs::write(archive_path.join("store_path"), store_path.to_str().unwrap()).unwrap();
+        let archive_paths = ArchivePaths {
+            archive_path,
+            store_path,
+            name: "test-archive".to_string(),
+        };
+
+        // 500 CJK characters are 1500 bytes and must be accepted.
+        let title = "眼".repeat(500);
+        perform_text_capture(&archive_paths, &title, "body", "text/plain", None).unwrap();
+
+        let err = perform_text_capture(
+            &archive_paths,
+            &"眼".repeat(501),
+            "body",
+            "text/plain",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("title must not exceed 500 characters"));
+
+        let _ = fs::remove_dir_all(&base_path);
+    }
+
+    #[test]
     fn test_text_capture_rejects_empty_body() {
         let base_path = env::temp_dir().join(format!(
             "archivr-text-empty-body-test-{}",
@@ -3688,6 +3728,30 @@ mod tests {
             assert!(title.starts_with(&"a".repeat(100)));
             assert!(title.contains("..."));
             assert!(title.ends_with("\u{2014} @bob"));
+        }
+
+        #[test]
+        fn tweet_caption_cuts_on_char_boundary() {
+            // 98 ASCII bytes + 3-byte '眼' straddles byte 100 (the reported panic).
+            let cjk = format!("{}{}", "a".repeat(98), "眼".repeat(10));
+            let m = meta(Some("bob"), None, Some(&cjk), None, None);
+            assert_eq!(
+                m.caption_excerpt().as_deref(),
+                Some(format!("{}{}...", "a".repeat(98), "眼".repeat(2))).as_deref()
+            );
+
+            // Emoji (4 bytes each): 101 chars are cut to 100 chars, not 100 bytes.
+            let emoji = "😀".repeat(101);
+            let m = meta(Some("bob"), None, Some(&emoji), None, None);
+            assert_eq!(
+                m.caption_excerpt(),
+                Some(format!("{}...", "😀".repeat(100)))
+            );
+
+            // Exactly 100 multi-byte chars (>100 bytes) is not truncated.
+            let exact = "眼".repeat(100);
+            let m = meta(Some("bob"), None, Some(&exact), None, None);
+            assert_eq!(m.caption_excerpt(), Some(exact));
         }
 
         #[test]
