@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext, useCallback, useRef } from 'react'
 import { AuthContext } from '../App.jsx'
+import AutoThreadTitleSettings from './AutoThreadTitleSettings.jsx'
 import {
   updateProfile, changePassword, patchMe,
   listTokens, createToken, deleteToken,
@@ -568,6 +569,12 @@ function InstanceTab({ isOwner, setCurrentUser }) {
             })}
             <p className="form-hint">Cheap model used for Generate title. Leave blank to use the default.</p>
           </div>
+          <AutoThreadTitleSettings
+            enabled={settings.auto_thread_title_enabled}
+            providers={settings.auto_thread_title_providers}
+            options={TITLE_MODEL_PROVIDERS}
+            onChange={patch => setSettings(s => ({ ...s, ...patch }))}
+          />
           <div className="form-field" style={{ marginTop: 16 }}>
             <label className="form-label">OpenAI-compatible endpoint</label>
             <div className="form-field">
