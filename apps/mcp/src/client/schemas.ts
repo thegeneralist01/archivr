@@ -191,6 +191,13 @@ export const EntryCollectionMembershipListSchema = z.array(EntryCollectionMember
 /** 202 from POST captures / captures/text / rearchive. */
 export const CaptureAcceptedSchema = looseObject({ job_uid: z.string(), status: z.string() });
 
+/** 202 from POST capture_jobs/:uid/cancel. */
+export const CaptureCancelSchema = looseObject({
+  job_uid: z.string(),
+  status: z.string(),
+  cancel_requested: z.boolean(),
+});
+
 export const UploadResultSchema = looseObject({
   /** `file://` locator of the staged upload; the only `file:` locator capture accepts. */
   locator: z.string(),

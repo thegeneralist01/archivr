@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { getCaptureJob, listCaptureJobs, listRuns } from "../../src/tools/jobs";
+import { cancelCaptureJob, getCaptureJob, listCaptureJobs, listRuns } from "../../src/tools/jobs";
 import { toToolContext } from "../../src/tools/context";
 import { connectInMemory, callTool, directContext, jsonOf, textOf } from "../helpers/inMemory";
 import { installFakeClock, sequence, type FakeClock } from "../helpers/fakeClock";
@@ -117,6 +117,25 @@ describe("get_capture_job", () => {
     expect(api.calls("GET", `${JOBS}/job_1`)).toHaveLength(1);
   });
 
+  test("a partial crawl explains that re-crawling creates a new snapshot", async () => {
+    const { api, direct } = setup();
+    api.on("GET", JOB, {
+      json: job("job_1", "completed", {
+        notes_json: JSON.stringify({ crawl: { failed: 1 } }),
+        items: [
+          { status: "completed", entry_uid: "ent_a" },
+          { status: "failed", error_text: "HTTP 404" },
+        ],
+      }),
+    });
+    const body = jsonOf(await callTool(getCaptureJob, { job_uid: "job_1" }, direct));
+    expect(body).toMatchObject({
+      partial: true,
+      failed_items: 1,
+      hint: "Partial crawl: 1 of 2 item(s) failed; see items[].error_text. Re-crawling creates a new site snapshot.",
+    });
+  });
+
   test("a failed job read without wait is data, not an error", async () => {
     const { api, direct } = setup();
     api.on("GET", JOB, { json: job("job_1", "failed", { error_text: "nope" }) });
@@ -166,6 +185,28 @@ describe("get_capture_job", () => {
     api.on("GET", JOB, (req) => ({ json: job(req.params["job_uid"] ?? "") }));
     await callTool(getCaptureJob, { job_uid: "../admin" }, direct);
     expect(api.requests[0]?.path).toBe(`${JOBS}/..%2Fadmin`);
+  });
+});
+
+describe("cancel_capture_job", () => {
+  test("posts without a body to the encoded job path and returns the cancellation result", async () => {
+    const { api, direct } = setup();
+    const response = { job_uid: "../job", status: "running", cancel_requested: true };
+    api.on("POST", `${JOB}/cancel`, { status: 202, json: response });
+    const result = await callTool(cancelCaptureJob, { job_uid: "../job" }, direct);
+    expect(result.isError).toBeUndefined();
+    expect(jsonOf(result)).toEqual(response);
+    expect(api.requests[0]?.path).toBe(`${JOBS}/..%2Fjob/cancel`);
+    expect(api.requests[0]?.json).toBeUndefined();
+    expect(api.requests[0]?.bodyBytes).toBeUndefined();
+  });
+
+  test("reports a server refusal to stop a non-crawl or finished capture", async () => {
+    const { api, direct } = setup();
+    api.on("POST", `${JOB}/cancel`, { status: 409, json: { error: "only crawl captures can be stopped" } });
+    const result = await callTool(cancelCaptureJob, { job_uid: "job_1" }, direct);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("only crawl captures can be stopped");
   });
 });
 

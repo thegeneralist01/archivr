@@ -199,6 +199,13 @@ pub struct InstanceSettings {
     /// Summary provider kinds tried in order for automatic thread titles; unique, known kinds
     /// (validated by the server). Stored as a JSON array.
     pub auto_thread_title_providers: Vec<String>,
+    /// Crawl defaults for captures that do not set them (see `crawl::CrawlOptions`).
+    pub crawl_max_depth: u32,
+    pub crawl_max_pages: u32,
+    pub crawl_respect_robots: bool,
+    pub crawl_include_files: bool,
+    /// 0 = no limit.
+    pub crawl_max_file_mib: u32,
 }
 
 impl InstanceSettings {
@@ -871,6 +878,21 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE instance_settings ADD COLUMN auto_thread_title_providers TEXT NOT NULL DEFAULT '[]'",
         [],
     );
+    // Crawl capture defaults (idempotent migration)
+    for (column, default) in [
+        ("crawl_max_depth", 3),
+        ("crawl_max_pages", 100),
+        ("crawl_respect_robots", 1),
+        ("crawl_include_files", 1),
+        ("crawl_max_file_mib", 0),
+    ] {
+        let _ = conn.execute(
+            &format!(
+                "ALTER TABLE instance_settings ADD COLUMN {column} INTEGER NOT NULL DEFAULT {default}"
+            ),
+            [],
+        );
+    }
 
     // Backfill allocations for custom roles created before role_bit_allocations existed.
     // Roles deleted before this migration left no record here, so their bits cannot be
@@ -1131,7 +1153,12 @@ pub fn get_instance_settings(conn: &Connection) -> Result<InstanceSettings> {
                 title_model_claude_cli, title_model_codex_cli,
                 openai_base_url, openai_api_key, openai_model,
                 COALESCE(auto_thread_title_enabled, 0),
-                COALESCE(auto_thread_title_providers, '[]')
+                COALESCE(auto_thread_title_providers, '[]'),
+                COALESCE(crawl_max_depth, 3),
+                COALESCE(crawl_max_pages, 100),
+                COALESCE(crawl_respect_robots, 1),
+                COALESCE(crawl_include_files, 1),
+                COALESCE(crawl_max_file_mib, 0)
          FROM instance_settings WHERE id = 1",
         [],
         |row| {
@@ -1155,6 +1182,11 @@ pub fn get_instance_settings(conn: &Connection) -> Result<InstanceSettings> {
                 // A malformed value (never written by this code) reads as "no providers".
                 auto_thread_title_providers: serde_json::from_str(&row.get::<_, String>(16)?)
                     .unwrap_or_default(),
+                crawl_max_depth: row.get::<_, i64>(17)? as u32,
+                crawl_max_pages: row.get::<_, i64>(18)? as u32,
+                crawl_respect_robots: row.get::<_, i64>(19)? != 0,
+                crawl_include_files: row.get::<_, i64>(20)? != 0,
+                crawl_max_file_mib: row.get::<_, i64>(21)? as u32,
             })
         },
     )
@@ -1180,7 +1212,12 @@ pub fn update_instance_settings(conn: &Connection, settings: &InstanceSettings) 
              openai_api_key = ?14,
              openai_model = ?15,
              auto_thread_title_enabled = ?16,
-             auto_thread_title_providers = ?17
+             auto_thread_title_providers = ?17,
+             crawl_max_depth = ?18,
+             crawl_max_pages = ?19,
+             crawl_respect_robots = ?20,
+             crawl_include_files = ?21,
+             crawl_max_file_mib = ?22
          WHERE id = 1",
         params![
             settings.public_index_enabled as i64,
@@ -1200,6 +1237,11 @@ pub fn update_instance_settings(conn: &Connection, settings: &InstanceSettings) 
             settings.openai_model,
             settings.auto_thread_title_enabled as i64,
             serde_json::to_string(&settings.auto_thread_title_providers)?,
+            settings.crawl_max_depth as i64,
+            settings.crawl_max_pages as i64,
+            settings.crawl_respect_robots as i64,
+            settings.crawl_include_files as i64,
+            settings.crawl_max_file_mib as i64,
         ],
     )?;
     Ok(())
@@ -1926,6 +1968,35 @@ pub fn update_capture_job_notes(conn: &Connection, job_uid: &str, notes_json: &s
         params![notes_json, now_timestamp(), job_uid],
     )?;
     Ok(())
+}
+
+/// Merges `patch` into the job's `notes_json` (RFC 7396 merge patch), so
+/// concurrent writers of different keys never overwrite each other.
+pub fn merge_capture_job_notes(
+    conn: &Connection,
+    job_uid: &str,
+    patch: &serde_json::Value,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE capture_jobs SET notes_json = json_patch(COALESCE(notes_json, '{}'), ?1), \
+         updated_at = ?2 WHERE job_uid = ?3",
+        params![patch.to_string(), now_timestamp(), job_uid],
+    )?;
+    Ok(())
+}
+
+/// True once a Stop was requested for the crawl job (`notes_json.crawl.cancel_requested`).
+/// A missing job reads as `false`.
+pub fn capture_job_cancel_requested(conn: &Connection, job_uid: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT COALESCE(json_extract(notes_json, '$.crawl.cancel_requested'), 0) \
+             FROM capture_jobs WHERE job_uid = ?1",
+            [job_uid],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v != 0))
 }
 
 /// Returns a capture job by uid.

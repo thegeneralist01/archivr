@@ -1,3 +1,5 @@
+import { crawlProgressText } from '../crawl.js';
+
 const COLLECTION_MARKERS = [
   'list=',
   '/playlist/',
@@ -18,7 +20,7 @@ function truncateLocator(locator) {
   return locator.length > 80 ? `${locator.slice(0, 79)}…` : locator;
 }
 
-export default function SkeletonEntryRow({ locator = '' }) {
+export default function SkeletonEntryRow({ locator = '', crawl = null, onStop }) {
   const locatorText = String(locator);
   const isCollection = isCollectionLocator(locatorText);
 
@@ -29,9 +31,13 @@ export default function SkeletonEntryRow({ locator = '' }) {
         {truncateLocator(locatorText)}
       </span>
       <span className="in-progress-entry-row__status">
-        Archiving…
-        {isCollection && <span className="in-progress-entry-row__kind">(playlist)</span>}
+        {crawl ? 'Crawling…' : 'Archiving…'}
+        {crawl ? <span className="in-progress-entry-row__kind">(site)</span> : isCollection && <span className="in-progress-entry-row__kind">(playlist)</span>}
+        {crawl && crawl.pages_archived != null && <span className="in-progress-entry-row__progress">{crawlProgressText(crawl)}</span>}
       </span>
+      {crawl && (crawl.cancel_requested
+        ? <span className="in-progress-entry-row__progress">Stopping…</span>
+        : <button type="button" className="in-progress-entry-row__stop" onClick={onStop}>Stop</button>)}
     </div>
   );
 }

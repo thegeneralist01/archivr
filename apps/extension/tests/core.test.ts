@@ -219,6 +219,7 @@ import {
   sessionAppliesTo,
   storageAppliesTo,
   validateBrowserSession,
+  captureRequestOptions,
   cookieRows,
 } from "../src/core";
 
@@ -255,6 +256,96 @@ test("storageAppliesTo requires the exact page origin", () => {
   expect(storageAppliesTo("https://example.com:8443/a", "https://example.com/b")).toBe(false);
   expect(storageAppliesTo("https://example.com:8443/a", "http://example.com:8443/b")).toBe(false);
   expect(storageAppliesTo("https://x.com/a", "x:tweet:123456789012345678")).toBe(false);
+});
+
+test("captureRequestOptions forwards only supported capture options", () => {
+  const perItemQuality = { "video-id": "720" };
+  expect(captureRequestOptions({
+    ublock_enabled: true,
+    reader_mode: false,
+    cookie_ext_enabled: true,
+    modal_closer_enabled: false,
+    via_freedium: true,
+    download_subtitles: false,
+    sync: true,
+    per_item_quality: perItemQuality,
+    crawl: true,
+    crawl_max_depth: 3,
+    crawl_max_pages: 100,
+    crawl_scope: "prefix",
+    crawl_respect_robots: false,
+    crawl_include_files: true,
+    crawl_max_file_mib: 0,
+    browser_session: { cookies: { session: "private" } },
+    locator: "https://untrusted.example",
+    unknown: true,
+  })).toEqual({
+    ublock_enabled: true,
+    reader_mode: false,
+    cookie_ext_enabled: true,
+    modal_closer_enabled: false,
+    via_freedium: true,
+    download_subtitles: false,
+    sync: true,
+    per_item_quality: perItemQuality,
+    crawl: true,
+    crawl_max_depth: 3,
+    crawl_max_pages: 100,
+    crawl_scope: "prefix",
+    crawl_respect_robots: false,
+    crawl_include_files: true,
+    crawl_max_file_mib: 0,
+  });
+});
+
+test("captureRequestOptions drops wrong types and out-of-range numbers", () => {
+  expect(captureRequestOptions({
+    ublock_enabled: 1,
+    reader_mode: "false",
+    cookie_ext_enabled: null,
+    modal_closer_enabled: [],
+    via_freedium: {},
+    download_subtitles: undefined,
+    sync: "true",
+    per_item_quality: "720",
+    crawl: 1,
+    crawl_max_depth: "3",
+    crawl_max_pages: 1.5,
+    crawl_scope: "section",
+    crawl_respect_robots: "false",
+    crawl_include_files: null,
+    crawl_max_file_mib: -1,
+  })).toEqual({});
+  for (const value of [-1, 1048577, NaN, Infinity, null, true]) {
+    expect(captureRequestOptions({
+      crawl_max_depth: value,
+      crawl_max_pages: value,
+      crawl_max_file_mib: value,
+    })).toEqual({});
+  }
+  for (const value of [undefined, null, false, "options", 3]) {
+    expect(captureRequestOptions(value)).toEqual({});
+  }
+});
+
+test("captureRequestOptions preserves existing quality rules and crawl boundaries", () => {
+  const qualities: string[] = [];
+  expect(captureRequestOptions({
+    per_item_quality: qualities,
+    crawl: false,
+    crawl_max_depth: 0,
+    crawl_max_pages: 1048576,
+    crawl_max_file_mib: 1048576,
+    crawl_scope: "host",
+  })).toEqual({
+    per_item_quality: qualities,
+    crawl: false,
+    crawl_max_depth: 0,
+    crawl_max_pages: 1048576,
+    crawl_max_file_mib: 1048576,
+    crawl_scope: "host",
+  });
+  expect(captureRequestOptions({ per_item_quality: null })).toEqual({});
 });
 
 test("validateBrowserSession rejects cross-origin url", () => {

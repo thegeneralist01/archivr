@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail};
 use archivr_core::{
     archive,
-    capture::CaptureConfig,
+    capture::{CaptureConfig, locator_supports_crawl},
+    crawl::{self, CrawlOptions, CrawlScope},
     downloader::ytdlp_tools::{ToolCandidate, tools_status, update_tools},
     export::{self, ExportFormat, ExportLayout, ExportOptions},
     thread_title,
@@ -30,6 +31,27 @@ enum Command {
         /// Defaults to ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS; empty = off (the default)
         #[arg(long, value_name = "PROVIDERS")]
         auto_title_providers: Option<String>,
+        /// Also archive the in-scope pages and files the web page links to
+        #[arg(long)]
+        crawl: bool,
+        /// How many links deep to follow from the start page (1-10)
+        #[arg(long, value_name = "N", default_value_t = crawl::DEFAULT_CRAWL_MAX_DEPTH, requires = "crawl")]
+        crawl_depth: u32,
+        /// Maximum number of pages and files to archive (1-1000)
+        #[arg(long, value_name = "N", default_value_t = crawl::DEFAULT_CRAWL_MAX_PAGES, requires = "crawl")]
+        crawl_max_pages: u32,
+        /// Follow links within the start page's section or the whole host
+        #[arg(long, value_enum, default_value_t = CrawlScopeArg::Prefix, requires = "crawl")]
+        crawl_scope: CrawlScopeArg,
+        /// Crawl paths that robots.txt disallows
+        #[arg(long, requires = "crawl")]
+        ignore_robots: bool,
+        /// Do not archive linked files (PDFs, images, archives …)
+        #[arg(long, requires = "crawl")]
+        crawl_no_files: bool,
+        /// Skip linked files larger than this many MiB (0 = no limit)
+        #[arg(long, value_name = "N", default_value_t = 0, requires = "crawl")]
+        crawl_max_file_mib: u32,
     },
     Init {
         /// Path to initialize the archive in
@@ -85,6 +107,23 @@ enum Command {
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum CrawlScopeArg {
+    /// The start page's directory, e.g. /en/latest/
+    Prefix,
+    /// The whole host
+    Host,
+}
+
+impl From<CrawlScopeArg> for CrawlScope {
+    fn from(a: CrawlScopeArg) -> Self {
+        match a {
+            CrawlScopeArg::Prefix => CrawlScope::Prefix,
+            CrawlScopeArg::Host => CrawlScope::Host,
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
 enum ExportFormatArg {
     Html,
     Markdown,
@@ -120,9 +159,38 @@ fn main() -> Result<()> {
             ref path,
             no_subtitles,
             ref auto_title_providers,
+            crawl,
+            crawl_depth,
+            crawl_max_pages,
+            crawl_scope,
+            ignore_robots,
+            crawl_no_files,
+            crawl_max_file_mib,
         } => {
             // Validated before capturing so a typo fails fast instead of after the download.
             let title_kinds = auto_title_kinds(auto_title_providers.as_deref())?;
+            let crawl_options = if crawl {
+                if let Err(message) =
+                    crawl::check_crawl_limits(crawl_depth, crawl_max_pages, crawl_max_file_mib)
+                {
+                    eprintln!("{message}");
+                    process::exit(2);
+                }
+                if !locator_supports_crawl(path) {
+                    eprintln!("Crawling is only supported for web page URLs.");
+                    process::exit(2);
+                }
+                Some(CrawlOptions {
+                    max_depth: crawl_depth,
+                    max_pages: crawl_max_pages,
+                    scope: crawl_scope.into(),
+                    respect_robots: !ignore_robots,
+                    include_files: !crawl_no_files,
+                    max_file_mib: crawl_max_file_mib,
+                })
+            } else {
+                None
+            };
             let archive_path = match archive::find_archive_path()? {
                 Some(path) => path,
                 None => {
@@ -133,11 +201,15 @@ fn main() -> Result<()> {
             let archive_paths = archive::read_archive_paths(&archive_path)?;
             let config = CaptureConfig {
                 download_subtitles: !no_subtitles,
+                crawl: crawl_options,
                 ..CaptureConfig::default()
             };
             let result =
                 archivr_core::capture::perform_capture(&archive_paths, path, None, None, &config)?;
             println!("Archived: run {}", result.run_uid);
+            if crawl {
+                println!("Crawl: {} entries archived", result.completed_child_count);
+            }
             if !title_kinds.is_empty() {
                 auto_title_threads(&archive_paths, &result.run_uid, &title_kinds);
             }

@@ -4,6 +4,7 @@ pub mod auth_users;
 pub mod browser_session;
 pub mod capture;
 pub mod capture_jobs;
+pub mod crawl;
 pub mod database;
 pub mod downloader;
 pub(crate) mod env_config;

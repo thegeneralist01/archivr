@@ -1,8 +1,11 @@
 use anyhow::{Context, Result, bail};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, io::Read, path::Path, time::Duration};
 
 use crate::downloader::cookies::cookies_to_header;
 use crate::hash::hash_file;
+
+/// User agent for archivr's plain HTTP fetches (probes, file downloads, robots.txt).
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 archivr/0.1";
 
 /// Whether a URL resolves to an HTML document or a downloadable file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +35,7 @@ pub fn probe_url_kind(url: &str, cookies: &HashMap<String, String>) -> Result<Ur
 pub(crate) fn probe_url(url: &str, cookies: &HashMap<String, String>) -> Result<UrlProbe> {
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 archivr/0.1")
+        .user_agent(USER_AGENT)
         .build()
         .context("failed to build HTTP client")?;
 
@@ -100,6 +103,91 @@ pub(crate) fn probe_url(url: &str, cookies: &HashMap<String, String>) -> Result<
     })
 }
 
+/// Status, final URL and type of a crawled URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageProbe {
+    pub status: u16,
+    pub final_url: String,
+    pub kind: UrlKind,
+    pub content_type: String,
+    pub content_length: Option<u64>,
+}
+
+/// Like [`probe_url`], but reports non-2xx statuses instead of failing and
+/// never keeps a response body. Only network failures are `Err`.
+pub(crate) fn probe_page(url: &str, cookies: &HashMap<String, String>) -> Result<PageProbe> {
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("failed to build HTTP client")?;
+    let cookie_header = cookies_to_header(cookies);
+    let send = |method: reqwest::Method| {
+        let mut req = client.request(method, url);
+        if !cookie_header.is_empty() {
+            req = req.header(reqwest::header::COOKIE, &cookie_header);
+        }
+        req.send().with_context(|| format!("failed to probe {url}"))
+    };
+    let describe = |response: &reqwest::blocking::Response| {
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        PageProbe {
+            status: response.status().as_u16(),
+            final_url: response.url().to_string(),
+            kind: if content_type_is_html(&content_type) {
+                UrlKind::Html
+            } else {
+                UrlKind::File
+            },
+            content_length: response.content_length(),
+            content_type,
+        }
+    };
+
+    if let Ok(head) = send(reqwest::Method::HEAD) {
+        let probe = describe(&head);
+        if head.status().is_success() && !probe.content_type.is_empty() {
+            return Ok(probe);
+        }
+    }
+    // Dropping the GET response closes the connection without reading the body.
+    let get = send(reqwest::Method::GET)?;
+    Ok(describe(&get))
+}
+
+/// Downloads a crawled file with a total deadline and an optional size cap.
+pub(crate) fn download_capped(
+    url: &str,
+    store_path: &Path,
+    timestamp: &str,
+    cookies: &HashMap<String, String>,
+    max_bytes: Option<u64>,
+    timeout: Duration,
+) -> Result<(String, String, Option<String>)> {
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .user_agent(USER_AGENT)
+        .timeout(timeout)
+        .build()
+        .context("failed to build HTTP client")?;
+    let cookie_header = cookies_to_header(cookies);
+    let mut req = client.get(url);
+    if !cookie_header.is_empty() {
+        req = req.header(reqwest::header::COOKIE, &cookie_header);
+    }
+    let response = req
+        .send()
+        .with_context(|| format!("failed to fetch {url}"))?;
+    download_response_capped(response, url, store_path, timestamp, max_bytes)
+}
+
 /// Returns `(sha256_hex, extension_with_leading_dot, title_hint)` on success.
 /// `title_hint` is derived from the `Content-Disposition` filename header, or the
 /// last path segment of the final URL after redirects.
@@ -116,7 +204,7 @@ pub fn download(
 ) -> Result<(String, String, Option<String>)> {
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 archivr/0.1")
+        .user_agent(USER_AGENT)
         .build()
         .context("failed to build HTTP client")?;
 
@@ -138,6 +226,18 @@ pub(crate) fn download_response(
     url: &str,
     store_path: &Path,
     timestamp: &str,
+) -> Result<(String, String, Option<String>)> {
+    download_response_capped(response, url, store_path, timestamp, None)
+}
+
+/// Streams the body to `temp/<timestamp>/`; fails (leaving no file) when it
+/// exceeds `max_bytes`.
+fn download_response_capped(
+    mut response: reqwest::blocking::Response,
+    url: &str,
+    store_path: &Path,
+    timestamp: &str,
+    max_bytes: Option<u64>,
 ) -> Result<(String, String, Option<String>)> {
     if !response.status().is_success() {
         bail!("HTTP {} fetching {url}", response.status());
@@ -171,20 +271,47 @@ pub(crate) fn download_response(
     )
     .or_else(|| title_from_url(response.url().path()));
 
+    let over_limit = |max: u64| anyhow::anyhow!("file exceeds the {} MiB crawl limit", max / MIB);
+    if let (Some(max), Some(len)) = (max_bytes, response.content_length())
+        && len > max
+    {
+        return Err(over_limit(max));
+    }
+
     let temp_dir = store_path.join("temp").join(timestamp);
     std::fs::create_dir_all(&temp_dir).context("failed to create temp dir")?;
 
     let out_file = temp_dir.join(format!("{timestamp}{extension}"));
 
-    let bytes = response
-        .bytes()
-        .with_context(|| format!("failed to read response body from {url}"))?;
-    std::fs::write(&out_file, &bytes)
-        .with_context(|| format!("failed to write downloaded file to {}", out_file.display()))?;
+    let mut file = std::fs::File::create(&out_file)
+        .with_context(|| format!("failed to create {}", out_file.display()))?;
+    let copied = match max_bytes {
+        Some(max) => std::io::copy(&mut (&mut response).take(max + 1), &mut file),
+        None => std::io::copy(&mut response, &mut file),
+    };
+    drop(file);
+    let written = match copied {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out_file);
+            return Err(anyhow::Error::new(e).context(format!(
+                "failed to download {url} to {}",
+                out_file.display()
+            )));
+        }
+    };
+    if let Some(max) = max_bytes
+        && written > max
+    {
+        let _ = std::fs::remove_file(&out_file);
+        return Err(over_limit(max));
+    }
 
     let hash = hash_file(&out_file)?;
     Ok((hash, extension, title_hint))
 }
+
+const MIB: u64 = 1024 * 1024;
 
 fn content_type_is_html(content_type: &str) -> bool {
     let ct = content_type.split(';').next().unwrap_or("").trim();
@@ -597,5 +724,112 @@ mod tests {
         server.join().unwrap();
         assert_eq!(result.unwrap().status, "completed");
         assert_eq!(get_count.load(Ordering::SeqCst), 1);
+    }
+
+    /// Answers one connection per canned response, in order, and returns the
+    /// request lines it saw.
+    fn serve_sequence(
+        responses: Vec<String>,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                seen.push(line.trim().to_string());
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header == "\r\n" || header.is_empty() {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(response.replace("{addr}", &addr.to_string()).as_bytes());
+            }
+            seen
+        });
+        (addr, handle)
+    }
+
+    #[test]
+    fn crawl_probe_page_reports_404_as_status() {
+        let not_found = "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        let (addr, server) = serve_sequence(vec![not_found.clone(), not_found]);
+        let probe = probe_page(&format!("http://{addr}/missing"), &HashMap::new()).unwrap();
+        let seen = server.join().unwrap();
+        assert_eq!(probe.status, 404);
+        assert_eq!(probe.kind, UrlKind::Html);
+        assert!(
+            seen[0].starts_with("HEAD") && seen[1].starts_with("GET"),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn crawl_probe_page_reports_final_url_after_redirect() {
+        let (addr, server) = serve_sequence(vec![
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: http://{addr}/new/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        ]);
+        let probe = probe_page(&format!("http://{addr}/old"), &HashMap::new()).unwrap();
+        server.join().unwrap();
+        assert_eq!(probe.status, 200);
+        assert_eq!(probe.final_url, format!("http://{addr}/new/"));
+        assert_eq!(probe.kind, UrlKind::File);
+        assert_eq!(probe.content_type, "application/pdf");
+    }
+
+    #[test]
+    fn crawl_download_capped_rejects_oversized_bodies() {
+        let body = "x".repeat(100);
+        let tmp = tempfile::tempdir().unwrap();
+        for response in [
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{body}"
+            ),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n64\r\n{body}\r\n0\r\n\r\n"
+            ),
+        ] {
+            let (addr, server) = serve_sequence(vec![response]);
+            let err = download_capped(
+                &format!("http://{addr}/big.pdf"),
+                tmp.path(),
+                "ts",
+                &HashMap::new(),
+                Some(10),
+                Duration::from_secs(10),
+            )
+            .unwrap_err();
+            server.join().unwrap();
+            assert!(err.to_string().contains("crawl limit"), "{err:#}");
+            assert!(!tmp.path().join("temp/ts/ts.pdf").exists());
+        }
+
+        let (addr, server) = serve_sequence(vec![format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{body}"
+        )]);
+        let (_, ext, _) = download_capped(
+            &format!("http://{addr}/ok.pdf"),
+            tmp.path(),
+            "ok",
+            &HashMap::new(),
+            Some(100),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(ext, ".pdf");
+        assert_eq!(
+            std::fs::metadata(tmp.path().join("temp/ok/ok.pdf"))
+                .unwrap()
+                .len(),
+            100
+        );
     }
 }

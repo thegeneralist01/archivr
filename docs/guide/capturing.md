@@ -156,6 +156,40 @@ Notes:
 
 Design and deviations: [Local transcription design](../design/2026-10-05-local-transcription-fallback.md).
 
+### Crawling a site
+
+A web page URL can be captured together with the pages it links to, archive.is-style for a whole docs site. Tick
+**Crawl linked pages** under the URL in the capture dialog. The result is one **site** entry whose children are the
+archived pages (and linked files), the start page first, in the order they were reached.
+
+| Option | Default | Meaning |
+|---|---|---|
+| Depth | 3 (max 10) | How many links away from the start page to follow. |
+| Max pages | 100 (max 1000) | How many pages and files to archive, the start page included. |
+| Scope | This section | **This section** follows links under the start page's directory (`https://host/en/latest/` for `https://host/en/latest/index.html`); **Whole site** follows every link on the host. `www.` and `http`/`https` variants count as the same host. |
+| Respect robots.txt | on | Skips paths the site's `robots.txt` disallows for `archivr` (or `*`) and honours its `Crawl-delay` (up to 60 s). If `robots.txt` cannot be fetched (server error or network failure), only the start page is archived. |
+| Include linked files | on | Archives in-scope PDFs, images, archives and other non-HTML links as file children. |
+| Max file size | 0 = no limit | Files larger than this are skipped. |
+
+Admins set the defaults in **Settings → Instance → Crawling**; each capture can override them. Pages are fetched one
+at a time, at most one per second. Logout links, `wp-admin`/`wp-login.php`, `cdn-cgi` and wiki edit/history links are
+never followed, nor are stylesheets, scripts and fonts. Crawls never go through the Freedium mirror, whatever the
+Freedium toggle says.
+
+While a crawl runs, its row in the entry list shows the progress and a **Stop** button. Stopping finishes the current
+page and keeps everything archived so far. When it finishes, a notification summarises what was archived, failed or
+skipped.
+
+Opening the site entry previews the start page. Links between archived pages of the same crawl open the archived
+copies inside the preview; every other link opens the live site in a new tab.
+
+- **API:** `"crawl": true` in the `POST /api/archives/:id/captures` body, with optional `crawl_max_depth`,
+  `crawl_max_pages`, `crawl_scope` (`prefix` | `host`), `crawl_respect_robots`, `crawl_include_files` and
+  `crawl_max_file_mib`. Progress is in the job's `notes_json.crawl`;
+  `POST /api/archives/:id/capture_jobs/:job_uid/cancel` stops it.
+- **CLI:** `archivr archive --crawl [--crawl-depth N] [--crawl-max-pages N] [--crawl-scope prefix|host]
+  [--ignore-robots] [--crawl-no-files] [--crawl-max-file-mib N] <url>`.
+
 ### Text notes
 
 Not every capture has a URL. **Add text** in the capture dialog takes a title and a body and turns them into a

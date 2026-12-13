@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, createContext } from 'react'
-import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs } from './api'
+import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob } from './api'
 import LoginPage from './components/LoginPage.jsx'
 import SetupPage from './components/SetupPage.jsx'
 
@@ -191,9 +191,9 @@ export default function App() {
         const foreign = activeJobs
           .filter(job => !ownJobUids.has(job.job_uid))
           .map(job => {
-            let locator = ''
-            try { locator = JSON.parse(job.notes_json || '{}').locator || '' } catch {}
-            return { id: job.job_uid, jobUid: job.job_uid, locator, archiveId: job.archive_id }
+            let notes = {}
+            try { notes = JSON.parse(job.notes_json || '{}') } catch {}
+            return { id: job.job_uid, jobUid: job.job_uid, locator: notes.locator || '', archiveId: job.archive_id, crawl: notes.crawl ?? null }
           })
         setForeignCaptures(foreign)
         // If any previously-active foreign job no longer appears → it settled; refresh.
@@ -737,6 +737,21 @@ export default function App() {
     setPendingCaptures(prev => [...prev, record])
   }, [])
 
+  const handleJobProgress = useCallback((id, crawl) => {
+    setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, crawl: { ...cap.crawl, ...crawl } } : cap))
+  }, [])
+
+  const handleStopCapture = useCallback(async (cap) => {
+    try {
+      await cancelCaptureJob(cap.archiveId, cap.jobUid)
+      const markStopping = prev => prev.map(c => c.id === cap.id ? { ...c, crawl: { ...c.crawl, cancel_requested: true } } : c)
+      setPendingCaptures(markStopping)
+      setForeignCaptures(markStopping)
+    } catch (err) {
+      handleToast(err.message, cap.locator)
+    }
+  }, [handleToast])
+
   const handleJobSettled = useCallback((id) => {
     setPendingCaptures(prev => prev.filter(c => c.id !== id))
   }, [])
@@ -842,6 +857,7 @@ export default function App() {
                 archiveId={archiveId}
                 pendingCaptures={pendingCaptures}
                 foreignCaptures={foreignCaptures}
+                onStopCapture={handleStopCapture}
                 deletedUids={deletedUids}
                 renamedTitles={renamedTitles}
                 isPublicSession={!currentUser}
@@ -914,6 +930,7 @@ export default function App() {
           onToast={handleToast}
           activeJobs={pendingCaptures}
           onJobStarted={handleJobStarted}
+          onJobProgress={handleJobProgress}
           onJobSettled={handleJobSettled}
         />
         {captureRequest && <CaptureDialog
@@ -926,6 +943,7 @@ export default function App() {
           onCaptured={handleCaptured}
           onToast={handleToast}
           onJobStarted={handleJobStarted}
+          onJobProgress={handleJobProgress}
           onJobSettled={handleJobSettled}
         />}
         <ToastStack toasts={toasts} onDismiss={handleDismissToast} onIgnoreUblock={handleIgnoreUblock} />

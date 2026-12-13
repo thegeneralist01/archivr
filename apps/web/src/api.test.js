@@ -70,6 +70,44 @@ describe('token and session API calls', () => {
   })
 })
 
+describe('crawl capture API', () => {
+  test('forwards all typed crawl options', async () => {
+    const calls = mockFetch(new Response('{"job_uid":"crawl-one","status":"pending"}', { status: 202 }))
+    const options = {
+      crawl: true, crawl_max_depth: 2, crawl_max_pages: 25, crawl_scope: 'host',
+      crawl_respect_robots: false, crawl_include_files: true, crawl_max_file_mib: 0,
+    }
+    await api.submitCapture('personal', 'https://example.com/docs/', 'best', options)
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].url).toBe('/api/archives/personal/captures')
+    expect(JSON.parse(calls[0].body)).toEqual({ locator: 'https://example.com/docs/', ...options })
+  })
+
+  test('drops incorrectly typed crawl options', async () => {
+    const calls = mockFetch(new Response('{}', { status: 202 }))
+    await api.submitCapture('a', 'https://example.com', null, {
+      crawl: 'true', crawl_max_depth: 1.5, crawl_max_pages: '10', crawl_scope: 'all',
+      crawl_respect_robots: 1, crawl_include_files: null, crawl_max_file_mib: NaN,
+    })
+    expect(JSON.parse(calls[0].body)).toEqual({ locator: 'https://example.com' })
+  })
+
+  test('stops a job with a body-less POST and returns the accepted state', async () => {
+    const result = { job_uid: 'crawl-one', status: 'running', cancel_requested: true }
+    const calls = mockFetch(new Response(JSON.stringify(result), { status: 202 }))
+    expect(await api.cancelCaptureJob('personal', 'crawl-one')).toEqual(result)
+    expect(calls).toEqual([{ url: '/api/archives/personal/capture_jobs/crawl-one/cancel', method: 'POST', body: undefined }])
+  })
+
+  test('preserves cancellation errors and status', async () => {
+    mockFetch(new Response('{"error":"capture job has already finished"}', { status: 409 }))
+    let error
+    try { await api.cancelCaptureJob('personal', 'done') } catch (err) { error = err }
+    expect(error.message).toBe('capture job has already finished')
+    expect(error.status).toBe(409)
+  })
+})
+
 describe('downloadEntryExport', () => {
   test('builds correct query string', async () => {
     const fakeBlob = new Blob(['zip-content'], { type: 'application/zip' })

@@ -626,6 +626,109 @@ pub fn list_child_entries(
     Ok(entries)
 }
 
+/// A page archived by a crawl: its site container and the URL it was archived from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrawlPageContext {
+    pub root_entry_uid: String,
+    pub page_url: String,
+}
+
+/// Returns the crawl context of `entry_uid` when its parent is a crawl site
+/// container (`web`/`site`). `page_url` is the page's final URL, falling back
+/// to its canonical locator.
+pub fn crawl_page_context(
+    conn: &rusqlite::Connection,
+    entry_uid: &str,
+) -> Result<Option<CrawlPageContext>> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT p.entry_uid, e.source_metadata_json \
+             FROM archived_entries e \
+             JOIN archived_entries p ON p.id = e.parent_entry_id \
+             WHERE e.entry_uid = ?1 AND p.source_kind = 'web' AND p.entity_kind = 'site'",
+            [entry_uid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((root_entry_uid, metadata_json)) = row else {
+        return Ok(None);
+    };
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_json).unwrap_or_default();
+    let page_url = ["final_url", "canonical_locator"]
+        .iter()
+        .find_map(|key| metadata.get(*key).and_then(|v| v.as_str()))
+        .map(str::to_string);
+    Ok(page_url.map(|page_url| CrawlPageContext {
+        root_entry_uid,
+        page_url,
+    }))
+}
+
+/// One archived page or file of a crawl, addressable by the URLs it was archived under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrawlLinkTarget {
+    pub entry_uid: String,
+    /// Index of the `primary_media` artifact in the entry's artifact list
+    /// (the `/artifacts/{index}` path segment).
+    pub primary_index: usize,
+    /// Deduped `requested_locator`, `canonical_locator` and `final_url`.
+    pub urls: Vec<String>,
+}
+
+/// Lists the crawl's children that `caller_bits` may see, with the URLs each
+/// one answers for.
+pub fn crawl_link_targets(
+    conn: &rusqlite::Connection,
+    root_entry_uid: &str,
+    caller_bits: u32,
+) -> Result<Vec<CrawlLinkTarget>> {
+    let visible: std::collections::HashSet<String> =
+        list_child_entries(conn, root_entry_uid, caller_bits)?
+            .into_iter()
+            .map(|e| e.entry_uid)
+            .collect();
+    if visible.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT e.entry_uid, e.source_metadata_json, \
+                (SELECT COUNT(*) FROM entry_artifacts x WHERE x.entry_id = e.id AND x.id < pm.id) \
+         FROM archived_entries e \
+         JOIN entry_artifacts pm ON pm.entry_id = e.id AND pm.artifact_role = 'primary_media' \
+         WHERE e.parent_entry_id = (SELECT id FROM archived_entries WHERE entry_uid = ?1)",
+    )?;
+    let rows = stmt
+        .query_map([root_entry_uid], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(uid, _, _)| visible.contains(uid))
+        .map(|(entry_uid, metadata_json, primary_index)| {
+            let metadata: serde_json::Value =
+                serde_json::from_str(&metadata_json).unwrap_or_default();
+            let mut urls: Vec<String> = Vec::new();
+            for key in ["requested_locator", "canonical_locator", "final_url"] {
+                if let Some(url) = metadata.get(key).and_then(|v| v.as_str())
+                    && !urls.iter().any(|u| u == url)
+                {
+                    urls.push(url.to_string());
+                }
+            }
+            CrawlLinkTarget {
+                entry_uid,
+                primary_index: primary_index as usize,
+                urls,
+            }
+        })
+        .collect())
+}
+
 /// Returns the set of canonical URLs for all child entries archived under
 /// **any** container entry whose own canonical URL matches `playlist_canonical_url`.
 ///

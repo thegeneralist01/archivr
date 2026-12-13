@@ -100,7 +100,7 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
 
   const showFavicon =
     entry.source_kind === 'web' &&
-    entry.entity_kind === 'page' &&
+    (entry.entity_kind === 'page' || entry.entity_kind === 'site') &&
     entry.has_favicon &&
     archiveId &&
     !favFailed;

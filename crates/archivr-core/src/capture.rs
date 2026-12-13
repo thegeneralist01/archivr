@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -118,6 +119,8 @@ pub struct CaptureConfig {
     /// Contains the user's cookies and localStorage for the captured page.
     /// Never persisted or logged.
     pub browser_session: Option<crate::browser_session::BrowserSession>,
+    /// Crawl the web page and its in-scope links instead of capturing one page.
+    pub crawl: Option<crate::crawl::CrawlOptions>,
 }
 
 impl Default for CaptureConfig {
@@ -134,8 +137,24 @@ impl Default for CaptureConfig {
             download_subtitles: true,
             job_uid: None,
             browser_session: None,
+            crawl: None,
         }
     }
+}
+
+/// True when `locator` is a generic web URL, the only kind a crawl can start from.
+pub fn locator_supports_crawl(locator: &str) -> bool {
+    determine_source(locator) == Source::Url
+}
+
+/// Staging directory name for one capture: unique even for parallel captures
+/// started in the same millisecond.
+pub(crate) fn new_capture_timestamp() -> String {
+    format!(
+        "{}-{}",
+        Local::now().format("%Y-%m-%dT%H-%M-%S%.3f"),
+        Uuid::new_v4().simple(),
+    )
 }
 
 /// Plan a subtitle request from the yt-dlp metadata probe. Only YouTube videos
@@ -735,12 +754,12 @@ pub fn probe_playlist(
     }
 }
 
-fn hash_exists(hash: &str, file_extension: &str, store_path: &Path) -> Result<bool> {
+pub(crate) fn hash_exists(hash: &str, file_extension: &str, store_path: &Path) -> Result<bool> {
     let path = store_path.join(raw_relative_path_from_hash(hash, file_extension)?);
     Ok(path.exists())
 }
 
-fn move_temp_to_raw(file: &Path, hash: &str, store_path: &Path) -> Result<()> {
+pub(crate) fn move_temp_to_raw(file: &Path, hash: &str, store_path: &Path) -> Result<()> {
     let file_extension = file
         .extension()
         .map_or(String::new(), |ext| format!(".{}", ext.to_string_lossy()));
@@ -836,10 +855,22 @@ fn local_file_extension(path: &str) -> String {
         .map_or(String::new(), |ext| format!(".{}", ext.to_string_lossy()))
 }
 
-fn create_structured_root(store_path: &Path, entry: &database::ArchivedEntry) -> Result<()> {
+pub(crate) fn create_structured_root(
+    store_path: &Path,
+    entry: &database::ArchivedEntry,
+) -> Result<()> {
     debug_assert!(entry.entry_uid.starts_with("entry_"));
     fs::create_dir_all(store_path.join(&entry.structured_root_relpath))?;
     Ok(())
+}
+
+/// Default `source_metadata_json` of a media entry.
+fn locator_source_metadata(requested_locator: &str, canonical_locator: &str) -> String {
+    json!({
+        "requested_locator": requested_locator,
+        "canonical_locator": canonical_locator
+    })
+    .to_string()
 }
 
 fn record_media_entry(
@@ -857,6 +888,40 @@ fn record_media_entry(
     title: Option<String>,
     parent_entry_id: Option<i64>,
     root_entry_id: Option<i64>,
+) -> Result<database::ArchivedEntry> {
+    record_media_entry_with_metadata(
+        conn,
+        store_path,
+        user_id,
+        run,
+        item,
+        canonical_locator,
+        source,
+        hash,
+        file_extension,
+        byte_size,
+        title,
+        parent_entry_id,
+        root_entry_id,
+        locator_source_metadata(requested_locator, canonical_locator),
+    )
+}
+
+pub(crate) fn record_media_entry_with_metadata(
+    conn: &rusqlite::Connection,
+    store_path: &Path,
+    user_id: i64,
+    run: &database::ArchiveRun,
+    item: &database::ArchiveRunItem,
+    canonical_locator: &str,
+    source: Source,
+    hash: &str,
+    file_extension: &str,
+    byte_size: i64,
+    title: Option<String>,
+    parent_entry_id: Option<i64>,
+    root_entry_id: Option<i64>,
+    source_metadata_json: String,
 ) -> Result<database::ArchivedEntry> {
     debug_assert!(run.run_uid.starts_with("run_"));
     debug_assert!(item.item_uid.starts_with("item_"));
@@ -892,11 +957,7 @@ fn record_media_entry(
             title,
             visibility: "private".to_string(),
             representation_kind: representation_kind.to_string(),
-            source_metadata_json: json!({
-                "requested_locator": requested_locator,
-                "canonical_locator": canonical_locator
-            })
-            .to_string(),
+            source_metadata_json,
             display_metadata_json: None,
         },
     )?;
@@ -915,6 +976,240 @@ fn record_media_entry(
     )?;
     database::complete_archive_run_item(conn, item.id, entry.id)?;
     Ok(entry)
+}
+
+/// What to fetch for one SingleFile page capture.
+pub(crate) struct WebPageFetch<'a> {
+    /// URL handed to the browser (the mirror URL for a Freedium fetch).
+    pub url: &'a str,
+    pub cookies: &'a HashMap<String, String>,
+    /// The fetch goes through the Freedium mirror: clean up its chrome and title suffix.
+    pub freedium: bool,
+    pub storage_seed: Option<downloader::singlefile::LocalStorageSeed<'a>>,
+    pub collect_links: bool,
+    pub timeout: Option<Duration>,
+}
+
+/// A SingleFile snapshot staged under `temp/<timestamp>/`, ready for [`record_web_page`].
+pub(crate) struct StagedWebPage {
+    pub timestamp: String,
+    pub temp_html: PathBuf,
+    pub html_hash: String,
+    pub byte_size: i64,
+    /// Page title, with the Freedium suffix already stripped.
+    pub title: Option<String>,
+    pub fonts: Vec<downloader::font_extractor::ExtractedFont>,
+    /// `(hash, extension)` of the favicon staged next to the HTML.
+    pub favicon: Option<(String, String)>,
+    pub ublock_skipped: bool,
+    pub cookie_ext_skipped: bool,
+    pub links: Option<downloader::singlefile::CollectedLinks>,
+}
+
+/// Runs SingleFile and the post-processing every web-page capture shares
+/// (font extraction when `archive_id` is known, title extraction). Removes
+/// `temp/<timestamp>` on failure.
+pub(crate) fn stage_web_page(
+    store_path: &Path,
+    archive_id: Option<&str>,
+    timestamp: &str,
+    fetch: WebPageFetch<'_>,
+    config: &CaptureConfig,
+) -> Result<StagedWebPage> {
+    let staged = stage_web_page_inner(store_path, archive_id, timestamp, fetch, config);
+    if staged.is_err() {
+        let _ = fs::remove_dir_all(store_path.join("temp").join(timestamp));
+    }
+    staged
+}
+
+fn stage_web_page_inner(
+    store_path: &Path,
+    archive_id: Option<&str>,
+    timestamp: &str,
+    fetch: WebPageFetch<'_>,
+    config: &CaptureConfig,
+) -> Result<StagedWebPage> {
+    let result = downloader::singlefile::save(
+        fetch.url,
+        store_path,
+        timestamp,
+        fetch.cookies,
+        config.ublock_enabled,
+        config.cookie_ext_enabled,
+        config.reader_mode,
+        config.modal_closer_enabled,
+        fetch.freedium,
+        fetch.storage_seed,
+        fetch.collect_links,
+        fetch.timeout,
+    )?;
+    let temp_html = store_path
+        .join("temp")
+        .join(timestamp)
+        .join(format!("{timestamp}.html"));
+
+    // Font extraction: rewrite the HTML in-place before hashing.
+    // Only runs when archive_id is known (server context). CLI passes
+    // None and keeps fonts embedded — no behaviour change for CLI.
+    let (html_hash, byte_size, fonts, html_title) = if let Some(aid) = archive_id {
+        let content = fs::read_to_string(&temp_html)
+            .with_context(|| format!("failed to read {}", temp_html.display()))?;
+        let (rewritten, fonts) =
+            downloader::font_extractor::extract_and_rewrite(&content, store_path, aid)
+                .unwrap_or_else(|_| (content.clone(), vec![])); // non-fatal
+        // Extract from the rewritten snapshot that will be stored.
+        let title = downloader::singlefile::extract_html_title_str(&rewritten);
+        fs::write(&temp_html, rewritten.as_bytes())
+            .with_context(|| "failed to write rewritten HTML")?;
+        let size = rewritten.len() as i64;
+        let new_hash = crate::hash::hash_bytes(rewritten.as_bytes());
+        (new_hash, size, fonts, title)
+    } else {
+        let size = fs::metadata(&temp_html)
+            .with_context(|| format!("failed to stat {}", temp_html.display()))?
+            .len() as i64;
+        (result.html_hash.clone(), size, vec![], result.title.clone())
+    };
+
+    // Strip mirror branding from the title when fetched via Freedium.
+    let title = if fetch.freedium {
+        html_title.as_deref().map(|t| {
+            t.trim_end_matches(" - Freedium")
+                .trim_end_matches(" \u{2014} Freedium")
+                .trim()
+                .to_string()
+        })
+    } else {
+        html_title
+    };
+
+    Ok(StagedWebPage {
+        timestamp: timestamp.to_string(),
+        temp_html,
+        html_hash,
+        byte_size,
+        title,
+        fonts,
+        favicon: result.favicon_hash.zip(result.favicon_ext),
+        ublock_skipped: result.ublock_skipped,
+        cookie_ext_skipped: result.cookie_ext_skipped,
+        links: result.links,
+    })
+}
+
+/// Moves a staged page into `raw/` and records its entry with the favicon
+/// and font artifacts. Always removes the staging directory. Returns the
+/// entry and the favicon's `(relpath, blob_id)` when one was stored.
+pub(crate) fn record_web_page(
+    conn: &rusqlite::Connection,
+    store_path: &Path,
+    user_id: i64,
+    run: &database::ArchiveRun,
+    item: &database::ArchiveRunItem,
+    requested_locator: &str,
+    canonical_locator: &str,
+    staged: StagedWebPage,
+    parent_entry_id: Option<i64>,
+    source_metadata_json: String,
+) -> Result<(database::ArchivedEntry, Option<(String, i64)>)> {
+    let temp_dir = store_path.join("temp").join(&staged.timestamp);
+    let moved = (|| -> Result<Option<(String, i64)>> {
+        // 1. Move HTML to raw store (if this hash hasn't been seen before).
+        if !hash_exists(&staged.html_hash, ".html", store_path)? {
+            move_temp_to_raw(&staged.temp_html, &staged.html_hash, store_path)?;
+        }
+        // 2. Process favicon while the temp dir still exists.
+        //    Errors here are silenced — favicon is supplementary.
+        Ok((|| -> Option<(String, i64)> {
+            let (fav_hash, fav_ext) = staged.favicon.as_ref()?;
+            let fav_temp = temp_dir.join(format!("{}.favicon{fav_ext}", staged.timestamp));
+            if !fav_temp.exists() {
+                return None;
+            }
+            let fav_size = fs::metadata(&fav_temp).ok()?.len() as i64;
+            let fav_raw = raw_relative_path_from_hash(fav_hash, fav_ext).ok()?;
+            if !hash_exists(fav_hash, fav_ext, store_path).ok()? {
+                move_temp_to_raw(&fav_temp, fav_hash, store_path).ok()?;
+            }
+            let fav_blob = database::BlobRecord {
+                sha256: fav_hash.to_string(),
+                byte_size: fav_size,
+                mime_type: None,
+                extension: extension_without_dot(fav_ext),
+                raw_relpath: path_to_store_string(&fav_raw),
+            };
+            let fav_blob_id = database::upsert_blob(conn, &fav_blob).ok()?;
+            Some((fav_blob.raw_relpath, fav_blob_id))
+        })())
+    })();
+    // 3. Remove the temp directory.
+    let _ = fs::remove_dir_all(&temp_dir);
+    let favicon_info = moved?;
+
+    // 4. Create the entry + primary_media artifact.
+    let entry = record_media_entry_with_metadata(
+        conn,
+        store_path,
+        user_id,
+        run,
+        item,
+        canonical_locator,
+        Source::WebPage,
+        &staged.html_hash,
+        ".html",
+        staged.byte_size,
+        staged.title,
+        parent_entry_id,
+        parent_entry_id,
+        source_metadata_json,
+    )
+    .with_context(|| format!("failed to record web page {requested_locator}"))?;
+
+    // 5. Add favicon artifact if we captured one.
+    if let Some((fav_relpath, fav_blob_id)) = &favicon_info {
+        let _ = database::add_entry_artifact(
+            conn,
+            &database::NewArtifact {
+                entry_id: entry.id,
+                artifact_role: "favicon".to_string(),
+                storage_area: "raw".to_string(),
+                relpath: fav_relpath.clone(),
+                blob_id: Some(*fav_blob_id),
+                logical_path: None,
+                metadata_json: None,
+            },
+        );
+    }
+
+    // 6. Register each extracted font as a deduplicated blob + artifact.
+    for font in staged.fonts {
+        let font_blob = database::BlobRecord {
+            sha256: font.sha256.clone(),
+            byte_size: font.byte_size,
+            mime_type: mime_for_font_ext(&font.ext),
+            extension: font.ext.strip_prefix('.').map(|s| s.to_string()),
+            raw_relpath: font.raw_relpath.clone(),
+        };
+        if let Ok(blob_id) = database::upsert_blob(conn, &font_blob) {
+            let _ = database::add_entry_artifact(
+                conn,
+                &database::NewArtifact {
+                    entry_id: entry.id,
+                    artifact_role: "font".to_string(),
+                    storage_area: "raw".to_string(),
+                    relpath: font.raw_relpath,
+                    blob_id: Some(blob_id),
+                    logical_path: None,
+                    metadata_json: None,
+                },
+            );
+        }
+    }
+
+    // 7. Store how many bytes this entry gets "for free" from earlier entries.
+    database::refresh_entry_cached_bytes(conn, entry.id)?;
+    Ok((entry, favicon_info))
 }
 
 /// Creates a playlist/channel container entry with no blob and no primary-media artifact.
@@ -1277,7 +1572,7 @@ fn tweet_raw_artifacts(tweet_json: &str) -> Result<Vec<(String, String)>> {
 
 /// Marks the run and item as failed in the database, returns the error.
 /// Call sites: `return Err(fail_run(&conn, &run, &item, "message"));`
-fn fail_run(
+pub(crate) fn fail_run(
     conn: &rusqlite::Connection,
     run: &database::ArchiveRun,
     item: &database::ArchiveRunItem,
@@ -1305,13 +1600,7 @@ pub fn perform_capture(
     quality: Option<&str>,
     config: &CaptureConfig,
 ) -> Result<CaptureResult> {
-    // Append a UUID so parallel captures starting in the same millisecond
-    // never collide on the staging directory or file names.
-    let timestamp = format!(
-        "{}-{}",
-        Local::now().format("%Y-%m-%dT%H-%M-%S%.3f"),
-        Uuid::new_v4().simple(),
-    );
+    let timestamp = new_capture_timestamp();
     let store_path = &archive_paths.store_path;
 
     let mut conn = database::open_or_initialize(&archive_paths.archive_path)?;
@@ -1336,6 +1625,22 @@ pub fn perform_capture(
     // probe failures — is visible in /runs with a proper status and error.
     let run = database::create_archive_run(&conn, user_id, 1)?;
     link_job_to_run(&conn, config.job_uid.as_deref(), &run.run_uid);
+
+    if let Some(options) = config.crawl.as_ref() {
+        return crate::crawl::perform_crawl(
+            &conn,
+            archive_paths,
+            archive_id,
+            user_id,
+            &run,
+            locator,
+            source,
+            &cookies,
+            session,
+            config,
+            options,
+        );
+    }
 
     // For generic http/https URLs, probe Content-Type to decide whether to
     // treat the URL as a raw file download or an HTML page for SingleFile.
@@ -1812,168 +2117,21 @@ pub fn perform_capture(
                 items: &s.local_storage,
             })
         });
-        match downloader::singlefile::save(
-            &fetch_url,
+        let staged = match stage_web_page(
             store_path,
+            archive_id,
             &timestamp,
-            &fetch_cookies,
-            config.ublock_enabled,
-            config.cookie_ext_enabled,
-            config.reader_mode,
-            config.modal_closer_enabled,
-            is_freedium_fetch,
-            storage_seed,
+            WebPageFetch {
+                url: &fetch_url,
+                cookies: &fetch_cookies,
+                freedium: is_freedium_fetch,
+                storage_seed,
+                collect_links: false,
+                timeout: None,
+            },
+            config,
         ) {
-            Ok(result) => {
-                let file_extension = ".html".to_string();
-                let temp_html = store_path
-                    .join("temp")
-                    .join(&timestamp)
-                    .join(format!("{timestamp}{file_extension}"));
-
-                // Font extraction: rewrite the HTML in-place before hashing.
-                // Only runs when archive_id is known (server context). CLI passes
-                // None and keeps fonts embedded — no behaviour change for CLI.
-                let (html_hash, byte_size, extracted_fonts, html_title) = if let Some(aid) =
-                    archive_id
-                {
-                    let content = fs::read_to_string(&temp_html)
-                        .with_context(|| format!("failed to read {}", temp_html.display()))?;
-                    let (rewritten, fonts) =
-                        downloader::font_extractor::extract_and_rewrite(&content, store_path, aid)
-                            .unwrap_or_else(|_| (content.clone(), vec![])); // non-fatal
-                    // Extract from the rewritten snapshot that will be stored.
-                    let title = downloader::singlefile::extract_html_title_str(&rewritten);
-                    fs::write(&temp_html, rewritten.as_bytes())
-                        .with_context(|| "failed to write rewritten HTML")?;
-                    let size = rewritten.len() as i64;
-                    let new_hash = crate::hash::hash_bytes(rewritten.as_bytes());
-                    (new_hash, size, fonts, title)
-                } else {
-                    let size = fs::metadata(&temp_html)
-                        .with_context(|| format!("failed to stat {}", temp_html.display()))?
-                        .len() as i64;
-                    (result.html_hash.clone(), size, vec![], result.title.clone())
-                };
-
-                // 1. Move HTML to raw store (if this hash hasn't been seen before).
-                if !hash_exists(&html_hash, &file_extension, store_path)? {
-                    move_temp_to_raw(&temp_html, &html_hash, store_path)?;
-                }
-
-                // 2. Process favicon while the temp dir still exists.
-                //    Errors here are silenced — favicon is supplementary.
-                let favicon_info: Option<(String, i64)> = (|| -> Option<(String, i64)> {
-                    let fav_hash = result.favicon_hash.as_deref()?;
-                    let fav_ext = result.favicon_ext.as_deref()?;
-                    let fav_temp = store_path
-                        .join("temp")
-                        .join(&timestamp)
-                        .join(format!("{timestamp}.favicon{fav_ext}"));
-                    if !fav_temp.exists() {
-                        return None;
-                    }
-                    let fav_size = fs::metadata(&fav_temp).ok()?.len() as i64;
-                    let fav_raw = raw_relative_path_from_hash(fav_hash, fav_ext).ok()?;
-                    if !hash_exists(fav_hash, fav_ext, store_path).ok()? {
-                        move_temp_to_raw(&fav_temp, fav_hash, store_path).ok()?;
-                    }
-                    let fav_blob = database::BlobRecord {
-                        sha256: fav_hash.to_string(),
-                        byte_size: fav_size,
-                        mime_type: None,
-                        extension: extension_without_dot(fav_ext),
-                        raw_relpath: path_to_store_string(&fav_raw),
-                    };
-                    let fav_blob_id = database::upsert_blob(&conn, &fav_blob).ok()?;
-                    Some((fav_blob.raw_relpath, fav_blob_id))
-                })();
-
-                // 3. Remove the temp directory.
-                let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-
-                // 4. Create the entry + primary_media artifact.
-                // Strip mirror branding from title when fetched via Freedium.
-                let entry_title = if is_freedium_fetch {
-                    html_title.as_deref().map(|t| {
-                        t.trim_end_matches(" - Freedium")
-                            .trim_end_matches(" \u{2014} Freedium")
-                            .trim()
-                            .to_string()
-                    })
-                } else {
-                    html_title
-                };
-                let entry = record_media_entry(
-                    &conn,
-                    store_path,
-                    user_id,
-                    &run,
-                    &item,
-                    locator,
-                    locator,
-                    source,
-                    &html_hash,
-                    &file_extension,
-                    byte_size,
-                    entry_title,
-                    None,
-                    None,
-                )?;
-
-                // 5. Add favicon artifact if we captured one.
-                if let Some((fav_relpath, fav_blob_id)) = favicon_info {
-                    let _ = database::add_entry_artifact(
-                        &conn,
-                        &database::NewArtifact {
-                            entry_id: entry.id,
-                            artifact_role: "favicon".to_string(),
-                            storage_area: "raw".to_string(),
-                            relpath: fav_relpath,
-                            blob_id: Some(fav_blob_id),
-                            logical_path: None,
-                            metadata_json: None,
-                        },
-                    );
-                }
-
-                // 6. Register each extracted font as a deduplicated blob + artifact.
-                for font in extracted_fonts {
-                    let font_blob = database::BlobRecord {
-                        sha256: font.sha256.clone(),
-                        byte_size: font.byte_size,
-                        mime_type: mime_for_font_ext(&font.ext),
-                        extension: font.ext.strip_prefix('.').map(|s| s.to_string()),
-                        raw_relpath: font.raw_relpath.clone(),
-                    };
-                    if let Ok(blob_id) = database::upsert_blob(&conn, &font_blob) {
-                        let _ = database::add_entry_artifact(
-                            &conn,
-                            &database::NewArtifact {
-                                entry_id: entry.id,
-                                artifact_role: "font".to_string(),
-                                storage_area: "raw".to_string(),
-                                relpath: font.raw_relpath,
-                                blob_id: Some(blob_id),
-                                logical_path: None,
-                                metadata_json: None,
-                            },
-                        );
-                    }
-                }
-
-                // 7. Store how many bytes this entry gets "for free" from earlier entries.
-                database::refresh_entry_cached_bytes(&conn, entry.id)?;
-
-                database::finish_archive_run(&conn, run.id)?;
-                return Ok(CaptureResult {
-                    run_uid: run.run_uid.clone(),
-                    status: "completed".to_string(),
-                    completed_child_count: 0,
-                    ublock_skipped: result.ublock_skipped,
-                    cookie_ext_skipped: result.cookie_ext_skipped,
-                });
-            }
+            Ok(staged) => staged,
             Err(e) => {
                 return Err(fail_run(
                     &conn,
@@ -1982,7 +2140,29 @@ pub fn perform_capture(
                     &format!("Failed to archive web page: {e}"),
                 ));
             }
-        }
+        };
+        let (ublock_skipped, cookie_ext_skipped) =
+            (staged.ublock_skipped, staged.cookie_ext_skipped);
+        record_web_page(
+            &conn,
+            store_path,
+            user_id,
+            &run,
+            &item,
+            locator,
+            locator,
+            staged,
+            None,
+            locator_source_metadata(locator, locator),
+        )?;
+        database::finish_archive_run(&conn, run.id)?;
+        return Ok(CaptureResult {
+            run_uid: run.run_uid.clone(),
+            status: "completed".to_string(),
+            completed_child_count: 0,
+            ublock_skipped,
+            cookie_ext_skipped,
+        });
     }
 
     // Sources: Tweets or Twitter Threads

@@ -647,6 +647,8 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     : null
   const isPreviewable = detail && !isAudio && (
     (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread') ||
+    // Crawl sites preview their first archived page.
+    detail.summary.entity_kind === 'site' ||
     (primaryMedia && PREVIEW_EXTS.has(pmExt))
   )
 

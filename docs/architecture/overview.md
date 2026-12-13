@@ -79,7 +79,7 @@ Entries support a two-level parent/child hierarchy. A **container entry** (playl
 Rules:
 - Maximum nesting depth is 2 (root → child). Children cannot have children.
 - The UI shows child entries collapsed under their parent, expandable with a chevron.
-- Container entries are created by playlist/channel captures. Single-video and all other source types produce a standalone root entry with no children.
+- Container entries are created by playlist/channel captures and by crawls (`web`/`site`, see [Crawl Capture](#crawl-capture)). Single-video and all other source types produce a standalone root entry with no children.
 - Children have a persisted sibling order: `archived_entries.position` (0-based per parent, `NULL` for roots). `list_child_entries` orders by it (tie-break `archived_at, id`).
 - New children are always appended (`MAX(position)+1` in `create_archived_entry`): an initial playlist/channel capture keeps playlist enumeration order; sync appends newly found videos after the existing (possibly user-reordered) children.
 - Users whose roles are allowed by the instance setting `reorder_children_role_bits` (auth DB `instance_settings`; default ADMIN|OWNER = 12; editable only by the Owner in Settings → Instance → Permissions) reorder an expanded parent's children on the main page. Exactly one control is shown, selected purely in CSS: the ↑/↓ buttons are the default, and a single `(hover: hover) and (pointer: fine) and (min-width: 641px)` query swaps in the drag handle (HTML5 drag-and-drop). Touch, no-pointer, phone-width (≤ 640px) viewports, and browsers that can't evaluate the query keep the arrows, since HTML5 DnD is unreliable there and no feature test detects it. Alt+↑/↓ on a focused child row works on all inputs (advertised via `aria-keyshortcuts`). The UI sends the full child UID list to `PUT /api/archives/:archive_id/entries/:entry_uid/children/order` (401 guest, 403 role not in mask, 404 unknown parent or a parent the caller can't see under the `list_child_entries` rule (`database::caller_sees_all_children`), 400 unless the list is exactly the current children). `/api/auth/me` and login return `can_reorder_children`; the UI hides reorder controls when it is false.
@@ -169,6 +169,27 @@ Web pages (`Source::WebPage`) take a longer path than yt-dlp or tweets:
 3. **Reader mode** (optional) concatenates Mozilla's `Readability.js` from `vendor/readability/` into the SingleFile browser script and stamps absolute URLs on lazy images so the serialised DOM points to fetchable sources.
 4. **Freedium cleanup** strips mirror UI (nav, footer, toaster, author header, download control) using multi-signal selectors so article-authored controls aren't hit.
 5. **Rust post-processing.** After SingleFile writes the HTML, a Rust pass fetches any images the browser couldn't inline (bounded reads, same-origin cookie forwarding) and embeds them as data URIs. Title extraction scans the full saved HTML (or the font-stripped rewrite in server captures), including `<title>` tags with attributes.
+
+`capture::stage_web_page` (steps 1–5 plus font extraction) and `capture::record_web_page` (raw store, entry, favicon
+and font artifacts) are shared by single-page captures and crawls.
+
+## Crawl Capture
+
+`CaptureConfig::crawl` (`crawl::CrawlOptions`) turns a web URL capture into a breadth-first crawl
+(`crates/archivr-core/src/crawl/mod.rs`, `crawl_with`):
+
+- The start page is staged first; only then is a `web`/`site` **container entry** created (no primary media, the
+  start page's favicon, crawl options in `source_metadata_json.crawl`). Each archived page (`web`/`page`) or file
+  (`web`/`file`) is a child, appended in crawl order; each attempted URL gets a run item under the container's item.
+- SingleFile collects the rendered page's `a[href]`/`area[href]` links in the browser (before reader mode or script
+  removal) into a meta tag that `downloader/singlefile.rs` strips before hashing.
+- `crawl/url.rs` owns the dedupe key (`page_key`), the scope rule and link filtering; `crawl/robots.rs` parses
+  `robots.txt` (RFC 9309, product token `archivr`).
+- Progress is merged into `capture_jobs.notes_json.crawl` after every page (`database::merge_capture_job_notes`,
+  SQLite `json_patch`). The cancel endpoint sets `notes_json.crawl.cancel_requested`; the crawl checks it between pages.
+- Archived pages are stored unmodified. `serve_artifact` rewrites links at serve time for children of a site
+  container (`crawl/rewrite.rs`): links to pages of the same crawl the caller may see point at their artifact URLs,
+  every other web link gets `target="_blank"`, and `<base>` is removed.
 
 ## Read Data Flow
 
@@ -374,6 +395,9 @@ fetch is in flight (`has_pending_subtitle_fetches`). Every one of these calls is
 | YouTube subtitles (track planning, yt-dlp args, staging) | `crates/archivr-core/src/downloader/ytdlp.rs` |
 | Subtitle artifacts, transcript reduction, track ranking, summary-time fetch | `crates/archivr-core/src/subtitles.rs` |
 | Pasted-text capture (staging, hashing, MIME allowlist) | `crates/archivr-core/src/downloader/text.rs` and `capture.rs` |
+| Crawl engine, scope/dedupe rules, robots.txt, archived-link rewriting | `crates/archivr-core/src/crawl/` |
+| Serve-time link rewriting of crawl pages, crawl capture body fields | `crates/archivr-server/src/routes.rs` (`serve_artifact`, `capture_handler`) |
+| Crawl Stop endpoint | `crates/archivr-server/src/jobs.rs` (`cancel_capture_job_handler`) |
 | LLM summary providers, prompt, `PROMPT_VERSION`, input building | `crates/archivr-core/src/summarizer.rs` |
 | Local transcription engines, audio, job slot, `transcribe_entry` | `crates/archivr-core/src/transcriber.rs` |
 | Subprocess timeout runner | `crates/archivr-core/src/process.rs` |

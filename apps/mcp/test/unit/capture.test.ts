@@ -94,6 +94,38 @@ describe("capture_url", () => {
     expect(api.calls("GET", `/api/archives/${ARCHIVE}/capture_jobs/job_1`)).toHaveLength(0);
   });
 
+  test("forwards every crawl option in the capture POST", async () => {
+    const { api, direct } = setup();
+    api.on("POST", CAPTURES, { status: 202, json: { job_uid: "job_1", status: "pending" } });
+    const options = {
+      crawl: true,
+      crawl_max_depth: 2,
+      crawl_max_pages: 25,
+      crawl_scope: "host",
+      crawl_respect_robots: false,
+      crawl_include_files: true,
+      crawl_max_file_mib: 0,
+    };
+    const result = await callTool(captureUrl, { locator: "https://example.com/docs/", ...options, wait: false }, direct);
+    expect(result.isError).toBeUndefined();
+    expect(api.calls("POST", CAPTURES)[0]?.json).toEqual({ locator: "https://example.com/docs/", ...options });
+  });
+
+  test.each([
+    { crawl_max_depth: 0 },
+    { crawl_max_depth: 11 },
+    { crawl_max_pages: 0 },
+    { crawl_max_pages: 1001 },
+    { crawl_max_file_mib: -1 },
+    { crawl_max_file_mib: 1048577 },
+    { crawl_max_depth: 1.5 },
+    { crawl_scope: "external" },
+  ])("rejects invalid crawl limits or scope before posting: %j", async (options) => {
+    const { api, direct } = setup();
+    await expect(callTool(captureUrl, { locator: "https://example.com/", ...options, wait: false }, direct)).rejects.toThrow();
+    expect(api.requests).toHaveLength(0);
+  });
+
   test("reports progress while polling", async () => {
     const { api, direct } = setup();
     api.on("POST", CAPTURES, { status: 202, json: { job_uid: "job_1", status: "pending" } });

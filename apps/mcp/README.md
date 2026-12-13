@@ -94,7 +94,7 @@ Two further restrictions apply:
 
 ## Tool catalogue
 
-There are 69 tools in total. 63 are registered by default and the 6 `credentials` tools are opt-in.
+There are 70 tools in total. 64 are registered by default and the 6 `credentials` tools are opt-in.
 
 Columns: **Role** is the minimum role for the tool to be shown. The server still enforces it. **Class** is `read`, `write` or `destructive`. `open-world` means the tool makes outbound requests to arbitrary URLs or to a configured LLM provider. Destructive tools require a literal `confirm: true` argument and refuse the call without it.
 
@@ -116,11 +116,11 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `download_artifact` | user | write | Stream an archived file into `ARCHIVR_MCP_DOWNLOAD_DIR` (no size limit). |
 | `export_entries` | user | write | Export up to 100 entries as an HTML or Markdown ZIP bundle saved into `ARCHIVR_MCP_DOWNLOAD_DIR`. |
 
-### Capture (15 tools, default on)
+### Capture (16 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
-| `capture_url` | user | write, open-world | Archive a URL (web pages, tweets, YouTube, Reddit, Instagram, TikTok and more). |
+| `capture_url` | user | write, open-world | Archive a URL (web pages, tweets, YouTube, Reddit, Instagram, TikTok and more), optionally crawling linked same-site pages and files as a site snapshot. |
 | `capture_text` | user | write | Archive text as a new entry with the given title (max 2 MiB). |
 | `capture_file` | user | write | Upload a file from the directories in `ARCHIVR_MCP_UPLOAD_ROOTS` and archive it. |
 | `probe_url` | user | read, open-world | Run yt-dlp against a URL to list the video qualities before capturing. |
@@ -129,6 +129,7 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `rearchive_entry` | user | destructive, open-world | Re-fetch a tweet or tweet thread and replace the entry's archived artifacts on success; if the scrape fails the existing data is kept. |
 | `list_capture_jobs` | user | read | List capture jobs in an archive, newest first, optionally filtered by status. |
 | `get_capture_job` | user | read | Get one capture job: status, error, produced entries and per-item outcomes (items capped at 200). |
+| `cancel_capture_job` | user | write | Stop a pending or running crawl, keeping pages already archived. |
 | `list_runs` | user | read | List capture runs (one per capture, including each playlist item), newest first. |
 | `get_summary` | user | read | Read the latest completed summary of an entry and the latest generation attempt. |
 | `summarize_entry` | user | write, open-world | Generate an LLM summary of an entry with a server-configured provider. |
@@ -222,6 +223,8 @@ Wait limits:
 - Other operations: title generation and URL probes 3 minutes, upload 15 minutes, blob scan 2 minutes, blob cleanup 10 minutes, yt-dlp update 10 minutes.
 
 When a wait runs out, the tool returns `{"status": "running", "job_uid": ...}`. That is not an error. The job keeps running on the server. Check it with `get_capture_job` or `list_capture_jobs`. Cancelling the MCP request stops only the polling, not the job. Pass `wait: false` to get the job back without waiting.
+
+Crawls can run much longer than the default wait limit. Use `capture_url` with `crawl: true` and `wait: false`, then poll `get_capture_job` for `notes.crawl` progress. Use `cancel_capture_job` to request a stop; already archived pages are kept. Re-crawling creates a new site snapshot.
 
 ## Uploads and downloads
 

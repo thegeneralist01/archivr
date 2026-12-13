@@ -20,6 +20,43 @@ function storage(values = {}) {
 }
 
 describe('shared CaptureDialog', () => {
+  test('offers crawling for a web page but not a YouTube capture', () => {
+    globalThis.sessionStorage = storage()
+    const render = locator => renderToStaticMarkup(<CaptureDialog open archiveId="personal" requestKey={locator} initialItems={[{ locator }]} />)
+    expect(render('https://example.com/docs/')).toContain('Crawl linked pages')
+    expect(render('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).not.toContain('Crawl linked pages')
+  })
+
+  test('renders crawl scope, defaults and per-capture overrides', () => {
+    globalThis.sessionStorage = storage({
+      'captureItems:request:crawl-options': JSON.stringify({ requestKey: 'crawl-options', items: [
+        { locator: 'https://example.com/en/latest/index.html', crawlEnabled: true, crawlMaxDepth: 2, crawlRespectRobots: false },
+      ] }),
+    })
+    const markup = renderToStaticMarkup(<CaptureDialog open archiveId="personal" requestKey="crawl-options"
+      initialItems={[{ locator: 'https://example.com/en/latest/index.html' }]} />)
+    expect(markup).toContain('This section (example.com/en/latest/)')
+    expect(markup).toContain('Whole site (example.com)')
+    expect(markup).toContain('max="10"')
+    expect(markup).toContain('value="2"')
+    expect(markup).toContain('placeholder="100"')
+    expect(markup).toContain('0 = no limit')
+    expect(markup).toContain('Include linked files')
+    expect(markup).toMatch(/type="checkbox"\/>Respect robots\.txt/)
+  })
+
+  test('hides the crawl file limit when linked files are disabled', () => {
+    globalThis.sessionStorage = storage({
+      'captureItems:request:crawl-no-files': JSON.stringify({ requestKey: 'crawl-no-files', items: [
+        { locator: 'https://example.com/', crawlEnabled: true, crawlIncludeFiles: false },
+      ] }),
+    })
+    const markup = renderToStaticMarkup(<CaptureDialog open archiveId="personal" requestKey="crawl-no-files"
+      initialItems={[{ locator: 'https://example.com/' }]} />)
+    expect(markup).toContain('Respect robots.txt')
+    expect(markup).not.toContain('Max file size (MiB)')
+  })
+
   test('renders a separate text seed without submitting or reading the ordinary draft', () => {
     globalThis.sessionStorage = storage({ captureItems: JSON.stringify([{ locator: 'ordinary-draft' }]) })
     let calls = 0

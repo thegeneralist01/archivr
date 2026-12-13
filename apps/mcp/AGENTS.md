@@ -59,4 +59,4 @@ The e2e admin-route cross-check reads `crates/archivr-server/src` and fails when
 
 ## Out of scope by decision
 
-Archive creation, the TOML registry and env vars are Nix-managed in Archivr. Env-derived config is read-only through `server_info effective_config`. There is no job-cancel tool: the server cannot abort a running capture. `public_index_enabled`, `public_entry_content_enabled` and `open_registration_enabled` are stored but inert in Archivr today; tool descriptions say so.
+Archive creation, the TOML registry and env vars are Nix-managed in Archivr. Env-derived config is read-only through `server_info effective_config`. The `cancel_capture_job` tool requests a cooperative stop for crawl captures only, preserving already archived pages; other captures cannot be stopped. `public_index_enabled`, `public_entry_content_enabled` and `open_registration_enabled` are stored but inert in Archivr today; tool descriptions say so.
