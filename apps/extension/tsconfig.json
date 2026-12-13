@@ -10,7 +10,6 @@
     "allowJs": true,
     "checkJs": false,
     "skipLibCheck": true,
-    "baseUrl": ".",
     "paths": { "@archivr/*": ["../web/src/*"] },
     "types": ["chrome", "vite/client"]
   },
