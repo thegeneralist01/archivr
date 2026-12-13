@@ -3,7 +3,7 @@
 ###############################################################################
 # Stage 1 – Build the web UI (apps/web)
 ###############################################################################
-FROM oven/bun:1.3.14 AS web
+FROM oven/bun:1.4.5 AS web
 
 WORKDIR /web
 COPY apps/web/package.json apps/web/bun.lock ./
