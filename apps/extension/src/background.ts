@@ -34,10 +34,21 @@ type Pairing = {
   state: "waiting" | "minting" | "ambiguous";
   error?: string;
 };
+type StoredState = {
+  config?: Config;
+  pairing?: Pairing;
+  jobs?: Job[];
+  drafts?: Record<string, {
+    items: unknown[];
+    notice?: string;
+    container?: string;
+    createdAt: number;
+  }>;
+};
 const store = chrome.storage.local;
 const ready = (async () => {
   await store.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  const { pairing } = await store.get("pairing");
+  const { pairing } = await store.get<Pick<StoredState, "pairing">>("pairing");
   if (pairing?.state === "minting")
     await store.set({ pairing: recoverPairing(pairing) });
 })();
@@ -45,9 +56,9 @@ let pairingFlight: Promise<any> | null = null;
 let jobQueue: Promise<any> = Promise.resolve();
 async function state() {
   await ready;
-  return store.get(["config", "pairing", "jobs", "drafts"]);
+  return store.get<StoredState>(["config", "pairing", "jobs", "drafts"]);
 }
-function fail(message: string, status?: number) {
+function fail(message: string, status?: number): never {
   const error: any = new Error(message);
   error.status = status;
   throw error;
@@ -179,7 +190,8 @@ async function startPair(originInput: string) {
   const tab = existing
     ? await chrome.tabs.update(existing.id!, { active: true })
     : await chrome.tabs.create({ url: origin });
-  await store.set({ pairing: { origin, tabId: tab.id!, state: "waiting" } });
+  if (tab?.id === undefined) fail("The server tab could not be opened.");
+  await store.set({ pairing: { origin, tabId: tab.id, state: "waiting" } });
   return getStatus();
 }
 async function checkPair() {
