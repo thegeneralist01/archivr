@@ -296,6 +296,8 @@ pub fn open_or_initialize(archive_path: &Path) -> Result<Connection> {
 }
 
 pub fn initialize_schema(conn: &Connection) -> Result<()> {
+    // The default-collection backfill below runs on every open; `create_archived_entry`
+    // relies on inserting and enrolling atomically so it never sees an unenrolled entry.
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(
@@ -2856,8 +2858,26 @@ pub fn delete_orphaned_blob_rows(conn: &Connection) -> Result<usize> {
     )?)
 }
 
+/// Inserts an entry and enrolls it in the default collection atomically. Every
+/// `open_or_initialize` re-runs the default-collection backfill, which enrolls a `private`
+/// entry with bits 0; if another connection could see the entry row before its enrollment,
+/// that backfill would win the `INSERT OR IGNORE` and hide the new entry from users.
 pub fn create_archived_entry(conn: &Connection, entry: &NewEntry) -> Result<ArchivedEntry> {
     validate_visibility(&entry.visibility)?;
+    conn.execute_batch("SAVEPOINT create_archived_entry")?;
+    match insert_and_enroll_entry(conn, entry) {
+        Ok(created) => {
+            conn.execute_batch("RELEASE create_archived_entry")?;
+            Ok(created)
+        }
+        Err(e) => {
+            conn.execute_batch("ROLLBACK TO create_archived_entry; RELEASE create_archived_entry")?;
+            Err(e)
+        }
+    }
+}
+
+fn insert_and_enroll_entry(conn: &Connection, entry: &NewEntry) -> Result<ArchivedEntry> {
     let entry_uid = public_id("entry");
     let structured_root_relpath = format!("structured/{entry_uid}");
 
@@ -2916,8 +2936,7 @@ pub fn create_archived_entry(conn: &Connection, entry: &NewEntry) -> Result<Arch
             "SELECT default_visibility_bits FROM collections WHERE id = ?1",
             [default_coll_id],
             |row| row.get::<_, i64>(0).map(|v| v as u32),
-        )
-        .unwrap_or(0)
+        )?
     } else {
         visibility_to_bits(&entry.visibility)
     };
