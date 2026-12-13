@@ -2828,7 +2828,8 @@ async fn update_instance_settings_handler(
         settings.auto_thread_title_enabled = v;
     }
     if let Some(kinds) = body.auto_thread_title_providers {
-        settings.auto_thread_title_providers = validate_auto_title_providers(kinds)?;
+        settings.auto_thread_title_providers = thread_title::validate_title_provider_kinds(kinds)
+            .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
     }
     if settings.auto_thread_title_enabled && settings.auto_thread_title_providers.is_empty() {
         return Err(ApiError::bad_request(
@@ -2904,27 +2905,6 @@ async fn fetch_openai_models_handler(
     .map_err(|e| ApiError::bad_request(&format!("failed to fetch models: {e:#}")))?;
 
     Ok(Json(serde_json::json!({ "models": models })))
-}
-
-/// Trims and checks an ordered automatic-title provider list: known kinds only, no duplicates.
-fn validate_auto_title_providers(kinds: Vec<String>) -> Result<Vec<String>, ApiError> {
-    let mut out: Vec<String> = Vec::with_capacity(kinds.len());
-    for raw in kinds {
-        let kind = raw.trim();
-        if !summarizer::PROVIDER_KINDS.contains(&kind) {
-            return Err(ApiError::bad_request(&format!(
-                "unknown summary provider {kind:?}; expected one of: {}",
-                summarizer::PROVIDER_KINDS.join(", ")
-            )));
-        }
-        if out.iter().any(|k| k == kind) {
-            return Err(ApiError::bad_request(&format!(
-                "provider {kind:?} is listed more than once"
-            )));
-        }
-        out.push(kind.to_string());
-    }
-    Ok(out)
 }
 
 /// Ordered title providers for automatic thread titles, resolved like the manual Generate title
