@@ -53,7 +53,8 @@ touches the Capture dialog, its helpers or `styles.css` also needs the extension
 
 - Rust dependencies go in `[workspace.dependencies]` of the root `Cargo.toml` and are referenced with `workspace = true`.
 - A change to `apps/web/bun.lock` or `apps/web/package.json` invalidates the per-system `frontendDepsHash` values in
-  `flake.nix`. After it reaches `master`, the **Update frontend deps hash** workflow opens a PR with the new values.
+  `flake.nix`. On a pull request from a branch of this repository, the **Update frontend deps hash** workflow commits
+  the new values to the branch and re-runs CI; the Nix job fails until then.
   By hand: run `nix build .#frontend-deps --rebuild 2>&1 | grep "got:"` on each system and paste the hash.
 - The yt-dlp pin in `flake.nix` is bumped weekly by the **Update yt-dlp** workflow; keep the Dockerfile's pip pin in
   step when you change it by hand ([yt-dlp guide](docs/guide/yt-dlp.md)).

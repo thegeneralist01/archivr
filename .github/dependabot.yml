@@ -1,6 +1,11 @@
-# Monthly, grouped updates: one pull request per ecosystem and directory.
-# A bump of apps/web/bun.lock also needs new flake.nix frontendDepsHash values;
-# the "Update frontend deps hash" workflow opens that follow-up after merge.
+# Monthly updates. Packages that must move together share a group, so a major
+# bump arrives as one pull request instead of several that cannot pass alone:
+# - react/react-dom and their types; vite and its React plugin.
+# - axum, axum-extra and the tower crates.
+# apps/web and apps/extension share UI source, so a group's pull requests for the
+# two directories should land together. A change to apps/web/bun.lock also needs new
+# flake.nix frontendDepsHash values; the "Update frontend deps hash" workflow
+# commits them to the pull request.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -10,34 +15,31 @@ updates:
     groups:
       actions:
         patterns: ['*']
-    labels: [dependencies, area/ci]
+    labels: [dependencies]
 
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: monthly
     groups:
+      axum:
+        patterns: [axum, axum-*, tower, tower-*]
       cargo:
         update-types: [minor, patch]
-    labels: [dependencies, area/server]
+    labels: [dependencies]
 
   - package-ecosystem: bun
-    directory: /apps/web
+    directories: [/apps/web, /apps/extension]
     schedule:
       interval: monthly
     groups:
-      web:
+      react:
+        patterns: [react, react-dom, '@types/react', '@types/react-dom']
+      vite:
+        patterns: [vite, '@vitejs/*']
+      ui:
         update-types: [minor, patch]
-    labels: [dependencies, area/web]
-
-  - package-ecosystem: bun
-    directory: /apps/extension
-    schedule:
-      interval: monthly
-    groups:
-      extension:
-        update-types: [minor, patch]
-    labels: [dependencies, area/extension]
+    labels: [dependencies]
 
   - package-ecosystem: bun
     directory: /apps/mcp
@@ -46,10 +48,10 @@ updates:
     groups:
       mcp:
         update-types: [minor, patch]
-    labels: [dependencies, area/mcp]
+    labels: [dependencies]
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: monthly
-    labels: [dependencies, area/deploy]
+    labels: [dependencies]
