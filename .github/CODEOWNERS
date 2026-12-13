@@ -1,0 +1,3 @@
+# Default owner for every path. Add narrower entries below this line as
+# module ownership grows; the last matching pattern wins.
+* @thegeneralist01

@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose new behavior or a change to existing behavior.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and what blocks you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: checkboxes
+    id: modules
+    attributes:
+      label: Affected modules
+      options:
+        - label: Server, core or CLI
+        - label: Web UI
+        - label: Chrome extension
+        - label: MCP server
+        - label: Deployment

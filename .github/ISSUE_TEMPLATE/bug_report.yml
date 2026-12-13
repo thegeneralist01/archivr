@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in Archivr behaves incorrectly.
+labels: [bug]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: Module
+      options:
+        - Server or core (capture, storage, API)
+        - CLI
+        - Web UI
+        - Chrome extension
+        - MCP server
+        - Deployment (Docker, NixOS)
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Commit SHA, image tag, or extension version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact URLs, settings and commands. Remove tokens, cookies and private URLs.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant server stderr, browser console or MCP client output, redacted.
+      render: text

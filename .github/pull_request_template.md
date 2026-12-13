@@ -1,15 +1,19 @@
 ## Change
 
-Describe the problem and resulting behavior.
+What problem this solves and the resulting behavior.
 
 ## Verification
 
-List the checks actually run and relevant limitations.
+Checks actually run (commands, manual steps) and their limits. CI runs only the jobs whose inputs changed; say if you ran anything it does not.
 
-## Ecosystem impact
+## Cross-module impact
 
-Complete the [ecosystem change checklist](https://github.com/thegeneralist01/archivr/blob/master/docs/ecosystem-change-checklist.md) for this change. Briefly record each project's applicability, action or reason, verification, and related PR, commit, or named follow-up. Explain any "not applicable" result.
+Review the [cross-module change checklist](https://github.com/thegeneralist01/archivr/blob/master/docs/development/cross-module-changes.md). For each module, record whether it is affected and what changed, or why it is not.
 
-- Archivr:
-- Chrome extension:
-- MCP server:
+| Module | Affected? | Change, or reason not affected |
+| --- | --- | --- |
+| Server, core and CLI (`crates/`) | | |
+| Web UI (`apps/web`) | | |
+| Chrome extension (`apps/extension`) | | |
+| MCP server (`apps/mcp`) | | |
+| Deployment and docs (`deploy/`, `docs/`) | | |

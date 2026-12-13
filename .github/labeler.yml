@@ -1,0 +1,22 @@
+# Path-based PR labels, applied by .github/workflows/labeler.yml.
+area/server:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'vendor/**']
+area/web:
+  - changed-files:
+      - any-glob-to-any-file: ['apps/web/**']
+area/extension:
+  - changed-files:
+      - any-glob-to-any-file: ['apps/extension/**']
+area/mcp:
+  - changed-files:
+      - any-glob-to-any-file: ['apps/mcp/**']
+area/deploy:
+  - changed-files:
+      - any-glob-to-any-file: ['deploy/**', 'Dockerfile', '.dockerignore', 'docker-compose.yml', 'flake.nix', 'flake.lock']
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**']
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file: ['docs/**', '**/*.md']

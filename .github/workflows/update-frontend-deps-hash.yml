@@ -34,12 +34,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # No magic-nix-cache here: a cached copy of the old output would satisfy the old
       # hash without rebuilding, and the stale hash would pass unnoticed.
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Compute frontendDepsHash
         env:
@@ -68,7 +68,7 @@ jobs:
           printf '%s\n' "$hash" > "out/${SYSTEM}"
 
       - name: Upload hash
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-deps-hash-${{ matrix.system }}
           path: out/${{ matrix.system }}
@@ -82,10 +82,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download hashes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: frontend-deps-hash-*
           merge-multiple: true
@@ -113,7 +113,7 @@ jobs:
 
       - name: Open pull request
         if: steps.rewrite.outputs.systems != ''
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: auto/frontend-deps-hash
           delete-branch: true

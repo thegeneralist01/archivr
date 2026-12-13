@@ -1,0 +1,55 @@
+# Monthly, grouped updates: one pull request per ecosystem and directory.
+# A bump of apps/web/bun.lock also needs new flake.nix frontendDepsHash values;
+# the "Update frontend deps hash" workflow opens that follow-up after merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+    labels: [dependencies, area/ci]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    labels: [dependencies, area/server]
+
+  - package-ecosystem: bun
+    directory: /apps/web
+    schedule:
+      interval: monthly
+    groups:
+      web:
+        update-types: [minor, patch]
+    labels: [dependencies, area/web]
+
+  - package-ecosystem: bun
+    directory: /apps/extension
+    schedule:
+      interval: monthly
+    groups:
+      extension:
+        update-types: [minor, patch]
+    labels: [dependencies, area/extension]
+
+  - package-ecosystem: bun
+    directory: /apps/mcp
+    schedule:
+      interval: monthly
+    groups:
+      mcp:
+        update-types: [minor, patch]
+    labels: [dependencies, area/mcp]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    labels: [dependencies, area/deploy]
