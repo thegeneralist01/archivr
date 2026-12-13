@@ -14,7 +14,7 @@ RUN bun x vite build --outDir dist
 ###############################################################################
 # Stage 2 – Build the Rust server and CLI binaries
 ###############################################################################
-FROM rust:1.88-slim-bookworm AS builder
+FROM rust:1.100-slim-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
