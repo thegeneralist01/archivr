@@ -127,14 +127,13 @@ pub fn resolve_title_model_with_openai_overrides(
     if let Some(m) = instance_override.map(str::trim).filter(|m| !m.is_empty()) {
         return Some((m.to_string(), TitleModelSource::Instance));
     }
-    if kind == "openai_compatible" {
-        if let Some(m) = openai_overrides
+    if kind == "openai_compatible"
+        && let Some(m) = openai_overrides
             .and_then(|o| o.model.as_deref())
             .map(str::trim)
             .filter(|m| !m.is_empty())
-        {
-            return Some((m.to_string(), TitleModelSource::Instance));
-        }
+    {
+        return Some((m.to_string(), TitleModelSource::Instance));
     }
     if let Some(m) = optional_env(var)
         .map(|m| m.trim().to_string())
@@ -585,7 +584,7 @@ mod tests {
         assert_eq!(ok(&twenty), "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10");
         let long_word = "x".repeat(120);
         assert!(ok(&long_word).chars().count() <= MAX_TOPIC_CHARS);
-        let long_words = vec!["abcdefghijk"; 10].join(" ");
+        let long_words = ["abcdefghijk"; 10].join(" ");
         let cut = ok(&long_words);
         assert!(cut.chars().count() <= MAX_TOPIC_CHARS);
         assert!(!cut.ends_with(' '));

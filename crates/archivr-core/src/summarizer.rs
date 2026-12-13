@@ -977,10 +977,10 @@ fn flatten_article_blocks(v: &serde_json::Value, out: &mut Vec<String>) {
         }
         serde_json::Value::Object(fields) => {
             for (key, value) in fields {
-                if TEXT_KEYS.contains(&key.as_str()) {
-                    if let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) {
-                        out.push(text.to_string());
-                    }
+                if TEXT_KEYS.contains(&key.as_str())
+                    && let Some(text) = value.as_str().filter(|text| !text.trim().is_empty())
+                {
+                    out.push(text.to_string());
                 }
                 flatten_article_blocks(value, out);
             }
@@ -1410,10 +1410,10 @@ pub fn normalize_summary_json(raw: &str) -> String {
         _ => unfenced,
     };
 
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(candidate) {
-        if v.get("summary").and_then(|s| s.as_str()).is_some() {
-            return v.to_string();
-        }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(candidate)
+        && v.get("summary").and_then(|s| s.as_str()).is_some()
+    {
+        return v.to_string();
     }
     serde_json::json!({
         "tldr": "",
@@ -1769,7 +1769,7 @@ mod tests {
         // well-known install path, so accept either the bare name or any
         // file-name-`claude` path.
         assert!(
-            c.executable == PathBuf::from("claude")
+            c.executable == *"claude"
                 || c.executable
                     .file_name()
                     .map(|f| f == "claude")
@@ -1787,7 +1787,7 @@ mod tests {
         // the bare `codex` fallback is acceptable — `resolve_cli` is
         // deliberately opportunistic.
         assert!(
-            c.executable == PathBuf::from("codex")
+            c.executable == *"codex"
                 || c.executable
                     .file_name()
                     .map(|f| f == "codex")

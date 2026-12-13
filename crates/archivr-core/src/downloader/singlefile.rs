@@ -348,7 +348,7 @@ pub fn save(
 /// Returns:
 /// - `(Some(path), false)` — uBlock is enabled and the extension dir is valid.
 /// - `(None, true)`  — uBlock is enabled but the extension dir is missing/invalid
-///                     (warns to stderr; the capture proceeds without ad-blocking).
+///   (warns to stderr; the capture proceeds without ad-blocking).
 /// - `(None, false)` — uBlock is disabled (`ARCHIVR_UBLOCK=false` or overridden).
 fn resolve_ublock_config(enabled_override: Option<bool>) -> (Option<PathBuf>, bool) {
     // The override (from instance settings or per-capture body) takes precedence over env.
@@ -390,7 +390,7 @@ fn resolve_ublock_config(enabled_override: Option<bool>) -> (Option<PathBuf>, bo
 /// Returns:
 /// - `(Some(path), false)` — cookie-consent ext is enabled and the extension dir is valid.
 /// - `(None, true)`  — cookie-consent ext is enabled but the extension dir is missing/invalid
-///                     (warns to stderr; the capture proceeds without cookie-consent blocking).
+///   (warns to stderr; the capture proceeds without cookie-consent blocking).
 /// - `(None, false)` — cookie-consent ext is disabled (`ARCHIVR_COOKIE_CONSENT=false` or overridden).
 fn resolve_cookie_ext_config(enabled_override: Option<bool>) -> (Option<PathBuf>, bool) {
     let want_cookie_ext = enabled_override.unwrap_or_else(|| {
@@ -933,11 +933,9 @@ impl<R: Read> HtmlBytes<R> {
     fn title_text(&mut self) -> Option<String> {
         let mut text = Vec::new();
         while let Some(byte) = self.next() {
-            if byte == b'<' {
-                if self.closing_tag(b"title") {
-                    let title = String::from_utf8_lossy(&text).trim().to_string();
-                    return if title.is_empty() { None } else { Some(title) };
-                }
+            if byte == b'<' && self.closing_tag(b"title") {
+                let title = String::from_utf8_lossy(&text).trim().to_string();
+                return if title.is_empty() { None } else { Some(title) };
             }
             text.push(byte);
         }
@@ -1025,10 +1023,10 @@ fn extract_and_save_favicon(
             // Look for href="data:image/...;base64,..."
             if let Some(href_pos) = tag.find("href=") {
                 let after_href = &content[tag_start + href_pos + 5..];
-                let (quote, after_quote) = if after_href.starts_with('"') {
-                    ('"', &after_href[1..])
-                } else if after_href.starts_with('\'') {
-                    ('\'', &after_href[1..])
+                let (quote, after_quote) = if let Some(rest) = after_href.strip_prefix('"') {
+                    ('"', rest)
+                } else if let Some(rest) = after_href.strip_prefix('\'') {
+                    ('\'', rest)
                 } else {
                     search_pos = tag_end + 1;
                     continue;
@@ -1228,14 +1226,14 @@ fn fetch_image_as_data_uri(
         bail!("non-image Content-Type: {mime}");
     }
     // Reject early when the server advertises a body larger than the cap.
-    if let Some(cl) = resp.content_length() {
-        if cl as usize > max_bytes {
-            bail!(
-                "Content-Length {} exceeds {} MiB cap",
-                cl,
-                max_bytes / (1024 * 1024)
-            );
-        }
+    if let Some(cl) = resp.content_length()
+        && cl as usize > max_bytes
+    {
+        bail!(
+            "Content-Length {} exceeds {} MiB cap",
+            cl,
+            max_bytes / (1024 * 1024)
+        );
     }
     // Stream at most max_bytes + 1 bytes so we never buffer an unbounded body.
     // Reading one byte past the limit lets us distinguish "exactly at cap" from

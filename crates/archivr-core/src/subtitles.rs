@@ -406,14 +406,15 @@ fn clean_cue_line(line: &str) -> String {
 /// extends the previous one (rolling auto-captions) replaces it.
 fn push_deduped(out: &mut Vec<String>, line: String) {
     let recent = &out[out.len().saturating_sub(2)..];
-    if recent.iter().any(|l| *l == line) {
+    if recent.contains(&line) {
         return;
     }
-    if let Some(last) = out.last_mut() {
-        if line.len() > last.len() && line.starts_with(last.as_str()) {
-            *last = line;
-            return;
-        }
+    if let Some(last) = out.last_mut()
+        && line.len() > last.len()
+        && line.starts_with(last.as_str())
+    {
+        *last = line;
+        return;
     }
     out.push(line);
 }

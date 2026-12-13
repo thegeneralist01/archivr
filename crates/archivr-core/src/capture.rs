@@ -175,10 +175,10 @@ pub fn resolve_cookies_for_url(
                 _ => false,
             },
         };
-        if applies {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&rule.cookies_json) {
-                result.extend(map);
-            }
+        if applies
+            && let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&rule.cookies_json)
+        {
+            result.extend(map);
         }
     }
     result
@@ -335,37 +335,35 @@ pub(crate) fn expand_shorthand_to_url(path: &str, source: &Source) -> String {
     if matches!(
         source,
         Source::YouTubeVideo | Source::YouTubePlaylist | Source::YouTubeChannel
-    ) {
-        if let Some(after) = path
-            .strip_prefix("yt:")
-            .or_else(|| path.strip_prefix("youtube:"))
+    ) && let Some(after) = path
+        .strip_prefix("yt:")
+        .or_else(|| path.strip_prefix("youtube:"))
+    {
+        if let Some(id) = after
+            .strip_prefix("video/")
+            .or_else(|| after.strip_prefix("short/"))
+            .or_else(|| after.strip_prefix("shorts/"))
         {
-            if let Some(id) = after
-                .strip_prefix("video/")
-                .or_else(|| after.strip_prefix("short/"))
-                .or_else(|| after.strip_prefix("shorts/"))
-            {
-                return format!("https://www.youtube.com/watch?v={id}");
-            }
-            if let Some(id) = after.strip_prefix("playlist/") {
-                return format!("https://www.youtube.com/playlist?list={id}");
-            }
-            if let Some(id) = after.strip_prefix("channel/") {
-                return format!("https://www.youtube.com/channel/{id}");
-            }
-            if let Some(id) = after.strip_prefix("c/") {
-                return format!("https://www.youtube.com/c/{id}");
-            }
-            if let Some(id) = after.strip_prefix("user/") {
-                return format!("https://www.youtube.com/user/{id}");
-            }
-            if let Some(handle) = after.strip_prefix("@") {
-                return format!("https://www.youtube.com/@{handle}");
-            }
-            // bare yt:ID — validated 11-char video ID
-            if is_youtube_video_id(after) {
-                return format!("https://www.youtube.com/watch?v={after}");
-            }
+            return format!("https://www.youtube.com/watch?v={id}");
+        }
+        if let Some(id) = after.strip_prefix("playlist/") {
+            return format!("https://www.youtube.com/playlist?list={id}");
+        }
+        if let Some(id) = after.strip_prefix("channel/") {
+            return format!("https://www.youtube.com/channel/{id}");
+        }
+        if let Some(id) = after.strip_prefix("c/") {
+            return format!("https://www.youtube.com/c/{id}");
+        }
+        if let Some(id) = after.strip_prefix("user/") {
+            return format!("https://www.youtube.com/user/{id}");
+        }
+        if let Some(handle) = after.strip_prefix("@") {
+            return format!("https://www.youtube.com/@{handle}");
+        }
+        // bare yt:ID — validated 11-char video ID
+        if is_youtube_video_id(after) {
+            return format!("https://www.youtube.com/watch?v={after}");
         }
     }
 
@@ -373,38 +371,37 @@ pub(crate) fn expand_shorthand_to_url(path: &str, source: &Source) -> String {
     if matches!(
         source,
         Source::YouTubeMusicTrack | Source::YouTubeMusicPlaylist
-    ) {
-        if let Some(after) = path.strip_prefix("ytm:") {
-            if let Some(id) = after.strip_prefix("playlist/") {
-                return format!("https://music.youtube.com/playlist?list={id}");
-            }
-            // bare ytm:ID → track
-            return format!("https://music.youtube.com/watch?v={after}");
+    ) && let Some(after) = path.strip_prefix("ytm:")
+    {
+        if let Some(id) = after.strip_prefix("playlist/") {
+            return format!("https://music.youtube.com/playlist?list={id}");
         }
+        // bare ytm:ID → track
+        return format!("https://music.youtube.com/watch?v={after}");
     }
 
     // Spotify shorthands: spotify:track:ID, spotify:album:ID, spotify:playlist:ID
     if matches!(
         source,
         Source::SpotifyTrack | Source::SpotifyAlbum | Source::SpotifyPlaylist
-    ) {
-        if let Some(after) = path.strip_prefix("spotify:") {
-            if let Some(id) = after.strip_prefix("track:") {
-                return format!("https://open.spotify.com/track/{id}");
-            }
-            if let Some(id) = after.strip_prefix("album:") {
-                return format!("https://open.spotify.com/album/{id}");
-            }
-            if let Some(id) = after.strip_prefix("playlist:") {
-                return format!("https://open.spotify.com/playlist/{id}");
-            }
+    ) && let Some(after) = path.strip_prefix("spotify:")
+    {
+        if let Some(id) = after.strip_prefix("track:") {
+            return format!("https://open.spotify.com/track/{id}");
+        }
+        if let Some(id) = after.strip_prefix("album:") {
+            return format!("https://open.spotify.com/album/{id}");
+        }
+        if let Some(id) = after.strip_prefix("playlist:") {
+            return format!("https://open.spotify.com/playlist/{id}");
         }
     }
 
-    if *source == Source::X && (path.starts_with("tweet:media:") || path.starts_with("x:media:")) {
-        if let Some(tweet_id) = path.split(':').next_back().and_then(parse_tweet_id) {
-            return format!("https://x.com/i/status/{tweet_id}");
-        }
+    if *source == Source::X
+        && (path.starts_with("tweet:media:") || path.starts_with("x:media:"))
+        && let Some(tweet_id) = path.split(':').next_back().and_then(parse_tweet_id)
+    {
+        return format!("https://x.com/i/status/{tweet_id}");
     }
 
     if let Some(path) = path.strip_prefix("instagram:") {
@@ -1600,16 +1597,16 @@ pub fn perform_capture(
                             continue;
                         }
                     };
-                    if !hash_exists(&hash, &file_extension, store_path).unwrap_or(false) {
-                        if let Err(e) = move_temp_to_raw(&temp_file, &hash, store_path) {
-                            eprintln!("warn: move_temp_to_raw child: {e:#}");
-                            let _ = database::fail_archive_run_item(
-                                &conn,
-                                child_item.id,
-                                &format!("failed to move downloaded file: {e:#}"),
-                            );
-                            continue;
-                        }
+                    if !hash_exists(&hash, &file_extension, store_path).unwrap_or(false)
+                        && let Err(e) = move_temp_to_raw(&temp_file, &hash, store_path)
+                    {
+                        eprintln!("warn: move_temp_to_raw child: {e:#}");
+                        let _ = database::fail_archive_run_item(
+                            &conn,
+                            child_item.id,
+                            &format!("failed to move downloaded file: {e:#}"),
+                        );
+                        continue;
                     }
                     let archived_subtitles =
                         subtitles::archive_staged_subtitles(store_path, dl.subtitles);
@@ -3641,7 +3638,7 @@ mod tests {
 
         let entry = record_tweet_entry(
             &conn,
-            &store_path,
+            store_path,
             user_id,
             &run,
             &item,
@@ -4072,8 +4069,10 @@ mod tests {
 
     #[test]
     fn generate_entry_title_webpage_with_title() {
-        let mut meta = PlatformMetadata::default();
-        meta.title = Some("Paul Graham \u{2014} Great Work".to_string());
+        let meta = PlatformMetadata {
+            title: Some("Paul Graham \u{2014} Great Work".to_string()),
+            ..Default::default()
+        };
         assert_eq!(
             generate_entry_title(Source::WebPage, &meta),
             "Paul Graham \u{2014} Great Work"

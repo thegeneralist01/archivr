@@ -415,11 +415,7 @@ fn build_thread(
     let mut root_id = start_id;
     let mut visited: HashSet<String> = HashSet::new();
     visited.insert(root_id.clone());
-    loop {
-        let status = match status_map.get(&root_id) {
-            Some(s) => s,
-            None => break,
-        };
+    while let Some(status) = status_map.get(&root_id) {
         match in_reply_to_id(status) {
             Some(pid) if status_map.contains_key(&pid) && !visited.contains(&pid) => {
                 visited.insert(pid.clone());
@@ -436,24 +432,18 @@ fn build_thread(
             Some(id) => id,
             None => continue,
         };
-        if let Some(parent) = in_reply_to_id(status) {
-            if status_map.contains_key(&parent) {
-                children_map.entry(parent).or_default().push(id);
-            }
+        if let Some(parent) = in_reply_to_id(status)
+            && status_map.contains_key(&parent)
+        {
+            children_map.entry(parent).or_default().push(id);
         }
     }
 
     // Sort siblings by created_at then by id.
     for children in children_map.values_mut() {
         children.sort_by(|a, b| {
-            let ca = status_map
-                .get(a)
-                .and_then(|s| created_at_secs(s))
-                .unwrap_or(0);
-            let cb = status_map
-                .get(b)
-                .and_then(|s| created_at_secs(s))
-                .unwrap_or(0);
+            let ca = status_map.get(a).and_then(created_at_secs).unwrap_or(0);
+            let cb = status_map.get(b).and_then(created_at_secs).unwrap_or(0);
             ca.cmp(&cb).then(a.cmp(b))
         });
     }
@@ -652,7 +642,7 @@ fn parse_post(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let quote = quoted_id.as_deref().and_then(|qid| {
-        if conversation_ids.map_or(false, |c| c.contains(qid)) {
+        if conversation_ids.is_some_and(|c| c.contains(qid)) {
             return None;
         }
         status

@@ -241,10 +241,10 @@ pub fn update_tools(
 
     let mut yt_dlp = install_yt_dlp(&client, requested_yt_dlp_version, log);
     if refresh && yt_dlp.is_ok() {
-        if let Some(target) = state_dir_yt_dlp() {
-            if let Err(Some(reason)) = probe_version_detail(&target) {
-                yt_dlp = Err(anyhow!(unusable_install_message(&target, &reason)));
-            }
+        if let Some(target) = state_dir_yt_dlp()
+            && let Err(Some(reason)) = probe_version_detail(&target)
+        {
+            yt_dlp = Err(anyhow!(unusable_install_message(&target, &reason)));
         }
         refresh_yt_dlp();
     }

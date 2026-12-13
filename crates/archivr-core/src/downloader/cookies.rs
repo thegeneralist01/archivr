@@ -110,8 +110,7 @@ pub fn write_json_cookie_file(
         })
         .collect();
 
-    let json_str = serde_json::to_string(&entries)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let json_str = serde_json::to_string(&entries).map_err(std::io::Error::other)?;
     f.write_all(json_str.as_bytes())?;
     Ok(())
 }

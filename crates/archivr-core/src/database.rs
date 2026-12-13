@@ -3239,10 +3239,10 @@ pub fn rename_tag(
     let new_full_path = format!("{}/{}", parent_prefix, new_slug);
 
     // Collision check: bail if another tag already owns this path.
-    if let Some(existing) = get_tag_by_path(conn, &new_full_path)? {
-        if existing.tag_uid != tag_uid {
-            bail!("tag path already exists: {new_full_path}");
-        }
+    if let Some(existing) = get_tag_by_path(conn, &new_full_path)?
+        && existing.tag_uid != tag_uid
+    {
+        bail!("tag path already exists: {new_full_path}");
     }
 
     let new_name = humanize_slug(&new_slug);
@@ -3351,10 +3351,10 @@ pub fn move_tag(
     }
 
     // Collision check.
-    if let Some(existing) = get_tag_by_path(conn, &new_full_path)? {
-        if existing.tag_uid != tag_uid {
-            bail!("a tag already exists at path: {new_full_path}");
-        }
+    if let Some(existing) = get_tag_by_path(conn, &new_full_path)?
+        && existing.tag_uid != tag_uid
+    {
+        bail!("a tag already exists at path: {new_full_path}");
     }
 
     let new_parent_id: Option<i64> = new_parent.as_ref().map(|p| p.id);

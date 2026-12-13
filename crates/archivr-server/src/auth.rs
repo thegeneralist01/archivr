@@ -58,47 +58,44 @@ impl FromRequestParts<AppState> for AuthUser {
         let jar = CookieJar::from_headers(&parts.headers);
         if let Some(cookie) = jar.get("session") {
             let session_uid = cookie.value().to_string();
-            if let Ok(conn) = database::open_auth_db(auth_db_path) {
-                if let Ok(Some(session)) = database::get_session(&conn, &session_uid) {
-                    // Conditional touch: only update if >60s since last_seen_at
-                    let should_touch = chrono::DateTime::parse_from_rfc3339(&session.last_seen_at)
-                        .map(|last| {
-                            chrono::Utc::now() - last.with_timezone(&chrono::Utc)
-                                > chrono::Duration::seconds(60)
-                        })
-                        .unwrap_or(true);
-                    if should_touch {
-                        let _ = database::touch_session(&conn, &session_uid);
-                    }
-                    return Ok(AuthUser::Authenticated {
-                        user_id: session.user_id,
-                        role_bits: session.role_bits,
-                    });
+            if let Ok(conn) = database::open_auth_db(auth_db_path)
+                && let Ok(Some(session)) = database::get_session(&conn, &session_uid)
+            {
+                // Conditional touch: only update if >60s since last_seen_at
+                let should_touch = chrono::DateTime::parse_from_rfc3339(&session.last_seen_at)
+                    .map(|last| {
+                        chrono::Utc::now() - last.with_timezone(&chrono::Utc)
+                            > chrono::Duration::seconds(60)
+                    })
+                    .unwrap_or(true);
+                if should_touch {
+                    let _ = database::touch_session(&conn, &session_uid);
                 }
+                return Ok(AuthUser::Authenticated {
+                    user_id: session.user_id,
+                    role_bits: session.role_bits,
+                });
             }
         }
 
         // 2. Try Bearer token
-        if let Some(auth_header) = parts.headers.get("Authorization") {
-            if let Ok(header_str) = auth_header.to_str() {
-                if let Some(raw_token) = header_str.strip_prefix("Bearer ") {
-                    let token_hash = hash_token(raw_token);
-                    if let Ok(conn) = database::open_auth_db(auth_db_path) {
-                        if let Ok(Some((user_id, token_uid))) =
-                            database::get_user_for_token(&conn, &token_hash)
-                        {
-                            if let Ok(role_bits) = database::compute_role_bits(&conn, user_id) {
-                                // Throttled: writes last_used_at at most once per 60s per token.
-                                let _ = auth_credentials::touch_token_throttled(
-                                    &conn,
-                                    &token_uid,
-                                    TOKEN_TOUCH_INTERVAL_SECS,
-                                );
-                                return Ok(AuthUser::Authenticated { user_id, role_bits });
-                            }
-                        }
-                    }
-                }
+        if let Some(auth_header) = parts.headers.get("Authorization")
+            && let Ok(header_str) = auth_header.to_str()
+            && let Some(raw_token) = header_str.strip_prefix("Bearer ")
+        {
+            let token_hash = hash_token(raw_token);
+            if let Ok(conn) = database::open_auth_db(auth_db_path)
+                && let Ok(Some((user_id, token_uid))) =
+                    database::get_user_for_token(&conn, &token_hash)
+                && let Ok(role_bits) = database::compute_role_bits(&conn, user_id)
+            {
+                // Throttled: writes last_used_at at most once per 60s per token.
+                let _ = auth_credentials::touch_token_throttled(
+                    &conn,
+                    &token_uid,
+                    TOKEN_TOUCH_INTERVAL_SECS,
+                );
+                return Ok(AuthUser::Authenticated { user_id, role_bits });
             }
         }
 

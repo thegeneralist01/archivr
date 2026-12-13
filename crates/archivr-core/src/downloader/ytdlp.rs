@@ -31,10 +31,10 @@ static RESOLVED_YT_DLP: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// would give us without taking on the dependency: `~/Library/Application Support`
 /// on macOS, `$XDG_STATE_HOME` (default `~/.local/state`) elsewhere.
 pub fn state_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os(STATE_DIR_ENV) {
-        if !dir.is_empty() {
-            return Some(PathBuf::from(dir));
-        }
+    if let Some(dir) = env::var_os(STATE_DIR_ENV)
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir));
     }
 
     let home = PathBuf::from(env::var_os("HOME").filter(|h| !h.is_empty())?);
@@ -91,10 +91,10 @@ pub fn yt_dlp_candidates() -> Vec<(&'static str, PathBuf)> {
     if let Some(p) = pinned_yt_dlp() {
         candidates.push(("env (ARCHIVR_YT_DLP)", p));
     }
-    if let Some(p) = state_dir_yt_dlp() {
-        if p.is_file() {
-            candidates.push(("state-dir", p));
-        }
+    if let Some(p) = state_dir_yt_dlp()
+        && p.is_file()
+    {
+        candidates.push(("state-dir", p));
     }
     candidates
 }
@@ -208,10 +208,10 @@ pub fn quality_format(quality: Option<&str>) -> String {
         // quality, so prefer it first. Both are taken natively — no transcode.
         return "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best".to_string();
     }
-    if let Some(q) = quality {
-        if let Some(h) = q.strip_suffix('p').and_then(|n| n.parse::<u32>().ok()) {
-            return format!("bestvideo[height<={h}]+bestaudio/best[height<={h}]/best");
-        }
+    if let Some(q) = quality
+        && let Some(h) = q.strip_suffix('p').and_then(|n| n.parse::<u32>().ok())
+    {
+        return format!("bestvideo[height<={h}]+bestaudio/best[height<={h}]/best");
     }
     "bestvideo+bestaudio/best".to_string()
 }
@@ -401,13 +401,13 @@ pub fn plan_subtitle_request(metadata_json: Option<&str>) -> Option<SubtitleRequ
             }
         }
     }
-    if chosen_manual.is_empty() && chosen_auto.is_empty() {
-        if let Some(code) = ["en-orig", "en"]
+    if chosen_manual.is_empty()
+        && chosen_auto.is_empty()
+        && let Some(code) = ["en-orig", "en"]
             .into_iter()
             .find(|c| auto.iter().any(|k| k == c))
-        {
-            chosen_auto.push(code.to_string());
-        }
+    {
+        chosen_auto.push(code.to_string());
     }
     if chosen_manual.is_empty() && chosen_auto.is_empty() {
         return None;

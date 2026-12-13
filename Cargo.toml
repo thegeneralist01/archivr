@@ -10,6 +10,11 @@ resolver = "2"
 version = "0.1.0"
 edition = "2024"
 
+[workspace.lints.clippy]
+# Capture and storage entry points thread many independent options through
+# plain parameters by design; a struct per call site would not add clarity.
+too_many_arguments = "allow"
+
 [workspace.dependencies]
 anyhow = "1.0.100"
 axum = { version = "0.7.9", features = ["multipart"] }

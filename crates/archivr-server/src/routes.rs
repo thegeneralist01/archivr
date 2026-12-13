@@ -99,16 +99,15 @@ async fn setup_guard(State(state): State<AppState>, req: Request, next: Next) ->
         || path == "/favicon.ico"
         || path == "/favicon.svg"
         || path == "/health";
-    if !exempt {
-        if let Ok(conn) = database::open_auth_db(&state.auth_db_path) {
-            if matches!(database::ensure_owner_exists(&conn), Ok(false)) {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    axum::Json(serde_json::json!({ "error": "setup_required" })),
-                )
-                    .into_response();
-            }
-        }
+    if !exempt
+        && let Ok(conn) = database::open_auth_db(&state.auth_db_path)
+        && matches!(database::ensure_owner_exists(&conn), Ok(false))
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({ "error": "setup_required" })),
+        )
+            .into_response();
     }
     next.run(req).await
 }
@@ -231,7 +230,7 @@ fn extract_client_ip(req: &Request) -> IpAddr {
             .headers()
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').last())
+            .and_then(|s| s.split(',').next_back())
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(peer),
 
@@ -607,10 +606,10 @@ async fn entry_detail(
 ) -> Result<Json<archive::EntryDetail>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
-    if matches!(auth_user, AuthUser::Guest) {
-        if !database::is_entry_publicly_accessible(&conn, &entry_uid)? {
-            return Err(ApiError::unauthorized("login required"));
-        }
+    if matches!(auth_user, AuthUser::Guest)
+        && !database::is_entry_publicly_accessible(&conn, &entry_uid)?
+    {
+        return Err(ApiError::unauthorized("login required"));
     }
     ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
     let mut detail = archive::get_entry_detail(&conn, &entry_uid)?
@@ -803,19 +802,18 @@ async fn request_entry_summary_handler(
             }
             Err(e) => return Err(e),
         };
-        if !force {
-            if let Some(existing) = database::find_entry_summary(
+        if !force
+            && let Some(existing) = database::find_entry_summary(
                 &conn,
                 entry_id,
                 &provider_kind,
                 provider_model.as_deref(),
                 summarizer::PROMPT_VERSION,
                 &input.input_sha256,
-            )? {
-                if existing.status == "completed" {
-                    return Ok(PreflightOutcome::Cached(existing));
-                }
-            }
+            )?
+            && existing.status == "completed"
+        {
+            return Ok(PreflightOutcome::Cached(existing));
         }
         let summary_uid = database::upsert_pending_entry_summary(
             &conn,
@@ -1019,19 +1017,18 @@ fn record_background_summary_failure(
     summary_uid: &str,
     error: &anyhow::Error,
 ) {
-    if let Ok(conn) = database::open_or_initialize(archive_path) {
-        if let Ok(Some(row)) = database::get_entry_summary_by_uid(&conn, summary_uid) {
-            if row.status != "failed" {
-                database::update_entry_summary_status(
-                    &conn,
-                    summary_uid,
-                    "failed",
-                    None,
-                    Some(&summary_failure_error_text(error)),
-                )
-                .ok();
-            }
-        }
+    if let Ok(conn) = database::open_or_initialize(archive_path)
+        && let Ok(Some(row)) = database::get_entry_summary_by_uid(&conn, summary_uid)
+        && row.status != "failed"
+    {
+        database::update_entry_summary_status(
+            &conn,
+            summary_uid,
+            "failed",
+            None,
+            Some(&summary_failure_error_text(error)),
+        )
+        .ok();
     }
 }
 
@@ -1434,14 +1431,10 @@ async fn patch_entry_handler(
     let mounted = mounted_archive(&state, &archive_id)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
-    let title = body
-        .title
-        .as_deref()
-        .map(|s| {
-            let t = s.trim();
-            if t.is_empty() { None } else { Some(t) }
-        })
-        .flatten();
+    let title = body.title.as_deref().and_then(|s| {
+        let t = s.trim();
+        if t.is_empty() { None } else { Some(t) }
+    });
     if database::update_entry_title(&conn, &entry_uid, title)? {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -1999,16 +1992,16 @@ async fn capture_handler(
                 // Opt-in: title the X threads this run created before the job completes, so the
                 // refreshed list shows the final title. Failures keep `Thread by @…`, never fail
                 // the capture.
-                if let Some(providers) = &auto_title_providers {
-                    if let Err(e) = catch_job_panic("auto thread title", &job_uid_bg, || {
+                if let Some(providers) = &auto_title_providers
+                    && let Err(e) = catch_job_panic("auto thread title", &job_uid_bg, || {
                         thread_title::auto_title_run_threads(
                             &archive_paths,
                             &result.run_uid,
                             providers,
                         )
-                    }) {
-                        eprintln!("warn: auto thread title for job {job_uid_bg}: {e:#}");
-                    }
+                    })
+                {
+                    eprintln!("warn: auto thread title for job {job_uid_bg}: {e:#}");
                 }
                 let mut notes_map = serde_json::Map::new();
                 if result.ublock_skipped {
@@ -2861,21 +2854,21 @@ async fn update_instance_settings_handler(
     if let Some(v) = body.modal_closer_enabled {
         settings.modal_closer_enabled = v;
     }
-    if let Some(mask) = body.reorder_children_role_bits {
-        if mask != settings.reorder_children_role_bits {
-            if !auth_user.has_role(ROLE_OWNER) {
-                return Err(ApiError::forbidden(
-                    "only the owner can change who may reorder child entries",
-                ));
-            }
-            let grantable = database::grantable_role_bits(&tx)?;
-            if mask & !grantable != 0 {
-                return Err(ApiError::bad_request(
-                    "reorder_children_role_bits may only contain bits of existing non-guest roles",
-                ));
-            }
-            settings.reorder_children_role_bits = mask;
+    if let Some(mask) = body.reorder_children_role_bits
+        && mask != settings.reorder_children_role_bits
+    {
+        if !auth_user.has_role(ROLE_OWNER) {
+            return Err(ApiError::forbidden(
+                "only the owner can change who may reorder child entries",
+            ));
         }
+        let grantable = database::grantable_role_bits(&tx)?;
+        if mask & !grantable != 0 {
+            return Err(ApiError::bad_request(
+                "reorder_children_role_bits may only contain bits of existing non-guest roles",
+            ));
+        }
+        settings.reorder_children_role_bits = mask;
     }
     for (kind, value) in [
         ("anthropic_http", body.title_model_anthropic_http),
@@ -3203,11 +3196,11 @@ async fn create_cookie_rule_handler(
             "url_pattern is required for non-global rules",
         ));
     }
-    if body.pattern_kind == "regex" {
-        if let Some(pat) = &body.url_pattern {
-            regex::Regex::new(pat)
-                .map_err(|e| ApiError::bad_request(&format!("invalid regex: {e}")))?;
-        }
+    if body.pattern_kind == "regex"
+        && let Some(pat) = &body.url_pattern
+    {
+        regex::Regex::new(pat)
+            .map_err(|e| ApiError::bad_request(&format!("invalid regex: {e}")))?;
     }
     let conn = database::open_auth_db(&state.auth_db_path)?;
     let url_pattern = body.url_pattern.as_deref().filter(|s| !s.trim().is_empty());
@@ -3250,11 +3243,11 @@ async fn update_cookie_rule_handler(
             "cookies_json must be a JSON object whose values are all strings, e.g. {\"name\": \"value\"}",
         ));
     }
-    if pattern_kind == "regex" {
-        if let Some(pat) = &url_pattern {
-            regex::Regex::new(pat)
-                .map_err(|e| ApiError::bad_request(&format!("invalid regex: {e}")))?;
-        }
+    if pattern_kind == "regex"
+        && let Some(pat) = &url_pattern
+    {
+        regex::Regex::new(pat)
+            .map_err(|e| ApiError::bad_request(&format!("invalid regex: {e}")))?;
     }
     database::update_cookie_rule(
         &conn,
@@ -3425,14 +3418,14 @@ fn collect_orphaned_disk_files(
                 let ft = entry.file_type()?;
                 if ft.is_dir() {
                     stack.push(path);
-                } else if ft.is_file() {
-                    if let Ok(rel) = path.strip_prefix(store_path) {
-                        // Normalise to forward slashes (relevant on Windows if ever deployed there).
-                        let relpath = rel.to_string_lossy().replace('\\', "/");
-                        if !referenced.contains(&relpath) {
-                            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                            result.push((path, size));
-                        }
+                } else if ft.is_file()
+                    && let Ok(rel) = path.strip_prefix(store_path)
+                {
+                    // Normalise to forward slashes (relevant on Windows if ever deployed there).
+                    let relpath = rel.to_string_lossy().replace('\\', "/");
+                    if !referenced.contains(&relpath) {
+                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        result.push((path, size));
                     }
                 }
             }
@@ -4005,10 +3998,8 @@ async fn get_collection_handler(
         let rows = stmt.query_map([record.id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u32))
         })?;
-        for r in rows {
-            if let Ok((uid, bits)) = r {
-                vis_map.insert(uid, bits);
-            }
+        for (uid, bits) in rows.flatten() {
+            vis_map.insert(uid, bits);
         }
     }
     let entries_json: Vec<serde_json::Value> = entries
@@ -4475,6 +4466,10 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "ENV_LOCK serializes process-env mutation for the whole test"
+    )]
     async fn capture_options_only_advertises_executable_cli_providers() {
         use std::os::unix::fs::PermissionsExt;
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -8341,7 +8336,7 @@ mod tests {
         std::fs::create_dir_all(&favicon_dir).unwrap();
         std::fs::write(
             favicon_dir.join("favicon.png"),
-            &[0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+            [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
         )
         .unwrap();
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
@@ -8438,7 +8433,7 @@ mod tests {
         let response = app(registry, auth_path)
             .oneshot(
                 Request::builder()
-                    .uri(&format!("/api/archives/test/blobs/{sha256}"))
+                    .uri(format!("/api/archives/test/blobs/{sha256}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -8490,7 +8485,7 @@ mod tests {
         let response = app(registry, auth_path)
             .oneshot(
                 Request::builder()
-                    .uri(&format!("/api/archives/test/blobs/{sha256}"))
+                    .uri(format!("/api/archives/test/blobs/{sha256}"))
                     .header("cookie", &session_cookie)
                     .body(Body::empty())
                     .unwrap(),
@@ -9473,6 +9468,10 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "ENV_LOCK serializes process-env mutation for the whole test"
+    )]
     async fn thread_title_generates_and_persists() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::fs::PermissionsExt;

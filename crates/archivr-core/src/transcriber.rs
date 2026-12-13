@@ -1575,7 +1575,7 @@ mod tests {
 
     fn no_transcribe_dirs_left(paths: &ArchivePaths) -> bool {
         let temp = paths.store_path.join("temp");
-        !fs::read_dir(&temp).map_or(false, |rd| {
+        !fs::read_dir(&temp).is_ok_and(|rd| {
             rd.flatten()
                 .any(|e| e.file_name().to_string_lossy().starts_with("transcribe-"))
         })

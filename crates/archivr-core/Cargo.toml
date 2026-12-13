@@ -22,3 +22,6 @@ tempfile.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+
+[lints]
+workspace = true

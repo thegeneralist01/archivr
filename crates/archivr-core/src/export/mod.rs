@@ -167,7 +167,7 @@ pub fn export_entries(
         .filter(|s| {
             s.parent_entry_uid
                 .as_ref()
-                .map_or(true, |p| !uid_set.contains(p))
+                .is_none_or(|p| !uid_set.contains(p))
         })
         .collect();
 
@@ -409,7 +409,7 @@ fn try_poster(ffmpeg: &Path, src: &Path, out: &Path, ffmpeg_missing: &mut bool) 
 fn is_not_found(err: &anyhow::Error) -> bool {
     err.chain().any(|e| {
         e.downcast_ref::<std::io::Error>()
-            .map_or(false, |io| io.kind() == std::io::ErrorKind::NotFound)
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
     })
 }
 
@@ -597,17 +597,17 @@ fn collect_body_assets(
     match body {
         model::ExportBody::Video(a) => {
             out.push(a.clone());
-            if let Some(poster) = posters.get(&a.name) {
-                if let Ok(sz) = poster.metadata().map(|m| m.len()) {
-                    out.push(model::Asset {
-                        source: poster.clone(),
-                        name: poster
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        byte_size: sz,
-                    });
-                }
+            if let Some(poster) = posters.get(&a.name)
+                && let Ok(sz) = poster.metadata().map(|m| m.len())
+            {
+                out.push(model::Asset {
+                    source: poster.clone(),
+                    name: poster
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    byte_size: sz,
+                });
             }
         }
         model::ExportBody::Audio(a)
@@ -638,27 +638,27 @@ fn collect_post_assets(
     if let Some(a) = &post.avatar {
         out.push(a.clone());
     }
-    if let Some((_, _, cover)) = &post.article {
-        if let Some(a) = cover {
-            out.push(a.clone());
-        }
+    if let Some((_, _, cover)) = &post.article
+        && let Some(a) = cover
+    {
+        out.push(a.clone());
     }
     for photo in &post.photos {
         out.push(photo.clone());
     }
     for (video, _) in &post.videos {
         out.push(video.clone());
-        if let Some(poster) = posters.get(&video.name) {
-            if let Ok(sz) = poster.metadata().map(|m| m.len()) {
-                out.push(model::Asset {
-                    source: poster.clone(),
-                    name: poster
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    byte_size: sz,
-                });
-            }
+        if let Some(poster) = posters.get(&video.name)
+            && let Ok(sz) = poster.metadata().map(|m| m.len())
+        {
+            out.push(model::Asset {
+                source: poster.clone(),
+                name: poster
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                byte_size: sz,
+            });
         }
     }
     if let Some(quote) = &post.quote {
@@ -1018,7 +1018,7 @@ mod tests {
             include_credit: true,
             caller_bits: u32::MAX,
         };
-        let export = export_entries(&ctx.paths, &[uid.clone()], &opts).unwrap();
+        let export = export_entries(&ctx.paths, std::slice::from_ref(&uid), &opts).unwrap();
         let (file, _, filename, _) = export.open().unwrap();
         assert!(filename.ends_with(".zip"), "filename: {filename}");
         let html = read_zip_entry(file, "index.html");

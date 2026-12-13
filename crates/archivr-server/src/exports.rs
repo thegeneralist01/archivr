@@ -130,7 +130,7 @@ async fn export_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
     use archivr_core::{archive, database};
     use axum::http::StatusCode;
 

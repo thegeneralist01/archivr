@@ -872,6 +872,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "ENV_LOCK serializes process-env mutation for the whole test"
+    )]
     async fn effective_config_bind_source() {
         let dir = tempfile::tempdir().unwrap();
         let (mut registry, _, auth_path) = make_test_registry(&dir);

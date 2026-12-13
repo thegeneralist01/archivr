@@ -428,6 +428,11 @@ fn render_posts(
     s
 }
 
+// `posters` reaches this renderer but no post markup consumes it yet.
+#[expect(
+    clippy::only_used_in_recursion,
+    reason = "posters are not rendered inside posts yet"
+)]
 fn render_post(
     post: &Post,
     mode: AssetMode,

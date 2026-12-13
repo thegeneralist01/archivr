@@ -539,7 +539,12 @@ mod tests {
         assert_eq!(DenoVersion::parse("2.9"), None);
         assert_eq!(DenoVersion::parse("2.9.7.1"), None);
         assert!(DenoVersion::parse("2.10.0") > v297);
-        assert_eq!(v297.unwrap().to_string(), "2.9.7");
+        assert_eq!(
+            DenoVersion::parse("2.9.7")
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some("2.9.7")
+        );
     }
 
     #[test]
