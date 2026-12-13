@@ -1,5 +1,5 @@
-use std::{collections::HashMap, io::Write, path::Path};
 use serde_json::json;
+use std::{collections::HashMap, io::Write, path::Path};
 
 /// Writes a Netscape-format HTTP cookie file suitable for yt-dlp `--cookies` and
 /// single-file `--browser-cookies-file`. The file is created with mode 0o600
@@ -116,7 +116,6 @@ pub fn write_json_cookie_file(
     Ok(())
 }
 
-
 /// Extracts the exact hostname from a URL, suitable for use as the Netscape
 /// cookie domain.
 ///
@@ -171,7 +170,10 @@ mod tests {
         let c = &entries[0];
         assert_eq!(c["name"], "__Host-session");
         assert_eq!(c["value"], "abc123");
-        assert!(c.get("domain").is_none(), "__Host- must not have domain field");
+        assert!(
+            c.get("domain").is_none(),
+            "__Host- must not have domain field"
+        );
         assert_eq!(c["url"], "https://example.com/page");
         assert_eq!(c["path"], "/");
         assert_eq!(c["secure"], true);
@@ -182,18 +184,15 @@ mod tests {
         let mut cookies = HashMap::new();
         cookies.insert("__Secure-token".to_string(), "xyz".to_string());
         let f = NamedTempFile::new().unwrap();
-        write_json_cookie_file(
-            &cookies,
-            "example.com",
-            "https://example.com/",
-            f.path(),
-        )
-        .unwrap();
+        write_json_cookie_file(&cookies, "example.com", "https://example.com/", f.path()).unwrap();
         let entries = read_json(&f);
         let c = &entries[0];
         assert_eq!(c["domain"], "example.com");
         assert_eq!(c["secure"], true);
-        assert!(c.get("url").is_none(), "__Secure- should not carry url field");
+        assert!(
+            c.get("url").is_none(),
+            "__Secure- should not carry url field"
+        );
     }
 
     #[test]
@@ -201,17 +200,14 @@ mod tests {
         let mut cookies = HashMap::new();
         cookies.insert("cf_bm".to_string(), "val".to_string());
         let f = NamedTempFile::new().unwrap();
-        write_json_cookie_file(
-            &cookies,
-            "example.com",
-            "https://example.com/",
-            f.path(),
-        )
-        .unwrap();
+        write_json_cookie_file(&cookies, "example.com", "https://example.com/", f.path()).unwrap();
         let entries = read_json(&f);
         let c = &entries[0];
         assert_eq!(c["domain"], "example.com");
-        assert!(c.get("secure").map(|v| v != true).unwrap_or(true), "regular cookie should not be forced secure");
+        assert!(
+            c.get("secure").map(|v| v != true).unwrap_or(true),
+            "regular cookie should not be forced secure"
+        );
         assert!(c.get("url").is_none());
     }
 
@@ -229,7 +225,10 @@ mod tests {
         .unwrap();
         let entries = read_json(&f);
         let c = &entries[0];
-        assert!(c["url"].as_str().unwrap().starts_with("https://"), "must use https url for __Host- even when page is http");
+        assert!(
+            c["url"].as_str().unwrap().starts_with("https://"),
+            "must use https url for __Host- even when page is http"
+        );
         assert!(c.get("domain").is_none());
     }
 }

@@ -28,7 +28,11 @@ pub const JS_RUNTIME_ENV: &str = "ARCHIVR_JS_RUNTIME";
 /// Pinned Deno binary (set by the Nix wrappers and the Docker image).
 pub const DENO_ENV: &str = "ARCHIVR_DENO";
 /// Oldest Deno yt-dlp's EJS solver supports.
-pub const MIN_DENO_VERSION: DenoVersion = DenoVersion { major: 2, minor: 3, patch: 0 };
+pub const MIN_DENO_VERSION: DenoVersion = DenoVersion {
+    major: 2,
+    minor: 3,
+    patch: 0,
+};
 
 /// Cached choice: outer `None` = not resolved yet. Swapped by [`refresh_js_runtime`].
 static RESOLVED_JS_RUNTIME: RwLock<Option<Option<JsRuntime>>> = RwLock::new(None);
@@ -143,9 +147,8 @@ pub fn parse_js_runtime_spec(raw: &str) -> Result<JsRuntime, String> {
         Some((name, path)) => (name, Some(path)),
         None => (raw, None),
     };
-    let kind = JsRuntimeKind::from_name(name).ok_or_else(|| {
-        format!("unknown runtime {name} (expected deno, node, bun or quickjs)")
-    })?;
+    let kind = JsRuntimeKind::from_name(name)
+        .ok_or_else(|| format!("unknown runtime {name} (expected deno, node, bun or quickjs)"))?;
     let path = match path {
         None => None,
         Some("") => return Err("empty path after ':'".to_string()),
@@ -305,7 +308,13 @@ pub(crate) fn resolve_js_runtime_with_path(
                 .filter(|p| usable(p).is_some())
                 .map(|p| (JsRuntimeRole::Path, p))
         })?;
-    Some((role, JsRuntime { kind: JsRuntimeKind::Deno, path: Some(best) }))
+    Some((
+        role,
+        JsRuntime {
+            kind: JsRuntimeKind::Deno,
+            path: Some(best),
+        },
+    ))
 }
 
 /// Resolves without caching or printing, also reporting which candidate slot won
@@ -316,10 +325,16 @@ pub fn resolve_js_runtime_with_role() -> Option<(JsRuntimeRole, JsRuntime)> {
 
 /// Cached until [`refresh_js_runtime`]; owned clone so a refresh never invalidates a caller.
 pub fn resolve_js_runtime() -> Option<JsRuntime> {
-    if let Some(v) = RESOLVED_JS_RUNTIME.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(v) = RESOLVED_JS_RUNTIME
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         return v.clone();
     }
-    let mut slot = RESOLVED_JS_RUNTIME.write().unwrap_or_else(|e| e.into_inner());
+    let mut slot = RESOLVED_JS_RUNTIME
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     slot.get_or_insert_with(resolve_js_runtime_logged).clone()
 }
 
@@ -327,7 +342,9 @@ pub fn resolve_js_runtime() -> Option<JsRuntime> {
 /// install. Commands already built keep their old runtime.
 pub fn refresh_js_runtime() -> Option<JsRuntime> {
     let fresh = resolve_js_runtime_logged();
-    *RESOLVED_JS_RUNTIME.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
+    *RESOLVED_JS_RUNTIME
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
     fresh
 }
 
@@ -403,7 +420,13 @@ mod tests {
     }
 
     fn deno_at(role: JsRuntimeRole, p: PathBuf) -> Option<(JsRuntimeRole, JsRuntime)> {
-        Some((role, JsRuntime { kind: JsRuntimeKind::Deno, path: Some(p) }))
+        Some((
+            role,
+            JsRuntime {
+                kind: JsRuntimeKind::Deno,
+                path: Some(p),
+            },
+        ))
     }
 
     #[test]
@@ -414,25 +437,48 @@ mod tests {
 
         assert_eq!(
             parse_js_runtime_spec("deno"),
-            Ok(JsRuntime { kind: JsRuntimeKind::Deno, path: None })
+            Ok(JsRuntime {
+                kind: JsRuntimeKind::Deno,
+                path: None
+            })
         );
-        assert_eq!(parse_js_runtime_spec(" NODE ").unwrap().kind, JsRuntimeKind::Node);
+        assert_eq!(
+            parse_js_runtime_spec(" NODE ").unwrap().kind,
+            JsRuntimeKind::Node
+        );
         assert_eq!(
             parse_js_runtime_spec(&format!("node:{}", file.display())),
-            Ok(JsRuntime { kind: JsRuntimeKind::Node, path: Some(file.clone()) })
+            Ok(JsRuntime {
+                kind: JsRuntimeKind::Node,
+                path: Some(file.clone())
+            })
         );
         assert_eq!(
-            parse_js_runtime_spec(&format!("deno:{}", tmp.path().display())).unwrap().path,
+            parse_js_runtime_spec(&format!("deno:{}", tmp.path().display()))
+                .unwrap()
+                .path,
             Some(tmp.path().to_path_buf())
         );
-        assert_eq!(parse_js_runtime_spec("bun").unwrap().kind, JsRuntimeKind::Bun);
-        assert_eq!(parse_js_runtime_spec("quickjs").unwrap().kind, JsRuntimeKind::QuickJs);
+        assert_eq!(
+            parse_js_runtime_spec("bun").unwrap().kind,
+            JsRuntimeKind::Bun
+        );
+        assert_eq!(
+            parse_js_runtime_spec("quickjs").unwrap().kind,
+            JsRuntimeKind::QuickJs
+        );
     }
 
     #[test]
     fn spec_parsing_rejects_bad_values() {
-        assert_eq!(parse_js_runtime_spec("node:"), Err("empty path after ':'".into()));
-        assert_eq!(parse_js_runtime_spec("node:rel/path"), Err("path must be absolute".into()));
+        assert_eq!(
+            parse_js_runtime_spec("node:"),
+            Err("empty path after ':'".into())
+        );
+        assert_eq!(
+            parse_js_runtime_spec("node:rel/path"),
+            Err("path must be absolute".into())
+        );
         assert_eq!(
             parse_js_runtime_spec("deno:/does/not/exist"),
             Err("path does not exist".into())
@@ -446,27 +492,46 @@ mod tests {
     #[test]
     fn args_follow_runtime_kind() {
         assert!(js_runtime_args(None).is_empty());
-        let deno = JsRuntime { kind: JsRuntimeKind::Deno, path: Some("/p".into()) };
+        let deno = JsRuntime {
+            kind: JsRuntimeKind::Deno,
+            path: Some("/p".into()),
+        };
         assert_eq!(js_runtime_args(Some(&deno)), ["--js-runtimes", "deno:/p"]);
-        let node = JsRuntime { kind: JsRuntimeKind::Node, path: Some("/p".into()) };
+        let node = JsRuntime {
+            kind: JsRuntimeKind::Node,
+            path: Some("/p".into()),
+        };
         assert_eq!(
             js_runtime_args(Some(&node)),
             ["--no-js-runtimes", "--js-runtimes", "node:/p"]
         );
-        let bun = JsRuntime { kind: JsRuntimeKind::Bun, path: None };
-        assert_eq!(js_runtime_args(Some(&bun)), ["--no-js-runtimes", "--js-runtimes", "bun"]);
+        let bun = JsRuntime {
+            kind: JsRuntimeKind::Bun,
+            path: None,
+        };
+        assert_eq!(
+            js_runtime_args(Some(&bun)),
+            ["--no-js-runtimes", "--js-runtimes", "bun"]
+        );
     }
 
     #[test]
     fn version_parsing() {
-        let v297 = Some(DenoVersion { major: 2, minor: 9, patch: 7 });
+        let v297 = Some(DenoVersion {
+            major: 2,
+            minor: 9,
+            patch: 7,
+        });
         assert_eq!(
             parse_deno_version_output(
                 "deno 2.9.7 (stable, release, aarch64-apple-darwin)\nv8 14.0\ntypescript 5.9\n"
             ),
             v297
         );
-        assert_eq!(parse_deno_version_output("deno 2.9.7+abc123 (canary, x)\n"), v297);
+        assert_eq!(
+            parse_deno_version_output("deno 2.9.7+abc123 (canary, x)\n"),
+            v297
+        );
         assert_eq!(parse_deno_version_output("node v22"), None);
         assert_eq!(parse_deno_version_output(""), None);
         assert_eq!(parse_deno_version_output("deno"), None);
@@ -564,7 +629,10 @@ mod tests {
         let deno = bin.join("deno");
         fake_deno(&deno, "2.9.4");
         unsafe { env::set_var(DENO_ENV, &deno) };
-        assert_eq!(find_on_path("deno", Some(bin.as_os_str())), Some(deno.clone()));
+        assert_eq!(
+            find_on_path("deno", Some(bin.as_os_str())),
+            Some(deno.clone())
+        );
         assert_eq!(
             resolve_js_runtime_with_path(Some(bin.as_os_str())),
             deno_at(JsRuntimeRole::Pinned, deno)
@@ -617,7 +685,10 @@ mod tests {
             resolve_js_runtime_with_path(None),
             Some((
                 JsRuntimeRole::Forced,
-                JsRuntime { kind: JsRuntimeKind::Node, path: Some(node) }
+                JsRuntime {
+                    kind: JsRuntimeKind::Node,
+                    path: Some(node)
+                }
             ))
         );
     }
@@ -644,14 +715,20 @@ mod tests {
         let empty_bin = tmp.path().join("bin");
         fs::create_dir_all(&empty_bin).unwrap();
         assert!(deno_candidates().is_empty());
-        assert_eq!(resolve_js_runtime_with_path(Some(empty_bin.as_os_str())), None);
+        assert_eq!(
+            resolve_js_runtime_with_path(Some(empty_bin.as_os_str())),
+            None
+        );
     }
 
     #[test]
     fn forced_directory_probe_joins_runtime_name() {
         let tmp = TempDir::new().unwrap();
         fake_deno(&tmp.path().join("deno"), "2.9.7");
-        let rt = JsRuntime { kind: JsRuntimeKind::Deno, path: Some(tmp.path().to_path_buf()) };
+        let rt = JsRuntime {
+            kind: JsRuntimeKind::Deno,
+            path: Some(tmp.path().to_path_buf()),
+        };
         assert_eq!(probe_js_runtime_version(&rt).as_deref(), Some("2.9.7"));
     }
 
@@ -671,12 +748,24 @@ mod tests {
     fn refresh_js_runtime_swaps_cached_choice() {
         let _g = env_guard();
         unsafe { env::set_var(JS_RUNTIME_ENV, "node") };
-        assert_eq!(refresh_js_runtime().map(|rt| rt.kind), Some(JsRuntimeKind::Node));
-        assert_eq!(resolve_js_runtime().map(|rt| rt.kind), Some(JsRuntimeKind::Node));
+        assert_eq!(
+            refresh_js_runtime().map(|rt| rt.kind),
+            Some(JsRuntimeKind::Node)
+        );
+        assert_eq!(
+            resolve_js_runtime().map(|rt| rt.kind),
+            Some(JsRuntimeKind::Node)
+        );
 
         unsafe { env::set_var(JS_RUNTIME_ENV, "bun") };
-        assert_eq!(resolve_js_runtime().map(|rt| rt.kind), Some(JsRuntimeKind::Node));
-        assert_eq!(refresh_js_runtime().map(|rt| rt.kind), Some(JsRuntimeKind::Bun));
+        assert_eq!(
+            resolve_js_runtime().map(|rt| rt.kind),
+            Some(JsRuntimeKind::Node)
+        );
+        assert_eq!(
+            refresh_js_runtime().map(|rt| rt.kind),
+            Some(JsRuntimeKind::Bun)
+        );
 
         unsafe { env::remove_var(JS_RUNTIME_ENV) };
         refresh_js_runtime();

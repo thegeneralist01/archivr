@@ -1,7 +1,7 @@
 //! yt-dlp + Deno self-update and status shared by `archivr yt-dlp` and the admin API.
 //! Sync; network via blocking reqwest.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use std::{
     env,
@@ -11,9 +11,8 @@ use std::{
 
 use super::deno_install;
 use super::js_runtime::{
-    forced_js_runtime, path_deno, pinned_deno, probe_deno_version, probe_js_runtime_version,
-    refresh_js_runtime, resolve_js_runtime_with_role, state_dir_deno, JsRuntimeRole,
-    JS_RUNTIME_ENV,
+    JS_RUNTIME_ENV, JsRuntimeRole, forced_js_runtime, path_deno, pinned_deno, probe_deno_version,
+    probe_js_runtime_version, refresh_js_runtime, resolve_js_runtime_with_role, state_dir_deno,
 };
 use super::ytdlp::{
     forced_yt_dlp, pinned_yt_dlp, probe_version, refresh_yt_dlp, resolve_yt_dlp, state_dir,
@@ -80,10 +79,13 @@ pub struct UpdateReport {
 impl UpdateReport {
     /// Names of the failed components, in `["yt-dlp", "deno"]` order.
     pub fn failed_components(&self) -> Vec<&'static str> {
-        [("yt-dlp", self.yt_dlp.is_err()), ("deno", self.deno.is_err())]
-            .into_iter()
-            .filter_map(|(name, failed)| failed.then_some(name))
-            .collect()
+        [
+            ("yt-dlp", self.yt_dlp.is_err()),
+            ("deno", self.deno.is_err()),
+        ]
+        .into_iter()
+        .filter_map(|(name, failed)| failed.then_some(name))
+        .collect()
     }
 }
 
@@ -136,8 +138,14 @@ pub fn install_yt_dlp(
     // that doesn't cost a python startup.
     let installed = std::fs::read_to_string(&version_file).ok();
     if target.is_file() && installed.as_deref().map(str::trim) == Some(version.as_str()) {
-        log(&format!("yt-dlp {version} is already installed at {}", target.display()));
-        return Ok(format!("yt-dlp {version} already installed at {}", target.display()));
+        log(&format!(
+            "yt-dlp {version} is already installed at {}",
+            target.display()
+        ));
+        return Ok(format!(
+            "yt-dlp {version} already installed at {}",
+            target.display()
+        ));
     }
 
     log(&format!("Downloading yt-dlp {version}…"));
@@ -159,8 +167,7 @@ pub fn install_yt_dlp(
         );
     }
 
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("failed to create {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     std::fs::write(&staging, &bytes)
         .with_context(|| format!("failed to write {}", staging.display()))?;
 
@@ -197,7 +204,10 @@ pub fn install_yt_dlp(
     let python_note = (!has_python)
         .then_some("; warning: python3 not found on PATH — the zipapp will not run until it is");
 
-    log(&format!("Installed yt-dlp {version} to {}", target.display()));
+    log(&format!(
+        "Installed yt-dlp {version} to {}",
+        target.display()
+    ));
     log("archivr will now prefer it whenever it is newer than the pinned binary (ARCHIVR_YT_DLP).");
 
     Ok(format!(
@@ -272,7 +282,10 @@ fn probe_version_detail(binary: &Path) -> std::result::Result<String, Option<Str
         Err(e) => return Err(Some(format!("could not run: {e}"))),
     };
     if !out.status.success() {
-        return Err(Some(probe_failure_reason(&out.stderr, &out.status.to_string())));
+        return Err(Some(probe_failure_reason(
+            &out.stderr,
+            &out.status.to_string(),
+        )));
     }
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if version.is_empty() {
@@ -286,7 +299,12 @@ fn display(p: &Path) -> String {
 }
 
 /// One yt-dlp row, probing the candidate's version; a failing probe sets `invalid`.
-fn yt_row(role: &'static str, label: &'static str, path: Option<&Path>, chosen: &Path) -> ToolCandidate {
+fn yt_row(
+    role: &'static str,
+    label: &'static str,
+    path: Option<&Path>,
+    chosen: &Path,
+) -> ToolCandidate {
     let (version, invalid) = match path.map(probe_version_detail) {
         Some(Ok(v)) => (Some(v), None),
         Some(Err(reason)) => (None, reason),
@@ -309,10 +327,30 @@ pub fn tools_status() -> ToolsStatus {
     let chosen = resolve_yt_dlp();
     let state_candidate = state_dir_yt_dlp().filter(|p| p.is_file());
     let yt_dlp = vec![
-        yt_row("force", "force (ARCHIVR_YT_DLP_FORCE)", forced_yt_dlp().as_deref(), &chosen),
-        yt_row("env", "env (ARCHIVR_YT_DLP)", pinned_yt_dlp().as_deref(), &chosen),
-        yt_row("state-dir", "state-dir", state_candidate.as_deref(), &chosen),
-        yt_row("path", "path-fallback (yt-dlp)", Some(Path::new("yt-dlp")), &chosen),
+        yt_row(
+            "force",
+            "force (ARCHIVR_YT_DLP_FORCE)",
+            forced_yt_dlp().as_deref(),
+            &chosen,
+        ),
+        yt_row(
+            "env",
+            "env (ARCHIVR_YT_DLP)",
+            pinned_yt_dlp().as_deref(),
+            &chosen,
+        ),
+        yt_row(
+            "state-dir",
+            "state-dir",
+            state_candidate.as_deref(),
+            &chosen,
+        ),
+        yt_row(
+            "path",
+            "path-fallback (yt-dlp)",
+            Some(Path::new("yt-dlp")),
+            &chosen,
+        ),
     ];
     let yt_dlp_chosen = match yt_dlp.iter().find(|c| c.chosen) {
         Some(c) => ChosenTool {
@@ -378,7 +416,10 @@ pub fn tools_status() -> ToolsStatus {
     let js_runtime = vec![
         force_row,
         deno_row(JsRuntimeRole::Pinned, pinned_deno()),
-        deno_row(JsRuntimeRole::StateDir, state_dir_deno().filter(|p| p.is_file())),
+        deno_row(
+            JsRuntimeRole::StateDir,
+            state_dir_deno().filter(|p| p.is_file()),
+        ),
         deno_row(JsRuntimeRole::Path, path_deno()),
     ];
     let js_runtime_chosen = js_chosen.map(|(role, rt)| ChosenTool {
@@ -413,8 +454,13 @@ mod tests {
     use crate::downloader::ytdlp::{STATE_DIR_ENV, YT_DLP_ENV, YT_DLP_FORCE_ENV};
     use anyhow::anyhow;
 
-    const RESOLVER_ENVS: [&str; 5] =
-        [YT_DLP_FORCE_ENV, YT_DLP_ENV, STATE_DIR_ENV, JS_RUNTIME_ENV, DENO_ENV];
+    const RESOLVER_ENVS: [&str; 5] = [
+        YT_DLP_FORCE_ENV,
+        YT_DLP_ENV,
+        STATE_DIR_ENV,
+        JS_RUNTIME_ENV,
+        DENO_ENV,
+    ];
 
     #[cfg(unix)]
     #[test]
@@ -451,10 +497,12 @@ mod tests {
         );
         assert!(!js_force.chosen);
         assert!(!status.yt_dlp_installed);
-        assert!(status
-            .yt_dlp_target
-            .as_deref()
-            .is_some_and(|t| t.ends_with("yt-dlp/yt-dlp")));
+        assert!(
+            status
+                .yt_dlp_target
+                .as_deref()
+                .is_some_and(|t| t.ends_with("yt-dlp/yt-dlp"))
+        );
         let json = serde_json::to_value(&status).unwrap();
         for key in ["yt_dlp", "js_runtime", "state_dir", "deno_target"] {
             assert!(json.get(key).is_some(), "missing {key}");
@@ -510,7 +558,9 @@ mod tests {
         );
         assert_eq!(
             probe_version_detail(&bad),
-            Err(Some("Only Python versions 3.10 and above are supported".into()))
+            Err(Some(
+                "Only Python versions 3.10 and above are supported".into()
+            ))
         );
         assert_eq!(probe_version_detail(&tmp.path().join("missing")), Err(None));
     }
@@ -548,8 +598,16 @@ mod tests {
     #[test]
     fn failed_components_lists_only_failures() {
         let report = |y: bool, d: bool| UpdateReport {
-            yt_dlp: if y { Ok("ok".into()) } else { Err(anyhow!("boom")) },
-            deno: if d { Ok("ok".into()) } else { Err(anyhow!("boom")) },
+            yt_dlp: if y {
+                Ok("ok".into())
+            } else {
+                Err(anyhow!("boom"))
+            },
+            deno: if d {
+                Ok("ok".into())
+            } else {
+                Err(anyhow!("boom"))
+            },
         };
         assert!(report(true, true).failed_components().is_empty());
         assert_eq!(report(false, true).failed_components(), ["yt-dlp"]);

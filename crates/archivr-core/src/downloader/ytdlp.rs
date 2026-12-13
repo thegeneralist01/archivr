@@ -1,4 +1,5 @@
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json;
 use std::{
     collections::HashMap,
     env,
@@ -10,10 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-use serde_json;
 
 use crate::downloader::cookies::{domain_from_url, write_netscape_cookie_file};
-use crate::downloader::js_runtime::{js_runtime_args, resolve_js_runtime, JsRuntime};
+use crate::downloader::js_runtime::{JsRuntime, js_runtime_args, resolve_js_runtime};
 use crate::hash::hash_file;
 
 /// Env var that force-pins a specific yt-dlp binary, bypassing version comparison.
@@ -40,7 +40,11 @@ pub fn state_dir() -> Option<PathBuf> {
     let home = PathBuf::from(env::var_os("HOME").filter(|h| !h.is_empty())?);
 
     if cfg!(target_os = "macos") {
-        Some(home.join("Library").join("Application Support").join("archivr"))
+        Some(
+            home.join("Library")
+                .join("Application Support")
+                .join("archivr"),
+        )
     } else {
         let base = env::var_os("XDG_STATE_HOME")
             .filter(|d| !d.is_empty())
@@ -117,7 +121,11 @@ pub fn resolve_yt_dlp_uncached() -> PathBuf {
 /// Cached [`resolve_yt_dlp_uncached`] until [`refresh_yt_dlp`] — `--version` is spawned
 /// once per resolution no matter how many yt-dlp calls the run makes.
 pub fn resolve_yt_dlp() -> PathBuf {
-    if let Some(p) = RESOLVED_YT_DLP.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(p) = RESOLVED_YT_DLP
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         return p.clone();
     }
     let mut slot = RESOLVED_YT_DLP.write().unwrap_or_else(|e| e.into_inner());
@@ -343,7 +351,10 @@ pub fn original_language_from_metadata(value: &serde_json::Value) -> Option<Stri
 pub fn plan_subtitle_request(metadata_json: Option<&str>) -> Option<SubtitleRequest> {
     let Some(json) = metadata_json else {
         return Some(SubtitleRequest {
-            sub_langs: SUBTITLE_FALLBACK_LANGS.iter().map(|s| s.to_string()).collect(),
+            sub_langs: SUBTITLE_FALLBACK_LANGS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             write_manual: true,
             write_auto: true,
             manual_languages: Vec::new(),
@@ -508,7 +519,6 @@ fn subtitle_only_args(
     args
 }
 
-
 /// Combined result of a yt-dlp metadata probe.
 pub struct ProbeResult {
     /// Distinct video heights available, sorted highest-first (e.g. `[1080, 720, 480]`).
@@ -610,7 +620,9 @@ fn run_with_timeout(mut cmd: Command, timeout: Option<Duration>) -> Result<Outpu
     let Some(timeout) = timeout else {
         return cmd.output().context("failed to spawn yt-dlp process");
     };
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     isolate_process_group(&mut cmd);
     let mut child = cmd.spawn().context("failed to spawn yt-dlp process")?;
     let pid = child.id();
@@ -625,8 +637,18 @@ fn run_with_timeout(mut cmd: Command, timeout: Option<Duration>) -> Result<Outpu
         });
         rx
     };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -708,8 +730,12 @@ pub fn download(
         let stderr = String::from_utf8_lossy(&first.stderr);
         let media_staged = collect_staged_outputs(&temp_dir, timestamp, None)
             .is_ok_and(|staged| staged.media.is_some());
-        if should_retry_media_only(subtitles.is_some(), first.status.success(), media_staged, &stderr)
-        {
+        if should_retry_media_only(
+            subtitles.is_some(),
+            first.status.success(),
+            media_staged,
+            &stderr,
+        ) {
             let first_line = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             eprintln!(
                 "warn: yt-dlp with subtitles failed for {path}; retrying media-only: {first_line}"
@@ -973,8 +999,8 @@ pub fn fetch_metadata_with_timeout(
     // Write a temp cookie file if needed; UUID-named to avoid collisions.
     let cookie_file: Option<PathBuf> = if !cookies.is_empty() {
         let domain = domain_from_url(path);
-        let p = std::env::temp_dir()
-            .join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
+        let p =
+            std::env::temp_dir().join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
         write_netscape_cookie_file(cookies, &domain, &p).ok()?;
         Some(p)
     } else {
@@ -1016,7 +1042,11 @@ pub fn fetch_metadata_with_timeout(
     }
 
     let json = String::from_utf8(out.stdout).ok()?;
-    if json.trim().is_empty() { None } else { Some(json) }
+    if json.trim().is_empty() {
+        None
+    } else {
+        Some(json)
+    }
 }
 
 /// Resolves an absolute item URL from a flat-playlist entry JSON object.
@@ -1029,16 +1059,20 @@ pub fn fetch_metadata_with_timeout(
 ///    - YouTube       → `https://www.youtube.com/watch?v={id}`
 ///    - Spotify       → `https://open.spotify.com/track/{id}`
 ///    - Other         → `None` (caller should skip the item and warn).
-fn normalize_item_url(
-    entry: &serde_json::Value,
-    id: &str,
-    container_url: &str,
-) -> Option<String> {
+fn normalize_item_url(entry: &serde_json::Value, id: &str, container_url: &str) -> Option<String> {
     let is_abs = |s: &str| s.starts_with("http://") || s.starts_with("https://");
-    if let Some(u) = entry.get("webpage_url").and_then(|v| v.as_str()).filter(|s| is_abs(s)) {
+    if let Some(u) = entry
+        .get("webpage_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| is_abs(s))
+    {
         return Some(u.to_owned());
     }
-    if let Some(u) = entry.get("url").and_then(|v| v.as_str()).filter(|s| is_abs(s)) {
+    if let Some(u) = entry
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|s| is_abs(s))
+    {
         return Some(u.to_owned());
     }
     // Bare-ID fallback keyed on the container's platform.
@@ -1067,8 +1101,8 @@ pub fn fetch_playlist_info(url: &str, cookies: &HashMap<String, String>) -> Resu
 
     let cookie_file: Option<PathBuf> = if !cookies.is_empty() {
         let domain = domain_from_url(url);
-        let p = std::env::temp_dir()
-            .join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
+        let p =
+            std::env::temp_dir().join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
         write_netscape_cookie_file(cookies, &domain, &p)
             .context("failed to write yt-dlp cookie file")?;
         Some(p)
@@ -1093,8 +1127,8 @@ pub fn fetch_playlist_info(url: &str, cookies: &HashMap<String, String>) -> Resu
         bail!("yt-dlp -J --flat-playlist failed for {url}: {stderr}");
     }
 
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .context("yt-dlp -J output is not valid JSON")?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("yt-dlp -J output is not valid JSON")?;
 
     let ty = json.get("_type").and_then(|v| v.as_str()).unwrap_or("");
     if ty != "playlist" {
@@ -1106,8 +1140,14 @@ pub fn fetch_playlist_info(url: &str, cookies: &HashMap<String, String>) -> Resu
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let title = json.get("title").and_then(|v| v.as_str()).map(str::to_owned);
-    let uploader = json.get("uploader").and_then(|v| v.as_str()).map(str::to_owned);
+    let title = json
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let uploader = json
+        .get("uploader")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
 
     let raw_entries = json
         .get("entries")
@@ -1128,12 +1168,28 @@ pub fn fetch_playlist_info(url: &str, cookies: &HashMap<String, String>) -> Resu
             Some(u) => u,
             None => continue,
         };
-        let item_title = entry.get("title").and_then(|v| v.as_str()).map(str::to_owned);
-        let item_uploader = entry.get("uploader").and_then(|v| v.as_str()).map(str::to_owned);
-        items.push(PlaylistItem { id, url: item_url, title: item_title, uploader: item_uploader });
+        let item_title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let item_uploader = entry
+            .get("uploader")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        items.push(PlaylistItem {
+            id,
+            url: item_url,
+            title: item_title,
+            uploader: item_uploader,
+        });
     }
 
-    Ok(PlaylistInfo { playlist_id, title, uploader, items })
+    Ok(PlaylistInfo {
+        playlist_id,
+        title,
+        uploader,
+        items,
+    })
 }
 
 /// Runs `yt-dlp -J <url>` (full metadata, NOT --flat-playlist) and returns
@@ -1150,8 +1206,8 @@ pub fn probe_playlist_qualities(
 
     let cookie_file: Option<PathBuf> = if !cookies.is_empty() {
         let domain = domain_from_url(url);
-        let p = std::env::temp_dir()
-            .join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
+        let p =
+            std::env::temp_dir().join(format!("archivr-cookies-{}.txt", Uuid::new_v4().simple()));
         write_netscape_cookie_file(cookies, &domain, &p)
             .context("failed to write yt-dlp cookie file")?;
         Some(p)
@@ -1176,17 +1232,27 @@ pub fn probe_playlist_qualities(
         bail!("yt-dlp -J failed for {url}: {stderr}");
     }
 
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .context("yt-dlp -J output is not valid JSON")?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("yt-dlp -J output is not valid JSON")?;
 
     let ty = json.get("_type").and_then(|v| v.as_str()).unwrap_or("");
     if ty != "playlist" {
         bail!("yt-dlp output _type is {ty:?}, expected \"playlist\"");
     }
 
-    let playlist_id = json.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let title = json.get("title").and_then(|v| v.as_str()).map(str::to_owned);
-    let uploader = json.get("uploader").and_then(|v| v.as_str()).map(str::to_owned);
+    let playlist_id = json
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let title = json
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let uploader = json
+        .get("uploader")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
 
     let raw_entries = json
         .get("entries")
@@ -1196,7 +1262,9 @@ pub fn probe_playlist_qualities(
 
     let mut items = Vec::with_capacity(raw_entries.len());
     for entry in raw_entries {
-        if entry.is_null() { continue; }
+        if entry.is_null() {
+            continue;
+        }
         let id = match entry.get("id").and_then(|v| v.as_str()) {
             Some(s) => s.to_owned(),
             None => continue,
@@ -1205,43 +1273,64 @@ pub fn probe_playlist_qualities(
             Some(u) => u,
             None => continue,
         };
-        let item_title = entry.get("title").and_then(|v| v.as_str()).map(str::to_owned);
+        let item_title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
         let heights = available_video_heights_from_value(entry);
         let qualities: Vec<String> = heights.iter().map(|h| format!("{h}p")).collect();
         let has_audio = entry
-            .get("formats").and_then(|v| v.as_array())
-            .map(|fmts| fmts.iter().any(|f| {
-                f.get("acodec").and_then(|c| c.as_str()).unwrap_or("none") != "none"
-            }))
+            .get("formats")
+            .and_then(|v| v.as_array())
+            .map(|fmts| {
+                fmts.iter()
+                    .any(|f| f.get("acodec").and_then(|c| c.as_str()).unwrap_or("none") != "none")
+            })
             .unwrap_or(false);
-        items.push(PlaylistItemProbe { id, url: item_url, title: item_title, qualities, has_audio });
+        items.push(PlaylistItemProbe {
+            id,
+            url: item_url,
+            title: item_title,
+            qualities,
+            has_audio,
+        });
     }
 
-    Ok(PlaylistProbeResult { playlist_id, title, uploader, items })
+    Ok(PlaylistProbeResult {
+        playlist_id,
+        title,
+        uploader,
+        items,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        available_video_heights, collect_staged_outputs, has_audio_track, media_download_args,
-        plan_subtitle_request, quality_format, resolve_yt_dlp_uncached, run_with_timeout,
-        should_retry_media_only, state_dir,
-        subtitle_only_args, SubtitleKind, SubtitleRequest, STATE_DIR_ENV,
-        SUBTITLE_FALLBACK_LANGS, SUBTITLE_FORMAT_SELECTOR, YT_DLP_ENV, YT_DLP_FORCE_ENV,
-        yt_dlp_command_with, refresh_yt_dlp, resolve_yt_dlp,
+        STATE_DIR_ENV, SUBTITLE_FALLBACK_LANGS, SUBTITLE_FORMAT_SELECTOR, SubtitleKind,
+        SubtitleRequest, YT_DLP_ENV, YT_DLP_FORCE_ENV, available_video_heights,
+        collect_staged_outputs, has_audio_track, media_download_args, plan_subtitle_request,
+        quality_format, refresh_yt_dlp, resolve_yt_dlp, resolve_yt_dlp_uncached, run_with_timeout,
+        should_retry_media_only, state_dir, subtitle_only_args, yt_dlp_command_with,
     };
-    use crate::downloader::js_runtime::{JsRuntime, JsRuntimeKind, DENO_ENV, JS_RUNTIME_ENV};
-    use std::time::Duration;
+    use crate::downloader::js_runtime::{DENO_ENV, JS_RUNTIME_ENV, JsRuntime, JsRuntimeKind};
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::MutexGuard;
+    use std::time::Duration;
 
     /// Clears every env var the resolvers read and hands back the shared serialising guard.
     fn env_guard() -> MutexGuard<'static, ()> {
         let guard = crate::downloader::RESOLVER_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        for key in [YT_DLP_FORCE_ENV, YT_DLP_ENV, STATE_DIR_ENV, JS_RUNTIME_ENV, DENO_ENV] {
+        for key in [
+            YT_DLP_FORCE_ENV,
+            YT_DLP_ENV,
+            STATE_DIR_ENV,
+            JS_RUNTIME_ENV,
+            DENO_ENV,
+        ] {
             unsafe { std::env::remove_var(key) };
         }
         guard
@@ -1351,12 +1440,18 @@ mod tests {
     fn state_dir_override_wins_over_platform_default() {
         let _guard = env_guard();
         unsafe { std::env::set_var(STATE_DIR_ENV, "/tmp/archivr-state-override") };
-        assert_eq!(state_dir(), Some(PathBuf::from("/tmp/archivr-state-override")));
+        assert_eq!(
+            state_dir(),
+            Some(PathBuf::from("/tmp/archivr-state-override"))
+        );
     }
 
     #[test]
     fn quality_format_audio() {
-        assert_eq!(quality_format(Some("audio")), "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best");
+        assert_eq!(
+            quality_format(Some("audio")),
+            "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best"
+        );
     }
 
     #[test]
@@ -1381,7 +1476,6 @@ mod tests {
         assert_eq!(quality_format(Some("best")), "bestvideo+bestaudio/best");
         assert_eq!(quality_format(Some("bogus")), "bestvideo+bestaudio/best");
     }
-
 
     #[test]
     fn available_video_heights_parses_formats() {
@@ -1491,7 +1585,10 @@ mod tests {
     #[test]
     fn plan_subtitle_request_fallback_without_metadata() {
         let req = plan_subtitle_request(None).unwrap();
-        assert_eq!(req.sub_langs, SUBTITLE_FALLBACK_LANGS.map(String::from).to_vec());
+        assert_eq!(
+            req.sub_langs,
+            SUBTITLE_FALLBACK_LANGS.map(String::from).to_vec()
+        );
         assert!(req.write_manual);
         assert!(req.write_auto);
         assert!(!req.planned_from_metadata);
@@ -1518,7 +1615,12 @@ mod tests {
     fn media_download_args_without_subtitles_matches_legacy() {
         let template = Path::new("/store/temp/ts/ts.%(ext)s");
         let args = media_download_args("https://youtu.be/x", None, None, None, template);
-        for flag in ["--write-subs", "--write-auto-subs", "--sub-langs", "--ignore-errors"] {
+        for flag in [
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            "--ignore-errors",
+        ] {
             assert!(!has_arg(&args, flag), "unexpected {flag}");
         }
         assert_eq!(
@@ -1594,7 +1696,8 @@ mod tests {
             manual_languages: Vec::new(),
             ..req
         };
-        let args = media_download_args("https://youtu.be/x", None, Some(&auto_only), None, template);
+        let args =
+            media_download_args("https://youtu.be/x", None, Some(&auto_only), None, template);
         assert!(!has_arg(&args, "--write-subs"));
         assert!(has_arg(&args, "--write-auto-subs"));
     }
@@ -1624,7 +1727,10 @@ mod tests {
         assert!(!has_arg(&args, "-f"));
         assert!(!has_arg(&args, "--merge-output-format"));
         assert!(!has_arg(&args, "--convert-subs"));
-        assert_eq!(&args[args.len() - 2..], &os_args(&["-o", "/t/k.%(ext)s"])[..]);
+        assert_eq!(
+            &args[args.len() - 2..],
+            &os_args(&["-o", "/t/k.%(ext)s"])[..]
+        );
     }
 
     #[test]
@@ -1665,7 +1771,12 @@ mod tests {
         // Without a metadata plan the kind is unknown.
         let fallback = plan_subtitle_request(None);
         let unplanned = collect_staged_outputs(tmp.path(), stem, fallback.as_ref()).unwrap();
-        assert!(unplanned.subtitles.iter().all(|s| s.kind == SubtitleKind::Unknown));
+        assert!(
+            unplanned
+                .subtitles
+                .iter()
+                .all(|s| s.kind == SubtitleKind::Unknown)
+        );
     }
 
     #[test]
@@ -1682,7 +1793,11 @@ mod tests {
 
     #[test]
     fn subtitle_kind_round_trips() {
-        for kind in [SubtitleKind::Manual, SubtitleKind::Auto, SubtitleKind::Unknown] {
+        for kind in [
+            SubtitleKind::Manual,
+            SubtitleKind::Auto,
+            SubtitleKind::Unknown,
+        ] {
             assert_eq!(SubtitleKind::parse(kind.as_str()), kind);
         }
         assert_eq!(SubtitleKind::parse("bogus"), SubtitleKind::Unknown);
@@ -1698,17 +1813,23 @@ mod tests {
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let started = std::time::Instant::now();
-        let err = run_with_timeout(std::process::Command::new(&stub), Some(Duration::from_secs(1)))
-            .unwrap_err()
-            .to_string();
+        let err = run_with_timeout(
+            std::process::Command::new(&stub),
+            Some(Duration::from_secs(1)),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10));
 
         let stub2 = tmp.path().join("yt-dlp-exit");
         std::fs::write(&stub2, "#!/bin/sh\necho hello\necho oops >&2\nexit 3\n").unwrap();
         std::fs::set_permissions(&stub2, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = run_with_timeout(std::process::Command::new(&stub2), Some(Duration::from_secs(5)))
-            .unwrap();
+        let out = run_with_timeout(
+            std::process::Command::new(&stub2),
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
         assert_eq!(out.status.code(), Some(3));
         assert_eq!(out.stdout, b"hello\n");
         assert_eq!(out.stderr, b"oops\n");
@@ -1723,9 +1844,14 @@ mod tests {
         // Timeout: the background grandchild dies with the group.
         let pid_file = tmp.path().join("timeout.pid");
         let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", &format!("{}sleep 30", spawn_grandchild_snippet(&pid_file))]);
+        cmd.args([
+            "-c",
+            &format!("{}sleep 30", spawn_grandchild_snippet(&pid_file)),
+        ]);
         let started = std::time::Instant::now();
-        let err = run_with_timeout(cmd, Some(Duration::from_secs(1))).unwrap_err().to_string();
+        let err = run_with_timeout(cmd, Some(Duration::from_secs(1)))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_grandchild_gone(&pid_file);
@@ -1733,11 +1859,18 @@ mod tests {
         // Child exits but a grandchild holds the pipes: no wait for the whole budget.
         let pid_file = tmp.path().join("exit.pid");
         let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", &format!("{}echo done", spawn_grandchild_snippet(&pid_file))]);
+        cmd.args([
+            "-c",
+            &format!("{}echo done", spawn_grandchild_snippet(&pid_file)),
+        ]);
         let started = std::time::Instant::now();
         let out = run_with_timeout(cmd, Some(Duration::from_secs(60))).unwrap();
         assert_eq!(out.stdout, b"done\n");
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
         assert_grandchild_gone(&pid_file);
     }
 
@@ -1746,16 +1879,29 @@ mod tests {
         let subs_err = "ERROR: Unable to download video subtitles for 'en': HTTP Error 429";
         assert!(should_retry_media_only(true, false, false, subs_err));
         // Private/unavailable video: stderr doesn't blame subtitles.
-        assert!(!should_retry_media_only(true, false, false, "ERROR: Private video"));
+        assert!(!should_retry_media_only(
+            true,
+            false,
+            false,
+            "ERROR: Private video"
+        ));
         assert!(!should_retry_media_only(true, false, true, subs_err));
         assert!(!should_retry_media_only(true, true, false, subs_err));
         assert!(!should_retry_media_only(false, false, false, subs_err));
-        assert!(should_retry_media_only(true, false, false, "SUBTITLE error"));
+        assert!(should_retry_media_only(
+            true,
+            false,
+            false,
+            "SUBTITLE error"
+        ));
     }
 
     #[test]
     fn yt_dlp_command_with_deno_prepends_js_runtime_args() {
-        let rt = JsRuntime { kind: JsRuntimeKind::Deno, path: Some(PathBuf::from("/d/deno")) };
+        let rt = JsRuntime {
+            kind: JsRuntimeKind::Deno,
+            path: Some(PathBuf::from("/d/deno")),
+        };
         let cmd = yt_dlp_command_with(Path::new("/x/yt-dlp"), Some(&rt));
         assert_eq!(cmd.get_program(), "/x/yt-dlp");
         let args: Vec<_> = cmd.get_args().collect();
@@ -1794,10 +1940,9 @@ mod tests {
     #[test]
     fn original_language_from_metadata_prefers_language_field_then_orig_key() {
         use super::original_language_from_metadata;
-        let v: serde_json::Value = serde_json::from_str(
-            r#"{"language": " de ", "automatic_captions": {"ja-orig": []}}"#,
-        )
-        .unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(r#"{"language": " de ", "automatic_captions": {"ja-orig": []}}"#)
+                .unwrap();
         assert_eq!(original_language_from_metadata(&v).as_deref(), Some("de"));
         let v: serde_json::Value = serde_json::from_str(
             r#"{"language": "", "automatic_captions": {"en": [], "ja-orig": [], "-x-orig": []}}"#,
@@ -1816,7 +1961,10 @@ mod tests {
             Some(Path::new("/t/cookies.txt")),
             Path::new("/t/k.audio.%(ext)s"),
         );
-        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(
             args,
             [
@@ -1838,6 +1986,9 @@ mod tests {
     #[test]
     fn subtitle_kind_transcribed_round_trips() {
         assert_eq!(SubtitleKind::Transcribed.as_str(), "transcribed");
-        assert_eq!(SubtitleKind::parse("transcribed"), SubtitleKind::Transcribed);
+        assert_eq!(
+            SubtitleKind::parse("transcribed"),
+            SubtitleKind::Transcribed
+        );
     }
 }

@@ -1,8 +1,8 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use archivr_core::{
     archive,
     capture::CaptureConfig,
-    downloader::ytdlp_tools::{tools_status, update_tools, ToolCandidate},
+    downloader::ytdlp_tools::{ToolCandidate, tools_status, update_tools},
     export::{self, ExportFormat, ExportLayout, ExportOptions},
     thread_title,
 };
@@ -116,7 +116,11 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     match args.command {
-        Command::Archive { ref path, no_subtitles, ref auto_title_providers } => {
+        Command::Archive {
+            ref path,
+            no_subtitles,
+            ref auto_title_providers,
+        } => {
             // Validated before capturing so a typo fails fast instead of after the download.
             let title_kinds = auto_title_kinds(auto_title_providers.as_deref())?;
             let archive_path = match archive::find_archive_path()? {
@@ -131,7 +135,8 @@ fn main() -> Result<()> {
                 download_subtitles: !no_subtitles,
                 ..CaptureConfig::default()
             };
-            let result = archivr_core::capture::perform_capture(&archive_paths, path, None, None, &config)?;
+            let result =
+                archivr_core::capture::perform_capture(&archive_paths, path, None, None, &config)?;
             println!("Archived: run {}", result.run_uid);
             if !title_kinds.is_empty() {
                 auto_title_threads(&archive_paths, &result.run_uid, &title_kinds);
@@ -169,8 +174,13 @@ fn main() -> Result<()> {
             Ok(())
         }
 
-
-        Command::Export { entries, format, separate, no_credit, output_dir } => {
+        Command::Export {
+            entries,
+            format,
+            separate,
+            no_credit,
+            output_dir,
+        } => {
             let archive_path = match archive::find_archive_path()? {
                 Some(p) => p,
                 None => {
@@ -181,7 +191,11 @@ fn main() -> Result<()> {
             let paths = archive::read_archive_paths(&archive_path)?;
             let options = ExportOptions {
                 format: ExportFormat::from(format),
-                layout: if separate { ExportLayout::Separate } else { ExportLayout::Together },
+                layout: if separate {
+                    ExportLayout::Separate
+                } else {
+                    ExportLayout::Together
+                },
                 include_credit: !no_credit,
                 caller_bits: u32::MAX,
             };
@@ -219,7 +233,10 @@ fn auto_title_threads(paths: &archive::ArchivePaths, run_uid: &str, kinds: &[Str
     match thread_title::auto_title_run_threads(paths, run_uid, &providers) {
         Ok(outcomes) => {
             for outcome in outcomes {
-                if let thread_title::AutoTitleOutcome::Titled { title, provider, .. } = outcome {
+                if let thread_title::AutoTitleOutcome::Titled {
+                    title, provider, ..
+                } = outcome
+                {
                     println!("Titled: {title} ({provider})");
                 }
             }
@@ -317,10 +334,10 @@ fn yt_dlp_update(requested_version: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{candidate_row, format_status_row};
-    use archivr_core::downloader::ytdlp_tools::ToolCandidate;
     use archivr_core::downloader::ytdlp::{
-        forced_yt_dlp, probe_version, resolve_yt_dlp_uncached, YT_DLP_FORCE_ENV,
+        YT_DLP_FORCE_ENV, forced_yt_dlp, probe_version, resolve_yt_dlp_uncached,
     };
+    use archivr_core::downloader::ytdlp_tools::ToolCandidate;
     use std::path::Path;
 
     /// Writes an executable script to `path` (callers must use a fresh path each time), then

@@ -36,19 +36,22 @@ pub fn list_capture_jobs(
          LIMIT ?3 OFFSET ?4",
     )?;
     let rows = stmt
-        .query_map(rusqlite::params![status, created_by, limit, offset], |row| {
-            Ok(CaptureJobSummary {
-                job_uid: row.get(0)?,
-                archive_id: row.get(1)?,
-                run_uid: row.get(2)?,
-                status: row.get(3)?,
-                error_text: row.get(4)?,
-                notes_json: row.get(5)?,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
-                created_by: row.get(8)?,
-            })
-        })?
+        .query_map(
+            rusqlite::params![status, created_by, limit, offset],
+            |row| {
+                Ok(CaptureJobSummary {
+                    job_uid: row.get(0)?,
+                    archive_id: row.get(1)?,
+                    run_uid: row.get(2)?,
+                    status: row.get(3)?,
+                    error_text: row.get(4)?,
+                    notes_json: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                    created_by: row.get(8)?,
+                })
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -172,10 +175,16 @@ mod tests {
         let _legacy = database::create_capture_job(&conn, "t").unwrap();
         database::update_capture_job_status(&conn, &a1, "failed", None, Some("x"), None).unwrap();
 
-        assert_eq!(list_capture_jobs(&conn, None, None, 50, 0).unwrap().len(), 4);
+        assert_eq!(
+            list_capture_jobs(&conn, None, None, 50, 0).unwrap().len(),
+            4
+        );
         let mine = list_capture_jobs(&conn, None, Some("usr_a"), 50, 0).unwrap();
         assert_eq!(mine.len(), 2);
-        assert!(mine.iter().all(|j| j.created_by.as_deref() == Some("usr_a")));
+        assert!(
+            mine.iter()
+                .all(|j| j.created_by.as_deref() == Some("usr_a"))
+        );
         let failed = list_capture_jobs(&conn, Some("failed"), Some("usr_a"), 50, 0).unwrap();
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].job_uid, a1);
@@ -195,14 +204,7 @@ mod tests {
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
         for ordinal in 0..2 {
             database::create_archive_run_item(
-                &conn,
-                run.id,
-                None,
-                ordinal,
-                "text:x",
-                None,
-                "text",
-                "text",
+                &conn, run.id, None, ordinal, "text:x", None, "text", "text",
             )
             .unwrap();
         }
@@ -210,6 +212,11 @@ mod tests {
         assert_eq!(items.items.len(), 2);
         assert!(items.entry_uids.is_empty());
         assert!(!items.items_truncated);
-        assert!(list_job_items(&conn, "run_missing").unwrap().items.is_empty());
+        assert!(
+            list_job_items(&conn, "run_missing")
+                .unwrap()
+                .items
+                .is_empty()
+        );
     }
 }

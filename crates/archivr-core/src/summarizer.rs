@@ -21,13 +21,13 @@ use std::{
     time::Duration,
 };
 
+use crate::env_config::{env_or, env_timeout, optional_env, required_env, resolve_cli};
 use crate::{
     archive::ArchivePaths,
     database, hash,
     subtitles::{self, SubtitleFormat},
     transcriber,
 };
-use crate::env_config::{env_or, env_timeout, optional_env, required_env, resolve_cli};
 
 /// Bump whenever the prompt text below changes in a way that would produce a
 /// materially different summary. It is part of the `entry_summaries` cache key,
@@ -321,7 +321,10 @@ pub fn provider_from_env_with_openai_overrides(
                 endpoint,
                 api_key,
                 model,
-                timeout_secs: env_timeout("ARCHIVR_SUMMARY_HTTP_TIMEOUT", DEFAULT_HTTP_TIMEOUT_SECS),
+                timeout_secs: env_timeout(
+                    "ARCHIVR_SUMMARY_HTTP_TIMEOUT",
+                    DEFAULT_HTTP_TIMEOUT_SECS,
+                ),
             }))
         }
         "claude_cli" => Ok(ProviderConfig::ClaudeCli(CliProviderConfig {
@@ -735,7 +738,10 @@ mod codex {
         ))
     }
 
-    pub(crate) fn missing_binary_hint(cfg: &CliProviderConfig, err: &anyhow::Error) -> &'static str {
+    pub(crate) fn missing_binary_hint(
+        cfg: &CliProviderConfig,
+        err: &anyhow::Error,
+    ) -> &'static str {
         // Only nudge users about the env var when the default bare "codex"
         // could not be spawned at all. A codex that ran and exited non-zero is
         // not a discovery gap, and an explicit ARCHIVR_CODEX_CLI path failure
@@ -1372,9 +1378,11 @@ pub fn build_summary_input_with_subtitle_fetch(
         cookie_rules,
     )?;
     match build_summary_input(paths, entry_uid, options) {
-        Err(e) if is_no_subtitles_error(&e) => Err(e.context(transcriber::TranscriptionUserMessage(
-            NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE.to_string(),
-        ))),
+        Err(e) if is_no_subtitles_error(&e) => {
+            Err(e.context(transcriber::TranscriptionUserMessage(
+                NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE.to_string(),
+            )))
+        }
         other => other,
     }
 }
@@ -1447,7 +1455,9 @@ pub fn external_summary_text(tldr: &str, summary: &str, tags: &[String]) -> Resu
     if s.is_empty() {
         bail!("summary must not be empty");
     }
-    if s.chars().any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t') {
+    if s.chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    {
         bail!("summary contains control characters");
     }
     if s.chars().count() > MAX_EXTERNAL_SUMMARY_CHARS {
@@ -1488,7 +1498,6 @@ pub fn normalize_external_model(model: Option<&str>) -> Result<Option<String>> {
     }
     Ok(Some(m.to_string()))
 }
-
 
 /// Full manual summarization pass for one entry, persisting the result.
 ///
@@ -1971,9 +1980,14 @@ mod tests {
         ));
         let exit_err = anyhow::anyhow!("codex exited with 1: Not inside a trusted directory");
 
-        assert!(codex::missing_binary_hint(&bare_cfg, &not_found_err).contains("ARCHIVR_CODEX_CLI"));
+        assert!(
+            codex::missing_binary_hint(&bare_cfg, &not_found_err).contains("ARCHIVR_CODEX_CLI")
+        );
         assert_eq!(codex::missing_binary_hint(&bare_cfg, &exit_err), "");
-        assert_eq!(codex::missing_binary_hint(&explicit_cfg, &not_found_err), "");
+        assert_eq!(
+            codex::missing_binary_hint(&explicit_cfg, &not_found_err),
+            ""
+        );
     }
 
     #[test]
@@ -2343,9 +2357,7 @@ mod tests {
         )));
     }
 
-    fn video_summary_fixture(
-        source_kind: &str,
-    ) -> (tempfile::TempDir, ArchivePaths, String, i64) {
+    fn video_summary_fixture(source_kind: &str) -> (tempfile::TempDir, ArchivePaths, String, i64) {
         video_summary_fixture_with_url(
             source_kind,
             &format!("https://{source_kind}.example/watch?v=abc123"),
@@ -2447,14 +2459,20 @@ mod tests {
     }
 
     const AUTO_EN_VTT: &str = "WEBVTT\nKind: captions\nLanguage: en\n\n00:00:00.000 --> 00:00:02.000 align:start position:0%\nauto caption words\n \n\n00:00:02.000 --> 00:00:04.000\nmore auto words\n";
-    const MANUAL_EN_SRT: &str =
-        "1\n00:00:00,000 --> 00:00:02,000\nManual line one.\n\n2\n00:00:02,000 --> 00:00:04,000\nManual line two.\n";
+    const MANUAL_EN_SRT: &str = "1\n00:00:00,000 --> 00:00:02,000\nManual line one.\n\n2\n00:00:02,000 --> 00:00:04,000\nManual line two.\n";
 
     #[test]
     fn youtube_summary_uses_best_subtitle_track_transcript() {
         let (_temp, paths, entry_uid, entry_id) = youtube_summary_fixture();
         add_subtitle_artifact(&paths, entry_id, "auto.en.vtt", AUTO_EN_VTT, "en", "auto");
-        add_subtitle_artifact(&paths, entry_id, "manual.en.srt", MANUAL_EN_SRT, "en", "manual");
+        add_subtitle_artifact(
+            &paths,
+            entry_id,
+            "manual.en.srt",
+            MANUAL_EN_SRT,
+            "en",
+            "manual",
+        );
 
         let input =
             build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
@@ -2493,7 +2511,14 @@ mod tests {
         let sha1 = build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default())
             .unwrap()
             .input_sha256;
-        add_subtitle_artifact(&paths, entry_id, "manual.en.srt", MANUAL_EN_SRT, "en", "manual");
+        add_subtitle_artifact(
+            &paths,
+            entry_id,
+            "manual.en.srt",
+            MANUAL_EN_SRT,
+            "en",
+            "manual",
+        );
         let sha2 = build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default())
             .unwrap()
             .input_sha256;
@@ -2503,8 +2528,8 @@ mod tests {
     #[test]
     fn youtube_summary_without_subtitles_is_no_subtitles_error() {
         let (_temp, paths, entry_uid, _entry_id) = youtube_summary_fixture();
-        let err = build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default())
-            .unwrap_err();
+        let err =
+            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap_err();
         assert!(is_no_subtitles_error(&err));
         assert!(!is_unsupported_summary_content_error(&err));
     }
@@ -2513,9 +2538,16 @@ mod tests {
     fn non_youtube_video_still_unsupported() {
         let (_temp, paths, entry_uid, entry_id) = video_summary_fixture("tiktok");
         // Subtitle artifacts are ignored outside YouTube videos.
-        add_subtitle_artifact(&paths, entry_id, "manual.en.srt", MANUAL_EN_SRT, "en", "manual");
-        let err = build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default())
-            .unwrap_err();
+        add_subtitle_artifact(
+            &paths,
+            entry_id,
+            "manual.en.srt",
+            MANUAL_EN_SRT,
+            "en",
+            "manual",
+        );
+        let err =
+            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap_err();
         assert!(is_unsupported_summary_content_error(&err));
         assert!(!is_no_subtitles_error(&err));
     }
@@ -2974,7 +3006,12 @@ mod tests {
             Some(&request),
         )
         .unwrap();
-        assert!(input.request.content.starts_with("Transcript (en, auto subtitles):"));
+        assert!(
+            input
+                .request
+                .content
+                .starts_with("Transcript (en, auto subtitles):")
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
@@ -2997,7 +3034,14 @@ mod tests {
             build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
         assert_eq!(transcribed.input_sha256, rebuilt.input_sha256);
         // A better-ranked manual track replaces it and changes the digest.
-        add_subtitle_artifact(&paths, entry_id, "manual.en.srt", MANUAL_EN_SRT, "en", "manual");
+        add_subtitle_artifact(
+            &paths,
+            entry_id,
+            "manual.en.srt",
+            MANUAL_EN_SRT,
+            "en",
+            "manual",
+        );
         let manual =
             build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
         assert_ne!(transcribed.input_sha256, manual.input_sha256);
@@ -3059,9 +3103,11 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let temp_dir = paths.store_path.join("temp");
-        assert!(std::fs::read_dir(&temp_dir).map_or(true, |rd| rd
-            .flatten()
-            .all(|e| !e.file_name().to_string_lossy().starts_with("transcribe-"))));
+        assert!(
+            std::fs::read_dir(&temp_dir).map_or(true, |rd| rd
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with("transcribe-")))
+        );
     }
 
     #[cfg(unix)]
@@ -3124,7 +3170,10 @@ mod tests {
     #[test]
     fn external_summary_tldr_control_char_rejected() {
         let err = external_summary_text("line1\nline2", "S.", &[]).unwrap_err();
-        assert_eq!(format!("{err}"), "tldr must be a single line without control characters");
+        assert_eq!(
+            format!("{err}"),
+            "tldr must be a single line without control characters"
+        );
     }
 
     #[test]
@@ -3158,14 +3207,20 @@ mod tests {
     fn external_summary_tag_control_char_rejected() {
         let tags = vec!["bad\x01tag".to_string()];
         let err = external_summary_text("T", "S.", &tags).unwrap_err();
-        assert_eq!(format!("{err}"), "tags must be 1-50 characters without control characters");
+        assert_eq!(
+            format!("{err}"),
+            "tags must be 1-50 characters without control characters"
+        );
     }
 
     #[test]
     fn external_summary_tag_too_long_rejected() {
         let tags = vec!["x".repeat(51)];
         let err = external_summary_text("T", "S.", &tags).unwrap_err();
-        assert_eq!(format!("{err}"), "tags must be 1-50 characters without control characters");
+        assert_eq!(
+            format!("{err}"),
+            "tags must be 1-50 characters without control characters"
+        );
     }
 
     #[test]
@@ -3177,8 +3232,8 @@ mod tests {
 
     #[test]
     fn external_summary_output_has_exactly_three_keys() {
-        let json_str = external_summary_text("TL;DR", "A full summary.", &["rust".to_string()])
-            .unwrap();
+        let json_str =
+            external_summary_text("TL;DR", "A full summary.", &["rust".to_string()]).unwrap();
         let v: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&json_str).unwrap();
         assert_eq!(v.len(), 3);
@@ -3201,13 +3256,19 @@ mod tests {
     #[test]
     fn normalize_external_model_control_char_rejected() {
         let err = normalize_external_model(Some("bad\x01model")).unwrap_err();
-        assert_eq!(format!("{err}"), "model is longer than 100 characters or contains control characters");
+        assert_eq!(
+            format!("{err}"),
+            "model is longer than 100 characters or contains control characters"
+        );
     }
 
     #[test]
     fn normalize_external_model_too_long_rejected() {
         let long = "x".repeat(101);
         let err = normalize_external_model(Some(&long)).unwrap_err();
-        assert_eq!(format!("{err}"), "model is longer than 100 characters or contains control characters");
+        assert_eq!(
+            format!("{err}"),
+            "model is longer than 100 characters or contains control characters"
+        );
     }
 }

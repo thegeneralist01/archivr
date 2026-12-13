@@ -59,7 +59,10 @@ pub(crate) enum ExportBody {
     Pdf(Asset),
     /// An HTML/HTM snapshot (SingleFile page).
     Page(Asset),
-    Text { mime_markdown: bool, text: String },
+    Text {
+        mime_markdown: bool,
+        text: String,
+    },
     /// Text file > 5 MiB: offer a download link only.
     TextTooLarge(Asset),
     File(Asset),
@@ -163,21 +166,19 @@ pub(crate) fn load_entry(
                     eprintln!("warn: export: artifact not found: {}", artifact.relpath);
                 }
             }
-            "media" | "avatar" => {
-                match archive::resolve_artifact_path(store_path, artifact) {
-                    Ok(p) => {
-                        asset_map.insert(
-                            artifact.relpath.clone(),
-                            Asset {
-                                byte_size: artifact.byte_size.unwrap_or(0) as u64,
-                                source: p,
-                                name: file_name_of(&artifact.relpath),
-                            },
-                        );
-                    }
-                    Err(e) => eprintln!("warn: export: artifact not found: {e:#}"),
+            "media" | "avatar" => match archive::resolve_artifact_path(store_path, artifact) {
+                Ok(p) => {
+                    asset_map.insert(
+                        artifact.relpath.clone(),
+                        Asset {
+                            byte_size: artifact.byte_size.unwrap_or(0) as u64,
+                            source: p,
+                            name: file_name_of(&artifact.relpath),
+                        },
+                    );
                 }
-            }
+                Err(e) => eprintln!("warn: export: artifact not found: {e:#}"),
+            },
             "raw_tweet_json" => {
                 raw_json_artifacts.push(artifact.clone());
                 if let Ok(p) = archive::resolve_artifact_path(store_path, artifact) {
@@ -241,8 +242,7 @@ pub(crate) fn load_entry(
         if depth >= 2 {
             ExportBody::Empty
         } else {
-            let children =
-                archive::list_child_entries(conn, &summary.entry_uid, caller_bits)?;
+            let children = archive::list_child_entries(conn, &summary.entry_uid, caller_bits)?;
             let loaded: Vec<ExportEntry> = children
                 .into_iter()
                 .map(|child| load_entry(conn, store_path, child, caller_bits, depth + 1))
@@ -311,7 +311,10 @@ fn body_from_primary_media(
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     let mime_markdown = ext == "md" || ext == "markdown";
-                    ExportBody::Text { mime_markdown, text }
+                    ExportBody::Text {
+                        mime_markdown,
+                        text,
+                    }
                 }
                 Err(e) => {
                     eprintln!("warn: export: failed to read text artifact: {e:#}");
@@ -337,7 +340,11 @@ fn load_posts(
 ) -> Vec<Post> {
     let seed_id: Option<String> = serde_json::from_str::<serde_json::Value>(source_metadata_json)
         .ok()
-        .and_then(|v| v.get("tweet_id").and_then(|t| t.as_str()).map(str::to_string));
+        .and_then(|v| {
+            v.get("tweet_id")
+                .and_then(|t| t.as_str())
+                .map(str::to_string)
+        });
 
     let mut statuses: Vec<serde_json::Value> = Vec::new();
     for artifact in json_artifacts {
@@ -483,7 +490,14 @@ fn dfs(
     out.push(post);
     if let Some(children) = children_map.get(id) {
         for child_id in children.clone() {
-            dfs(&child_id, status_map, children_map, asset_map, out, conversation_ids);
+            dfs(
+                &child_id,
+                status_map,
+                children_map,
+                asset_map,
+                out,
+                conversation_ids,
+            );
         }
     }
 }
@@ -565,7 +579,10 @@ fn parse_post(
     let avatar_local = author
         .and_then(|a| a.get("avatar_local_path").and_then(|v| v.as_str()))
         .map(str::to_string);
-    let avatar = avatar_local.as_deref().and_then(|lp| asset_map.get(lp)).cloned();
+    let avatar = avatar_local
+        .as_deref()
+        .and_then(|lp| asset_map.get(lp))
+        .cloned();
 
     let created_at_secs = created_at_secs(status);
 
@@ -575,7 +592,10 @@ fn parse_post(
             .pointer("/article/cover_media/local_path")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let cover = cover_local.as_deref().and_then(|lp| asset_map.get(lp)).cloned();
+        let cover = cover_local
+            .as_deref()
+            .and_then(|lp| asset_map.get(lp))
+            .cloned();
         (title, body, cover)
     });
 
@@ -609,7 +629,11 @@ fn parse_post(
             .get("local_path")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let asset = match local_path.as_deref().and_then(|lp| asset_map.get(lp)).cloned() {
+        let asset = match local_path
+            .as_deref()
+            .and_then(|lp| asset_map.get(lp))
+            .cloned()
+        {
             Some(a) => a,
             None => continue,
         };
@@ -696,7 +720,11 @@ fn build_spans(status: &serde_json::Value) -> Vec<Span> {
 
     if replacements.is_empty() {
         let trimmed = text.trim().to_string();
-        return if trimmed.is_empty() { vec![] } else { vec![Span::Text(trimmed)] };
+        return if trimmed.is_empty() {
+            vec![]
+        } else {
+            vec![Span::Text(trimmed)]
+        };
     }
 
     let mut spans: Vec<Span> = Vec::new();
@@ -704,7 +732,9 @@ fn build_spans(status: &serde_json::Value) -> Vec<Span> {
         let earliest = replacements
             .iter()
             .enumerate()
-            .filter_map(|(i, (short, _, _))| text.find(short.as_str()).map(|pos| (pos, i, short.len())))
+            .filter_map(|(i, (short, _, _))| {
+                text.find(short.as_str()).map(|pos| (pos, i, short.len()))
+            })
             .min_by_key(|(pos, _, _)| *pos);
         match earliest {
             None => break,
@@ -713,7 +743,10 @@ fn build_spans(status: &serde_json::Value) -> Vec<Span> {
                 if pos > 0 {
                     spans.push(Span::Text(text[..pos].to_string()));
                 }
-                spans.push(Span::Link { text: display_url, href: expanded_url });
+                spans.push(Span::Link {
+                    text: display_url,
+                    href: expanded_url,
+                });
                 text = text[pos + len..].to_string();
                 replacements.remove(idx);
             }

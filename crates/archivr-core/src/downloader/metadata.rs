@@ -1,6 +1,6 @@
+use crate::capture::PlatformMetadata;
 use regex::Regex;
 use serde_json::Value;
-use crate::capture::PlatformMetadata;
 
 /// Parses a yt-dlp `--dump-json` output string into a PlatformMetadata.
 /// Returns a zeroed-out PlatformMetadata on any parse failure — never errors.

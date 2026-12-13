@@ -12,13 +12,12 @@ use tokio_util::io::ReaderStream;
 
 use archivr_core::{archive, database, export};
 
-use crate::routes::{ApiError, AppState, AuthUser, auth_to_caller_bits, ensure_entry_visible, mounted_archive};
+use crate::routes::{
+    ApiError, AppState, AuthUser, auth_to_caller_bits, ensure_entry_visible, mounted_archive,
+};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/archives/:archive_id/export",
-        get(export_handler),
-    )
+    Router::new().route("/api/archives/:archive_id/export", get(export_handler))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -88,18 +87,17 @@ async fn export_handler(
     };
 
     // 5. Run the (synchronous) export in a blocking thread.
-    let export_file = tokio::task::spawn_blocking(move || {
-        export::export_entries(&paths, &uids, &options)
-    })
-    .await
-    .map_err(|e| {
-        eprintln!("warn: export: task panicked: {e:#}");
-        ApiError::internal("export task failed")
-    })?
-    .map_err(|e| {
-        eprintln!("warn: export: {e:#}");
-        ApiError::internal(&format!("{e:#}"))
-    })?;
+    let export_file =
+        tokio::task::spawn_blocking(move || export::export_entries(&paths, &uids, &options))
+            .await
+            .map_err(|e| {
+                eprintln!("warn: export: task panicked: {e:#}");
+                ApiError::internal("export task failed")
+            })?
+            .map_err(|e| {
+                eprintln!("warn: export: {e:#}");
+                ApiError::internal(&format!("{e:#}"))
+            })?;
 
     // 6. Stream the file.
     let (std_file, len, filename, content_type) = export_file.open().map_err(|e| {
@@ -145,8 +143,14 @@ mod tests {
         let user_id = database::ensure_default_user(&conn).unwrap();
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
         let si = database::upsert_source_identity(
-            &conn, "text", "document", Some("te1"), None, "text:e:1",
-        ).unwrap();
+            &conn,
+            "text",
+            "document",
+            Some("te1"),
+            None,
+            "text:e:1",
+        )
+        .unwrap();
         let entry = database::create_archived_entry(
             &conn,
             &database::NewEntry {
@@ -164,7 +168,8 @@ mod tests {
                 source_metadata_json: "{}".to_string(),
                 display_metadata_json: None,
             },
-        ).unwrap();
+        )
+        .unwrap();
         let relpath = "raw/e/1/export_test.txt".to_string();
         let fpath = paths.store_path.join(&relpath);
         std::fs::create_dir_all(fpath.parent().unwrap()).unwrap();
@@ -180,7 +185,8 @@ mod tests {
                 logical_path: None,
                 metadata_json: None,
             },
-        ).unwrap();
+        )
+        .unwrap();
         entry.entry_uid
     }
 
@@ -194,7 +200,8 @@ mod tests {
             &format!("/api/archives/test/export?entries={uid}&format=html"),
             None,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -209,8 +216,14 @@ mod tests {
             &format!("/api/archives/test/export?entries={uid}&format=html"),
             Some(&cookie),
             None,
-        ).await;
-        assert_eq!(status, StatusCode::OK, "expected 200; body: {:?}", String::from_utf8_lossy(&bytes));
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "expected 200; body: {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
         let cursor = std::io::Cursor::new(bytes);
         zip::ZipArchive::new(cursor).expect("response should be a valid ZIP");
     }
@@ -226,7 +239,8 @@ mod tests {
             &format!("/api/archives/test/export?entries={uid}&format=docx"),
             Some(&cookie),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
@@ -238,10 +252,14 @@ mod tests {
         let (status, _) = send(
             &f.router,
             "GET",
-            &format!("/api/archives/test/export?entries={}&format=html", entries.join(",")),
+            &format!(
+                "/api/archives/test/export?entries={}&format=html",
+                entries.join(",")
+            ),
             Some(&cookie),
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use crate::export::model::{Asset, ExportBody, ExportEntry, Post, Span, ext_of_s};
 use crate::export::html::{entry_title, source_label};
+use crate::export::model::{Asset, ExportBody, ExportEntry, Post, Span, ext_of_s};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -37,7 +37,9 @@ fn normalise_title(s: &str) -> String {
 
 /// URL hostname (no www.).
 fn url_host(url: &str) -> Option<String> {
-    let after = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let after = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
     let host = after.split('/').next()?;
     Some(host.strip_prefix("www.").unwrap_or(host).to_string())
 }
@@ -88,14 +90,14 @@ pub(crate) fn render_markdown(
         out.push_str(&format!("# {} archived entries\n\n", entries.len()));
         for (i, entry) in entries.iter().enumerate() {
             let title = normalise_title(&entry_title(entry));
-            out.push_str(&format!("- [{title}](#{anchor})\n", anchor = entry_anchor(i)));
+            out.push_str(&format!(
+                "- [{title}](#{anchor})\n",
+                anchor = entry_anchor(i)
+            ));
         }
         out.push('\n');
         for (i, entry) in entries.iter().enumerate() {
-            out.push_str(&format!(
-                "<a id=\"{}\"></a>\n\n",
-                entry_anchor(i)
-            ));
+            out.push_str(&format!("<a id=\"{}\"></a>\n\n", entry_anchor(i)));
             out.push_str(&render_entry_body(entry, 2, posters));
         }
     } else {
@@ -167,11 +169,18 @@ fn render_body_md(
         }
         ExportBody::Audio(asset) => format!("[Audio file]({})\n", asset_ref(asset)),
         ExportBody::Image(asset) => {
-            format!("![{title}]({src})\n", title = esc_link(entry_title), src = asset_ref(asset))
+            format!(
+                "![{title}]({src})\n",
+                title = esc_link(entry_title),
+                src = asset_ref(asset)
+            )
         }
         ExportBody::Pdf(asset) => format!("[PDF document]({})\n", asset_ref(asset)),
         ExportBody::Page(asset) => format!("[Archived page snapshot]({})\n", asset_ref(asset)),
-        ExportBody::Text { mime_markdown, text } => {
+        ExportBody::Text {
+            mime_markdown,
+            text,
+        } => {
             if *mime_markdown {
                 format!("{text}\n")
             } else {
@@ -183,17 +192,12 @@ fn render_body_md(
             format!("[Download {ext} file]({})\n", asset_ref(asset))
         }
         ExportBody::Posts(posts) => render_posts_md(posts, posters),
-        ExportBody::Container(children) => {
-            render_container_md(children, child_level, posters)
-        }
+        ExportBody::Container(children) => render_container_md(children, child_level, posters),
         ExportBody::Empty => "*No archived content is available for this entry.*\n".to_string(),
     }
 }
 
-fn render_posts_md(
-    posts: &[Post],
-    posters: &std::collections::HashMap<String, PathBuf>,
-) -> String {
+fn render_posts_md(posts: &[Post], posters: &std::collections::HashMap<String, PathBuf>) -> String {
     let mut parts: Vec<String> = Vec::new();
     for post in posts {
         parts.push(render_post_md(post, posters));
@@ -201,23 +205,21 @@ fn render_posts_md(
     parts.join("\n\n---\n\n")
 }
 
-fn render_post_md(
-    post: &Post,
-    posters: &std::collections::HashMap<String, PathBuf>,
-) -> String {
+fn render_post_md(post: &Post, posters: &std::collections::HashMap<String, PathBuf>) -> String {
     let mut out = String::new();
 
-    let date = post
-        .created_at_secs
-        .map(fmt_timestamp)
-        .unwrap_or_default();
+    let date = post.created_at_secs.map(fmt_timestamp).unwrap_or_default();
 
     let handle_part = post
         .handle
         .as_deref()
         .map(|h| format!(" @{h}"))
         .unwrap_or_default();
-    let date_part = if date.is_empty() { String::new() } else { format!(" · {date}") };
+    let date_part = if date.is_empty() {
+        String::new()
+    } else {
+        format!(" · {date}")
+    };
 
     out.push_str(&format!(
         "**{name}**{handle_part}{date_part}\n\n",

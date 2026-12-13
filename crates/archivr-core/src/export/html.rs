@@ -22,8 +22,6 @@ pub(crate) fn asset_src(mode: AssetMode, asset: &Asset) -> String {
     }
 }
 
-
-
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
@@ -149,7 +147,9 @@ fn strip_www(host: &str) -> &str {
 /// Return the host of an HTTP(S) URL, or `None`.
 fn url_host(url: &str) -> Option<String> {
     // Very minimal: find `://` then take up to the next `/`.
-    let after = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let after = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
     let host = after.split('/').next()?;
     Some(strip_www(host).to_string())
 }
@@ -228,7 +228,6 @@ pub(crate) fn render_document(
     html
 }
 
-
 fn render_collection_header(entries: &[ExportEntry]) -> String {
     let mut s = format!(
         r#"<header class="ax-collection"><p class="ax-eyebrow">Collection</p><h1 class="ax-title">{n} archived entries</h1>
@@ -286,7 +285,14 @@ fn render_entry(
         url_part = original_url_part,
     );
 
-    s.push_str(&render_body(&entry.body, mode, posters, &entry.subtitles, &title, 0));
+    s.push_str(&render_body(
+        &entry.body,
+        mode,
+        posters,
+        &entry.subtitles,
+        &title,
+        0,
+    ));
     s.push_str("</div></article>\n");
     s
 }
@@ -329,7 +335,10 @@ fn render_video(
     let poster = posters.get(&asset.name);
     let poster_attr = poster
         .map(|p| {
-            let pname = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let pname = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             format!(r#" poster="assets/{pname}""#)
         })
         .unwrap_or_default();
@@ -361,7 +370,10 @@ fn render_video(
 
 fn render_audio(asset: &Asset, mode: AssetMode) -> String {
     let src = asset_src(mode, asset);
-    format!(r#"<audio controls preload="metadata" src="{}"></audio>"#, esc(&src))
+    format!(
+        r#"<audio controls preload="metadata" src="{}"></audio>"#,
+        esc(&src)
+    )
 }
 
 fn render_image(asset: &Asset, mode: AssetMode, title: &str) -> String {
@@ -425,17 +437,17 @@ fn render_post(
     let tag = if is_quote { "blockquote" } else { "section" };
     let class = if is_quote { "ax-quote" } else { "ax-post" };
 
-    let date = post
-        .created_at_secs
-        .map(fmt_timestamp)
-        .unwrap_or_default();
+    let date = post.created_at_secs.map(fmt_timestamp).unwrap_or_default();
 
     let avatar_html = post
         .avatar
         .as_ref()
         .map(|a| {
             let src = asset_src(mode, a);
-            format!(r#"<img class="ax-avatar" src="{src}" alt="">"#, src = esc(&src))
+            format!(
+                r#"<img class="ax-avatar" src="{src}" alt="">"#,
+                src = esc(&src)
+            )
         })
         .unwrap_or_default();
 
@@ -443,7 +455,13 @@ fn render_post(
         .handle
         .as_deref()
         .map(|h| format!(" @{h} · {date}", h = esc(h)))
-        .unwrap_or_else(|| if date.is_empty() { String::new() } else { format!(" · {date}") });
+        .unwrap_or_else(|| {
+            if date.is_empty() {
+                String::new()
+            } else {
+                format!(" · {date}")
+            }
+        });
 
     let mut s = format!(
         r#"<{tag} class="{class}">
@@ -548,7 +566,14 @@ fn render_container(
     for child in children {
         let title = entry_title(child);
         let date = fmt_date(&child.summary.archived_at);
-        let child_body = render_body(&child.body, mode, posters, &child.subtitles, &title, depth + 1);
+        let child_body = render_body(
+            &child.body,
+            mode,
+            posters,
+            &child.subtitles,
+            &title,
+            depth + 1,
+        );
         s.push_str(&format!(
             r#"<li><article class="ax-entry ax-entry--child">
 <header class="ax-masthead"><h3 class="ax-title">{title}</h3>

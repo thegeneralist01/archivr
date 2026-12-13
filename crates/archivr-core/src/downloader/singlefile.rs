@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
-use regex::Regex;
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use regex::Regex;
 use std::{
     collections::HashMap,
     env,
@@ -319,8 +319,7 @@ pub fn save(
     freedium_cleanup: bool,
     local_storage: Option<LocalStorageSeed<'_>>,
 ) -> Result<SaveResult> {
-    let single_file =
-        env::var("ARCHIVR_SINGLE_FILE").unwrap_or_else(|_| "single-file".to_string());
+    let single_file = env::var("ARCHIVR_SINGLE_FILE").unwrap_or_else(|_| "single-file".to_string());
     let chrome = env::var("ARCHIVR_CHROME").unwrap_or_else(|_| "chromium".to_string());
     let (ublock_ext, ublock_skipped) = resolve_ublock_config(ublock_enabled_override);
     let (cookie_ext, cookie_ext_skipped) = resolve_cookie_ext_config(cookie_ext_enabled);
@@ -360,7 +359,10 @@ fn resolve_ublock_config(enabled_override: Option<bool>) -> (Option<PathBuf>, bo
     if !want_ublock {
         return (None, false);
     }
-    match env::var("ARCHIVR_UBLOCK_EXT").ok().filter(|s| !s.is_empty()) {
+    match env::var("ARCHIVR_UBLOCK_EXT")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
         None => {
             eprintln!(
                 "warn: uBlock: ARCHIVR_UBLOCK_EXT is not set; \
@@ -398,7 +400,10 @@ fn resolve_cookie_ext_config(enabled_override: Option<bool>) -> (Option<PathBuf>
     if !want_cookie_ext {
         return (None, false);
     }
-    match env::var("ARCHIVR_COOKIE_EXT").ok().filter(|s| !s.is_empty()) {
+    match env::var("ARCHIVR_COOKIE_EXT")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
         None => {
             eprintln!(
                 "warn: cookie-consent: ARCHIVR_COOKIE_EXT is not set; \
@@ -547,7 +552,7 @@ fn save_with(
                clearInterval(_archivr_mc_interval);\
                _archivr_mc_interval=null;\
              }\
-             _archivr_mc_run();"
+             _archivr_mc_run();",
         );
     }
     if freedium_cleanup {
@@ -701,7 +706,10 @@ fn save_with(
 
     if !sf_output.status.success() {
         let stderr = String::from_utf8_lossy(&sf_output.stderr);
-        bail!("single-file failed (exit {:?}): {stderr}", sf_output.status.code());
+        bail!(
+            "single-file failed (exit {:?}): {stderr}",
+            sf_output.status.code()
+        );
     }
 
     if !out_file.exists() {
@@ -720,7 +728,10 @@ fn save_with(
             "warn: single-file produced no file at {}\n  temp dir contents: [{dir_contents}]\n  stderr: {}\n  stdout (first 200 chars): {}",
             out_file.display(),
             stderr.trim(),
-            &stdout[..stdout.char_indices().nth(200).map_or(stdout.len(), |(i, _)| i)],
+            &stdout[..stdout
+                .char_indices()
+                .nth(200)
+                .map_or(stdout.len(), |(i, _)| i)],
         );
         bail!(
             "single-file exited successfully but produced no output file at {}; \
@@ -737,17 +748,16 @@ fn save_with(
 
     let title = extract_html_title(&out_file);
     let html_hash = hash_file(&out_file)?;
-    let (favicon_hash, favicon_ext) =
-        extract_and_save_favicon(&out_file, &temp_dir, timestamp)
-            .map(|(h, e)| (Some(h), Some(e)))
-            .unwrap_or((None, None));
+    let (favicon_hash, favicon_ext) = extract_and_save_favicon(&out_file, &temp_dir, timestamp)
+        .map(|(h, e)| (Some(h), Some(e)))
+        .unwrap_or((None, None));
 
     Ok(SaveResult {
         html_hash,
         title,
         favicon_hash,
         favicon_ext,
-        ublock_skipped: false,     // overwritten by save() from resolve_ublock_config()
+        ublock_skipped: false, // overwritten by save() from resolve_ublock_config()
         cookie_ext_skipped: false, // overwritten by save() from resolve_cookie_ext_config()
     })
 }
@@ -1052,9 +1062,9 @@ fn extract_and_save_favicon(
 fn mime_to_favicon_ext(mime: &str) -> Option<&'static str> {
     match mime.to_ascii_lowercase().trim() {
         "image/x-icon" | "image/vnd.microsoft.icon" => Some(".ico"),
-        "image/png"  => Some(".png"),
+        "image/png" => Some(".png"),
         "image/jpeg" => Some(".jpg"),
-        "image/gif"  => Some(".gif"),
+        "image/gif" => Some(".gif"),
         "image/svg+xml" => Some(".svg"),
         "image/webp" => Some(".webp"),
         _ => None,
@@ -1070,10 +1080,10 @@ fn html_attr_decode(s: &str) -> String {
     // removed) rather than `<` (two layers).  If `&amp;` ran first it would
     // produce `&lt;` from the remainder, which the subsequent `&lt;` pass
     // would then incorrectly collapse to `<`.
-    s.replace("&lt;",   "<")
-     .replace("&gt;",   ">")
-     .replace("&quot;", "\"")
-     .replace("&amp;",  "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
 }
 
 /// Returns a `Cookie: …` header value when `img_url` is same-domain as
@@ -1129,12 +1139,11 @@ fn inline_archivr_img_srcs(path: &Path, capture_url: &str, cookies: &HashMap<Str
         Err(_) => return,
     };
 
-
-    let re_img        = Regex::new(r"(?si)<img\b[^>]*>").unwrap();
-    let re_archivr    = Regex::new(r#"(?i)\bdata-archivr-src="([^"]+)""#).unwrap();
-    let re_src        = Regex::new(r#"(?i)\bsrc="([^"]*)""#).unwrap();
+    let re_img = Regex::new(r"(?si)<img\b[^>]*>").unwrap();
+    let re_archivr = Regex::new(r#"(?i)\bdata-archivr-src="([^"]+)""#).unwrap();
+    let re_src = Regex::new(r#"(?i)\bsrc="([^"]*)""#).unwrap();
     let re_rm_archivr = Regex::new(r#"(?i)\s*data-archivr-src="[^"]*""#).unwrap();
-    let re_set_src    = Regex::new(r#"(?i)\bsrc="[^"]*""#).unwrap();
+    let re_set_src = Regex::new(r#"(?i)\bsrc="[^"]*""#).unwrap();
 
     // Collect (start, end, replacement) in document order, then apply in reverse
     // so earlier byte positions are still valid when we reach them.
@@ -1151,7 +1160,10 @@ fn inline_archivr_img_srcs(path: &Path, capture_url: &str, cookies: &HashMap<Str
         let img_url = html_attr_decode(&raw_url);
 
         // Already a large inlined image — leave it alone.
-        let cur_src = re_src.captures(tag).map(|c| c[1].to_string()).unwrap_or_default();
+        let cur_src = re_src
+            .captures(tag)
+            .map(|c| c[1].to_string())
+            .unwrap_or_default();
         if cur_src.starts_with("data:image/") && cur_src.len() > 1000 {
             continue;
         }
@@ -1166,7 +1178,9 @@ fn inline_archivr_img_srcs(path: &Path, capture_url: &str, cookies: &HashMap<Str
             }
         };
         let new_tag = if re_src.is_match(tag) {
-            re_set_src.replace(tag, format!("src=\"{}\"", data_uri)).into_owned()
+            re_set_src
+                .replace(tag, format!("src=\"{}\"", data_uri))
+                .into_owned()
         } else {
             tag.replacen("<img", &format!("<img src=\"{}\"", data_uri), 1)
         };
@@ -1216,7 +1230,11 @@ fn fetch_image_as_data_uri(
     // Reject early when the server advertises a body larger than the cap.
     if let Some(cl) = resp.content_length() {
         if cl as usize > max_bytes {
-            bail!("Content-Length {} exceeds {} MiB cap", cl, max_bytes / (1024 * 1024));
+            bail!(
+                "Content-Length {} exceeds {} MiB cap",
+                cl,
+                max_bytes / (1024 * 1024)
+            );
         }
     }
     // Stream at most max_bytes + 1 bytes so we never buffer an unbounded body.
@@ -1262,7 +1280,11 @@ mod tests {
     #[test]
     fn extract_html_title_finds_title() {
         let mut f = NamedTempFile::new().unwrap();
-        write!(f, "<html><head><title>Paul Graham — Great Work</title></head></html>").unwrap();
+        write!(
+            f,
+            "<html><head><title>Paul Graham — Great Work</title></head></html>"
+        )
+        .unwrap();
         assert_eq!(
             extract_html_title(f.path()),
             Some("Paul Graham — Great Work".to_string())
@@ -1411,8 +1433,16 @@ mod tests {
         assert!(result.is_err(), "expected error from missing binary");
         let cookie_path = tmp.path().join("temp/test-ts/cookies.json");
         let storage_path = tmp.path().join("temp/test-ts/sf-local-storage.js");
-        assert!(!cookie_path.exists(), "cookies.json was not deleted: {}", cookie_path.display());
-        assert!(!storage_path.exists(), "sf-local-storage.js was not deleted: {}", storage_path.display());
+        assert!(
+            !cookie_path.exists(),
+            "cookies.json was not deleted: {}",
+            cookie_path.display()
+        );
+        assert!(
+            !storage_path.exists(),
+            "sf-local-storage.js was not deleted: {}",
+            storage_path.display()
+        );
     }
 
     #[test]
@@ -1441,7 +1471,12 @@ mod tests {
                 items: &items,
             }),
         );
-        assert!(result.unwrap_err().to_string().contains("localStorage seed script"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("localStorage seed script")
+        );
         assert!(!temp_dir.join("cookies.json").exists());
     }
 
@@ -1465,7 +1500,10 @@ mod tests {
         let load_flag = format!("--load-extension={joined}");
         let except_flag = format!("--disable-extensions-except={joined}");
         assert_eq!(load_flag, "--load-extension=/tmp/ublock,/tmp/cookie");
-        assert_eq!(except_flag, "--disable-extensions-except=/tmp/ublock,/tmp/cookie");
+        assert_eq!(
+            except_flag,
+            "--disable-extensions-except=/tmp/ublock,/tmp/cookie"
+        );
     }
 
     #[test]
@@ -1473,14 +1511,11 @@ mod tests {
         // Can't mutate env vars safely in parallel tests; test the logic directly
         // by verifying the env-var parsing branch we care about.
         let enabled = "false";
-        let is_disabled =
-            enabled.eq_ignore_ascii_case("false") || enabled == "0";
+        let is_disabled = enabled.eq_ignore_ascii_case("false") || enabled == "0";
         assert!(is_disabled);
 
-
         let enabled = "0";
-        let is_disabled =
-            enabled.eq_ignore_ascii_case("false") || enabled == "0";
+        let is_disabled = enabled.eq_ignore_ascii_case("false") || enabled == "0";
         assert!(is_disabled);
     }
 
@@ -1534,39 +1569,50 @@ mod tests {
             "https://example.com/article",
             "https://example.com/img/photo.jpg",
             &cookies,
-        ).expect("expected Some for same host");
+        )
+        .expect("expected Some for same host");
         assert!(h.contains("session=abc"), "missing session: {h}");
-        assert!(h.contains("tok=xyz"),     "missing tok: {h}");
+        assert!(h.contains("tok=xyz"), "missing tok: {h}");
     }
 
     #[test]
     fn same_origin_cookie_header_third_party_returns_none() {
         let mut cookies = HashMap::new();
         cookies.insert("session".to_string(), "abc".to_string());
-        assert!(same_origin_cookie_header(
-            "https://example.com/article",
-            "https://cdn.third-party.com/img.jpg",
-            &cookies,
-        ).is_none(), "should not forward cookies to third-party host");
+        assert!(
+            same_origin_cookie_header(
+                "https://example.com/article",
+                "https://cdn.third-party.com/img.jpg",
+                &cookies,
+            )
+            .is_none(),
+            "should not forward cookies to third-party host"
+        );
     }
 
     #[test]
     fn same_origin_cookie_header_empty_cookies_returns_none() {
-        assert!(same_origin_cookie_header(
-            "https://example.com/article",
-            "https://example.com/img.jpg",
-            &HashMap::new(),
-        ).is_none());
+        assert!(
+            same_origin_cookie_header(
+                "https://example.com/article",
+                "https://example.com/img.jpg",
+                &HashMap::new(),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn same_origin_cookie_header_freedium_empty_cookies_noop() {
         // capture.rs passes empty cookies for Freedium fetches — confirm no-op.
-        assert!(same_origin_cookie_header(
-            "https://freedium-mirror.cfd/https://example.com/",
-            "https://freedium-mirror.cfd/img/example.com/photo.jpg",
-            &HashMap::new(),
-        ).is_none());
+        assert!(
+            same_origin_cookie_header(
+                "https://freedium-mirror.cfd/https://example.com/",
+                "https://freedium-mirror.cfd/img/example.com/photo.jpg",
+                &HashMap::new(),
+            )
+            .is_none()
+        );
     }
 
     // ── bounded read (size cap) ───────────────────────────────────────────────
@@ -1581,7 +1627,7 @@ mod tests {
             .take((max as u64) + 1)
             .read_to_end(&mut buf)
             .unwrap();
-        assert!(buf.len() > max,      "take should read up to max+1");
+        assert!(buf.len() > max, "take should read up to max+1");
         assert!(buf.len() <= max + 1, "take should not exceed max+1");
     }
 

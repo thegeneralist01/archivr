@@ -87,7 +87,10 @@ mod tests {
         );
 
         unsafe { env::remove_var(VAR) };
-        assert_eq!(resolve_cli(VAR, &["/nonexistent/x", absolute_str], bare), absolute);
+        assert_eq!(
+            resolve_cli(VAR, &["/nonexistent/x", absolute_str], bare),
+            absolute
+        );
         assert_eq!(
             resolve_cli(VAR, &["/nonexistent/x"], bare),
             PathBuf::from(bare)

@@ -8,11 +8,11 @@
 //! The release `.sha256sum` is not checked: it comes from the same TLS origin as the zip,
 //! and the zip's CRC32 already catches corruption.
 
-use anyhow::{bail, Context, Result};
 use super::js_runtime::{
-    parse_deno_version_output, pinned_deno, probe_deno_version, state_dir_deno, DenoVersion,
-    MIN_DENO_VERSION,
+    DenoVersion, MIN_DENO_VERSION, parse_deno_version_output, pinned_deno, probe_deno_version,
+    state_dir_deno,
 };
+use anyhow::{Context, Result, bail};
 use std::{
     env, fs,
     io::{self, Cursor},
@@ -22,8 +22,7 @@ use std::{
 };
 
 /// GitHub release metadata endpoint for the upstream Deno project.
-pub const DENO_LATEST_RELEASE: &str =
-    "https://api.github.com/repos/denoland/deno/releases/latest";
+pub const DENO_LATEST_RELEASE: &str = "https://api.github.com/repos/denoland/deno/releases/latest";
 
 /// The Deno zip is ~40 MB; reqwest's blocking client defaults to a 30s total timeout,
 /// which is too short on slow links. Applies to the zip download only.
@@ -83,15 +82,17 @@ pub fn parse_deno_release(json: &serde_json::Value, asset: &str) -> Result<DenoR
     Ok(DenoRelease {
         tag: tag.to_string(),
         version,
-        download_url: format!(
-            "https://github.com/denoland/deno/releases/download/{tag}/{asset}"
-        ),
+        download_url: format!("https://github.com/denoland/deno/releases/download/{tag}/{asset}"),
     })
 }
 
 /// Installs or updates Deno in the state dir. `Ok` carries a one-line human outcome.
-pub fn install_deno(client: &reqwest::blocking::Client, log: &mut dyn FnMut(&str)) -> Result<String> {
-    let target = state_dir_deno().context("could not determine a state directory (is $HOME set?)")?;
+pub fn install_deno(
+    client: &reqwest::blocking::Client,
+    log: &mut dyn FnMut(&str),
+) -> Result<String> {
+    let target =
+        state_dir_deno().context("could not determine a state directory (is $HOME set?)")?;
     let dir = target
         .parent()
         .context("state-dir deno path has no parent directory")?;
@@ -114,7 +115,10 @@ pub fn install_deno(client: &reqwest::blocking::Client, log: &mut dyn FnMut(&str
     let release = parse_deno_release(&json, asset)?;
 
     if let Some(installed) = probe_deno_version(&target).filter(|v| *v >= release.version) {
-        return Ok(format!("deno {installed} already installed at {}", target.display()));
+        return Ok(format!(
+            "deno {installed} already installed at {}",
+            target.display()
+        ));
     }
 
     log(&format!("Downloading deno {}…", release.version));
@@ -154,7 +158,11 @@ pub fn install_deno(client: &reqwest::blocking::Client, log: &mut dyn FnMut(&str
         bail!("{NO_LOADER}, and no usable pinned ARCHIVR_DENO is set");
     }
 
-    Ok(format!("installed deno {} to {}", release.version, target.display()))
+    Ok(format!(
+        "installed deno {} to {}",
+        release.version,
+        target.display()
+    ))
 }
 
 /// Writes the zip's `deno` entry to `staging` and makes it executable.
@@ -190,7 +198,8 @@ fn verify_staged(staging: &Path, expected: DenoVersion) -> Result<bool> {
         Ok(output) => output,
         Err(e) if e.kind() == io::ErrorKind::NotFound && staging.is_file() => return Ok(false),
         Err(e) => {
-            return Err(e).with_context(|| format!("failed to run {} --version", staging.display()));
+            return Err(e)
+                .with_context(|| format!("failed to run {} --version", staging.display()));
         }
     };
     let got = output
@@ -208,9 +217,9 @@ fn verify_staged(staging: &Path, expected: DenoVersion) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::{deno_release_asset, parse_deno_release, verify_staged};
+    use crate::downloader::js_runtime::DenoVersion;
     #[cfg(unix)]
     use crate::downloader::write_script;
-    use crate::downloader::js_runtime::DenoVersion;
     use serde_json::json;
 
     #[test]
@@ -252,7 +261,11 @@ mod tests {
         assert_eq!(release.tag, "v2.9.7");
         assert_eq!(
             release.version,
-            DenoVersion { major: 2, minor: 9, patch: 7 }
+            DenoVersion {
+                major: 2,
+                minor: 9,
+                patch: 7
+            }
         );
         assert_eq!(
             release.download_url,
@@ -293,17 +306,30 @@ mod tests {
     #[test]
     fn staged_binary_must_report_the_release_version() {
         let tmp = tempfile::tempdir().unwrap();
-        let expected = DenoVersion { major: 2, minor: 9, patch: 7 };
+        let expected = DenoVersion {
+            major: 2,
+            minor: 9,
+            patch: 7,
+        };
 
         // A fresh path per script: rewriting one path that was just exec'd invites ETXTBSY.
         let good = tmp.path().join("good/deno.new");
-        write_script(&good, "#!/bin/sh\necho 'deno 2.9.7 (stable, release, test)'\n");
+        write_script(
+            &good,
+            "#!/bin/sh\necho 'deno 2.9.7 (stable, release, test)'\n",
+        );
         assert!(verify_staged(&good, expected).unwrap());
 
         let wrong = tmp.path().join("wrong/deno.new");
-        write_script(&wrong, "#!/bin/sh\necho 'deno 2.9.6 (stable, release, test)'\n");
+        write_script(
+            &wrong,
+            "#!/bin/sh\necho 'deno 2.9.6 (stable, release, test)'\n",
+        );
         let err = verify_staged(&wrong, expected).unwrap_err();
-        assert!(err.to_string().contains("expected 2.9.7, got 2.9.6"), "{err:#}");
+        assert!(
+            err.to_string().contains("expected 2.9.7, got 2.9.6"),
+            "{err:#}"
+        );
 
         let failing = tmp.path().join("failing/deno.new");
         write_script(&failing, "#!/bin/sh\nexit 1\n");
@@ -318,7 +344,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let staged = tmp.path().join("deno.new");
         write_script(&staged, "#!/nonexistent/ld-linux.so\n");
-        let expected = DenoVersion { major: 2, minor: 9, patch: 7 };
+        let expected = DenoVersion {
+            major: 2,
+            minor: 9,
+            patch: 7,
+        };
         assert!(!verify_staged(&staged, expected).unwrap());
 
         // A genuinely missing file is an error, not "cannot execute".

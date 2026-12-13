@@ -2,7 +2,7 @@
 //! them as `subtitle` artifacts, fetching them on demand for existing entries,
 //! ranking tracks, and reducing VTT/SRT to a plain transcript for summaries.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use regex::Regex;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::{
@@ -16,7 +16,7 @@ use crate::archive::ArchivePaths;
 use crate::capture;
 use crate::database::{self, BlobRecord, NewArtifact};
 use crate::downloader::store;
-use crate::downloader::ytdlp::{self, language_base, StagedSubtitle, SubtitleKind};
+use crate::downloader::ytdlp::{self, StagedSubtitle, SubtitleKind, language_base};
 
 pub const SUBTITLE_ARTIFACT_ROLE: &str = "subtitle";
 pub const SUBTITLE_ORIGIN_CAPTURE: &str = "capture";
@@ -51,7 +51,12 @@ impl SubtitleFormat {
             "srt" => return Some(SubtitleFormat::Srt),
             _ => {}
         }
-        let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let mime = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         match mime.as_str() {
             "text/vtt" => Some(SubtitleFormat::Vtt),
             "application/x-subrip" => Some(SubtitleFormat::Srt),
@@ -345,7 +350,9 @@ pub fn fetch_subtitles_for_entry(
 
     let stage_key = format!("subs-{}", Uuid::new_v4().simple());
     let stage_dir = store_path.join("temp").join(&stage_key);
-    let staged = match ytdlp::download_subtitles(&url, store_path, &stage_key, &request, &cookies, timeout) {
+    let staged = match ytdlp::download_subtitles(
+        &url, store_path, &stage_key, &request, &cookies, timeout,
+    ) {
         Ok(staged) => staged,
         Err(e) => {
             eprintln!("warn: subtitle fetch for {entry_uid} failed: {e:#}");
@@ -374,8 +381,7 @@ pub fn fetch_subtitles_for_entry(
 }
 
 /// Any `<...>` markup: `<c>`, `<c.colorE5E5E5>`, `<00:00:01.000>`, `<v Speaker>`, `<i>`.
-static TAG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<[^>]*>").expect("valid tag regex"));
+static TAG_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").expect("valid tag regex"));
 
 /// SRT ASS override blocks such as `{\an8}`.
 static ASS_OVERRIDE_RE: LazyLock<Regex> =
@@ -563,15 +569,36 @@ mod tests {
     #[test]
     fn track_rank_prefers_manual_english_then_manual_original_then_auto_original() {
         let de = Some("de");
-        assert_eq!(subtitle_track_rank(&meta("en", SubtitleKind::Manual, de)), 0);
-        assert_eq!(subtitle_track_rank(&meta("en-GB", SubtitleKind::Manual, de)), 0);
-        assert_eq!(subtitle_track_rank(&meta("de", SubtitleKind::Manual, de)), 1);
-        assert_eq!(subtitle_track_rank(&meta("fr", SubtitleKind::Manual, de)), 2);
-        assert_eq!(subtitle_track_rank(&meta("de-orig", SubtitleKind::Auto, de)), 4);
-        assert_eq!(subtitle_track_rank(&meta("de-orig", SubtitleKind::Unknown, None)), 4);
+        assert_eq!(
+            subtitle_track_rank(&meta("en", SubtitleKind::Manual, de)),
+            0
+        );
+        assert_eq!(
+            subtitle_track_rank(&meta("en-GB", SubtitleKind::Manual, de)),
+            0
+        );
+        assert_eq!(
+            subtitle_track_rank(&meta("de", SubtitleKind::Manual, de)),
+            1
+        );
+        assert_eq!(
+            subtitle_track_rank(&meta("fr", SubtitleKind::Manual, de)),
+            2
+        );
+        assert_eq!(
+            subtitle_track_rank(&meta("de-orig", SubtitleKind::Auto, de)),
+            4
+        );
+        assert_eq!(
+            subtitle_track_rank(&meta("de-orig", SubtitleKind::Unknown, None)),
+            4
+        );
         assert_eq!(subtitle_track_rank(&meta("en", SubtitleKind::Auto, de)), 5);
         assert_eq!(subtitle_track_rank(&meta("fr", SubtitleKind::Auto, de)), 6);
-        assert_eq!(subtitle_track_rank(&meta("", SubtitleKind::Unknown, None)), 6);
+        assert_eq!(
+            subtitle_track_rank(&meta("", SubtitleKind::Unknown, None)),
+            6
+        );
     }
 
     #[test]
@@ -579,7 +606,10 @@ mod tests {
         let de = Some("de");
         let transcribed = subtitle_track_rank(&meta("fr", SubtitleKind::Transcribed, de));
         assert_eq!(transcribed, 3);
-        assert_eq!(subtitle_track_rank(&meta("en", SubtitleKind::Transcribed, None)), 3);
+        assert_eq!(
+            subtitle_track_rank(&meta("en", SubtitleKind::Transcribed, None)),
+            3
+        );
         assert!(subtitle_track_rank(&meta("fr", SubtitleKind::Manual, de)) < transcribed);
         assert!(subtitle_track_rank(&meta("de-orig", SubtitleKind::Auto, de)) > transcribed);
         assert!(subtitle_track_rank(&meta("en", SubtitleKind::Auto, de)) > transcribed);
@@ -606,7 +636,10 @@ mod tests {
     #[test]
     fn subtitle_format_detects_by_extension_or_mime() {
         assert_eq!(SubtitleFormat::detect("vtt", ""), Some(SubtitleFormat::Vtt));
-        assert_eq!(SubtitleFormat::detect(".SRT", ""), Some(SubtitleFormat::Srt));
+        assert_eq!(
+            SubtitleFormat::detect(".SRT", ""),
+            Some(SubtitleFormat::Srt)
+        );
         assert_eq!(
             SubtitleFormat::detect("", "text/vtt; charset=utf-8"),
             Some(SubtitleFormat::Vtt)
@@ -681,23 +714,38 @@ mod tests {
 
     #[test]
     fn register_subtitle_artifacts_dedups_same_blob() {
-        let (_temp, paths, entry) =
-            archive_fixture("youtube", "video", Some("https://www.youtube.com/watch?v=x"));
+        let (_temp, paths, entry) = archive_fixture(
+            "youtube",
+            "video",
+            Some("https://www.youtube.com/watch?v=x"),
+        );
         let store_path = &paths.store_path;
         let body = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHallo Welt\n";
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
 
-        let first = archive_staged_subtitles(store_path, vec![stage_vtt(store_path, "a.de-orig.vtt", body)]);
+        let first = archive_staged_subtitles(
+            store_path,
+            vec![stage_vtt(store_path, "a.de-orig.vtt", body)],
+        );
         assert_eq!(first.len(), 1);
         assert!(store_path.join(&first[0].raw_relpath).is_file());
         assert_eq!(
-            register_subtitle_artifacts(&conn, store_path, entry.id, &first, SUBTITLE_ORIGIN_CAPTURE)
-                .unwrap(),
+            register_subtitle_artifacts(
+                &conn,
+                store_path,
+                entry.id,
+                &first,
+                SUBTITLE_ORIGIN_CAPTURE
+            )
+            .unwrap(),
             1
         );
 
         // Same bytes fetched again: raw move dedupes, registration skips.
-        let second = archive_staged_subtitles(store_path, vec![stage_vtt(store_path, "b.de-orig.vtt", body)]);
+        let second = archive_staged_subtitles(
+            store_path,
+            vec![stage_vtt(store_path, "b.de-orig.vtt", body)],
+        );
         assert_eq!(second[0].raw_relpath, first[0].raw_relpath);
         assert_eq!(
             register_subtitle_artifacts(
@@ -711,8 +759,8 @@ mod tests {
             0
         );
 
-        let rows =
-            database::list_entry_artifacts_by_role(&conn, entry.id, SUBTITLE_ARTIFACT_ROLE).unwrap();
+        let rows = database::list_entry_artifacts_by_role(&conn, entry.id, SUBTITLE_ARTIFACT_ROLE)
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].mime_type.as_deref(), Some("text/vtt"));
         assert_eq!(rows[0].relpath, first[0].raw_relpath.to_string_lossy());
@@ -725,7 +773,10 @@ mod tests {
         assert_eq!(stored["format"], "vtt");
         assert_eq!(stored["origin"], SUBTITLE_ORIGIN_CAPTURE);
 
-        assert_eq!(usable_subtitle_count(&conn, store_path, entry.id).unwrap(), 1);
+        assert_eq!(
+            usable_subtitle_count(&conn, store_path, entry.id).unwrap(),
+            1
+        );
         assert_eq!(
             register_subtitle_artifacts(&conn, store_path, entry.id, &[], SUBTITLE_ORIGIN_CAPTURE)
                 .unwrap(),
@@ -765,10 +816,18 @@ mod tests {
         let store_path = &paths.store_path;
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
         // An unusable (empty) track still carries the original language.
-        let archived =
-            archive_staged_subtitles(store_path, vec![stage_vtt(store_path, "e.de-orig.vtt", "WEBVTT\n")]);
-        register_subtitle_artifacts(&conn, store_path, entry.id, &archived, SUBTITLE_ORIGIN_CAPTURE)
-            .unwrap();
+        let archived = archive_staged_subtitles(
+            store_path,
+            vec![stage_vtt(store_path, "e.de-orig.vtt", "WEBVTT\n")],
+        );
+        register_subtitle_artifacts(
+            &conn,
+            store_path,
+            entry.id,
+            &archived,
+            SUBTITLE_ORIGIN_CAPTURE,
+        )
+        .unwrap();
         assert_eq!(
             fetch_subtitles_for_entry(&paths, &entry.entry_uid, &[]).unwrap(),
             SubtitleFetchOutcome {
@@ -780,8 +839,11 @@ mod tests {
 
     #[test]
     fn register_transcript_artifact_writes_engine_metadata_and_dedups() {
-        let (_temp, paths, entry) =
-            archive_fixture("youtube", "video", Some("https://www.youtube.com/watch?v=x"));
+        let (_temp, paths, entry) = archive_fixture(
+            "youtube",
+            "video",
+            Some("https://www.youtube.com/watch?v=x"),
+        );
         let store_path = &paths.store_path;
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
         let body = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nhello world\n";
@@ -821,8 +883,8 @@ mod tests {
             0
         );
 
-        let rows =
-            database::list_entry_artifacts_by_role(&conn, entry.id, SUBTITLE_ARTIFACT_ROLE).unwrap();
+        let rows = database::list_entry_artifacts_by_role(&conn, entry.id, SUBTITLE_ARTIFACT_ROLE)
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].mime_type.as_deref(), Some("text/vtt"));
         let stored: serde_json::Value =
@@ -837,7 +899,10 @@ mod tests {
             SubtitleKind::Transcribed
         );
 
-        assert_eq!(sanitize_model_name("nvidia/parakeet-tdt-0.6b-v3"), "nvidia/parakeet-tdt-0.6b-v3");
+        assert_eq!(
+            sanitize_model_name("nvidia/parakeet-tdt-0.6b-v3"),
+            "nvidia/parakeet-tdt-0.6b-v3"
+        );
         assert_eq!(sanitize_model_name("phonon-2"), "phonon-2");
         assert_eq!(sanitize_model_name("C:\\models\\x.bin"), "x.bin");
     }

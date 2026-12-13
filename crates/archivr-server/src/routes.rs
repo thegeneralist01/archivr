@@ -48,10 +48,10 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::auth;
 pub use crate::auth::{AuthUser, ROLE_ADMIN, ROLE_GUEST, ROLE_OWNER, ROLE_USER};
+use crate::jobs;
 use crate::registry::{MountedArchive, ServerRegistry};
 use axum_extra::extract::CookieJar;
 use rusqlite::OptionalExtension;
-use crate::jobs;
 
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_MAX_ATTEMPTS: usize = 5;
@@ -296,7 +296,9 @@ pub fn app_with_state(state: AppState) -> Router {
         )
         .route(
             "/api/archives/:archive_id/entries/:entry_uid/summary",
-            get(entry_summary_handler).post(request_entry_summary_handler).put(put_entry_summary_handler),
+            get(entry_summary_handler)
+                .post(request_entry_summary_handler)
+                .put(put_entry_summary_handler),
         )
         .route(
             "/api/summary/transcription-engines",
@@ -309,7 +311,10 @@ pub fn app_with_state(state: AppState) -> Router {
         .route("/api/archives/:archive_id/blobs/:sha256", get(serve_blob))
         .route("/api/archives/:archive_id/runs", get(list_runs))
         .route("/api/captures/options", get(capture_options_handler))
-        .route("/api/archives/:archive_id/captures", post(capture_handler).layer(DefaultBodyLimit::max(MAX_CAPTURE_REQUEST_BYTES)))
+        .route(
+            "/api/archives/:archive_id/captures",
+            post(capture_handler).layer(DefaultBodyLimit::max(MAX_CAPTURE_REQUEST_BYTES)),
+        )
         .route(
             "/api/archives/:archive_id/captures/text/title",
             post(generate_text_title_handler)
@@ -317,8 +322,7 @@ pub fn app_with_state(state: AppState) -> Router {
         )
         .route(
             "/api/archives/:archive_id/captures/text",
-            post(capture_text_handler)
-                .layer(DefaultBodyLimit::max(MAX_TEXT_CAPTURE_REQUEST_BYTES)),
+            post(capture_text_handler).layer(DefaultBodyLimit::max(MAX_TEXT_CAPTURE_REQUEST_BYTES)),
         )
         .route(
             "/api/archives/:archive_id/uploads",
@@ -399,7 +403,10 @@ pub fn app_with_state(state: AppState) -> Router {
         )
         .route("/api/admin/yt-dlp", get(get_yt_dlp_status_handler))
         .route("/api/admin/yt-dlp/update", post(update_yt_dlp_handler))
-        .route("/api/admin/openai-models", post(fetch_openai_models_handler))
+        .route(
+            "/api/admin/openai-models",
+            post(fetch_openai_models_handler),
+        )
         .route(
             "/api/admin/cookie-rules",
             get(list_cookie_rules_handler).post(create_cookie_rule_handler),
@@ -444,7 +451,10 @@ pub fn app_with_state(state: AppState) -> Router {
         .merge(crate::jobs::routes())
         .merge(crate::exports::routes())
         .merge(crate::effective_config::routes())
-        .fallback_service(ServeDir::new(&static_dir).not_found_service(ServeFile::new(static_dir.join("index.html"))))
+        .fallback_service(
+            ServeDir::new(&static_dir)
+                .not_found_service(ServeFile::new(static_dir.join("index.html"))),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::token_scope::enforce_read_scope,
@@ -488,7 +498,10 @@ struct ArchiveListItem {
     archive_path: Option<PathBuf>,
 }
 
-async fn list_archives(State(state): State<AppState>, auth: AuthUser) -> Json<Vec<ArchiveListItem>> {
+async fn list_archives(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Json<Vec<ArchiveListItem>> {
     let is_admin = auth.has_role(ROLE_ADMIN);
     Json(
         state
@@ -528,7 +541,11 @@ async fn list_entries(
         auth.require_auth()?;
     }
     let caller_bits = auth_to_caller_bits(&auth);
-    Ok(Json(archive::list_entries_for_collection(&conn, coll.id, caller_bits)?))
+    Ok(Json(archive::list_entries_for_collection(
+        &conn,
+        coll.id,
+        caller_bits,
+    )?))
 }
 
 async fn list_entry_children(
@@ -548,7 +565,11 @@ async fn list_entry_children(
         auth.require_auth()?;
     }
     let caller_bits = auth_to_caller_bits(&auth);
-    Ok(Json(archive::list_child_entries(&conn, &entry_uid, caller_bits)?))
+    Ok(Json(archive::list_child_entries(
+        &conn,
+        &entry_uid,
+        caller_bits,
+    )?))
 }
 
 async fn search_entries_handler(
@@ -639,7 +660,10 @@ async fn entry_summary_handler(
     let entry_id = database::entry_id_for_uid(&conn, &entry_uid)?
         .ok_or(ApiError::not_found("entry not found"))?;
     let (summary, attempt) = if matches!(auth_user, AuthUser::Guest) {
-        (database::latest_completed_entry_summary(&conn, entry_id)?, None)
+        (
+            database::latest_completed_entry_summary(&conn, entry_id)?,
+            None,
+        )
     } else {
         (
             database::latest_completed_entry_summary(&conn, entry_id)?,
@@ -694,7 +718,12 @@ async fn request_entry_summary_handler(
     let settings = database::get_instance_settings(&auth_conn)?;
     let openai_overrides = settings.openai_compatible_overrides();
 
-    let provider_kind = match body.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let provider_kind = match body
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(p) => p.to_string(),
         None => database::get_user_summary_provider(&auth_conn, caller_id)?
             .unwrap_or_else(|| "anthropic_http".to_string()),
@@ -702,8 +731,11 @@ async fn request_entry_summary_handler(
 
     // 1. Provider config from the environment / instance overrides. The error text carries the exact
     //    variable name, which is the whole point of returning it as a 400.
-    let provider_cfg = summarizer::provider_from_env_with_openai_overrides(&provider_kind, Some(&openai_overrides))
-        .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
+    let provider_cfg = summarizer::provider_from_env_with_openai_overrides(
+        &provider_kind,
+        Some(&openai_overrides),
+    )
+    .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
     if body.include_images && matches!(provider_cfg, summarizer::ProviderConfig::ClaudeCli(_)) {
         return Err(ApiError::bad_request(
             "Claude CLI cannot attach local images; choose an HTTP provider or Codex CLI",
@@ -736,8 +768,13 @@ async fn request_entry_summary_handler(
     let force = body.force;
     enum PreflightOutcome {
         Cached(database::EntrySummaryRecord),
-        Pending { input: summarizer::SummaryInput, summary_uid: String },
-        FetchSubtitles { summary_uid: String },
+        Pending {
+            input: summarizer::SummaryInput,
+            summary_uid: String,
+        },
+        FetchSubtitles {
+            summary_uid: String,
+        },
     }
     let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<PreflightOutcome> {
         let conn = database::open_or_initialize(&preflight_paths.archive_path)?;
@@ -745,14 +782,22 @@ async fn request_entry_summary_handler(
             .ok_or_else(|| anyhow::anyhow!("entry not found"))?;
         // Preserve the route's historical 404 before attempting content
         // extraction, whose own missing-entry error includes the uid.
-        let input = match summarizer::build_summary_input(&preflight_paths, &preflight_uid, summary_options) {
+        let input = match summarizer::build_summary_input(
+            &preflight_paths,
+            &preflight_uid,
+            summary_options,
+        ) {
             Ok(input) => input,
             Err(e) if summarizer::is_no_subtitles_error(&e) => {
                 // The real digest is unknown until subtitles are fetched, so
                 // there is no cache key to look up yet.
                 let summary_uid = database::upsert_pending_entry_summary(
-                    &conn, entry_id, &provider_kind, provider_model.as_deref(),
-                    summarizer::PROMPT_VERSION, summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256,
+                    &conn,
+                    entry_id,
+                    &provider_kind,
+                    provider_model.as_deref(),
+                    summarizer::PROMPT_VERSION,
+                    summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256,
                 )?;
                 return Ok(PreflightOutcome::FetchSubtitles { summary_uid });
             }
@@ -760,8 +805,12 @@ async fn request_entry_summary_handler(
         };
         if !force {
             if let Some(existing) = database::find_entry_summary(
-                &conn, entry_id, &provider_kind, provider_model.as_deref(),
-                summarizer::PROMPT_VERSION, &input.input_sha256,
+                &conn,
+                entry_id,
+                &provider_kind,
+                provider_model.as_deref(),
+                summarizer::PROMPT_VERSION,
+                &input.input_sha256,
             )? {
                 if existing.status == "completed" {
                     return Ok(PreflightOutcome::Cached(existing));
@@ -769,8 +818,12 @@ async fn request_entry_summary_handler(
             }
         }
         let summary_uid = database::upsert_pending_entry_summary(
-            &conn, entry_id, &provider_kind, provider_model.as_deref(),
-            summarizer::PROMPT_VERSION, &input.input_sha256,
+            &conn,
+            entry_id,
+            &provider_kind,
+            provider_model.as_deref(),
+            summarizer::PROMPT_VERSION,
+            &input.input_sha256,
         )?;
         Ok(PreflightOutcome::Pending { input, summary_uid })
     })
@@ -786,11 +839,14 @@ async fn request_entry_summary_handler(
         }
     })?;
     let (input, summary_uid) = match outcome {
-        PreflightOutcome::Cached(existing) => return Ok((
-            StatusCode::OK,
-            serde_json::to_value(&existing).map(Json)
-                .map_err(|e| ApiError::internal(&e.to_string()))?,
-        )),
+        PreflightOutcome::Cached(existing) => {
+            return Ok((
+                StatusCode::OK,
+                serde_json::to_value(&existing)
+                    .map(Json)
+                    .map_err(|e| ApiError::internal(&e.to_string()))?,
+            ));
+        }
         PreflightOutcome::Pending { input, summary_uid } => (Some(input), summary_uid),
         PreflightOutcome::FetchSubtitles { summary_uid } => (None, summary_uid),
     };
@@ -901,12 +957,13 @@ async fn put_entry_summary_handler(
     let model = summarizer::normalize_external_model(body.model.as_deref())
         .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
     if body.kind == "manual" && model.is_some() {
-        return Err(ApiError::bad_request("model is only accepted for kind 'agent'"));
+        return Err(ApiError::bad_request(
+            "model is only accepted for kind 'agent'",
+        ));
     }
     let text = summarizer::external_summary_text(&body.tldr, &body.summary, &body.tags)
         .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
-    if body.kind == "manual"
-        && database::latest_completed_entry_summary(&conn, entry_id)?.is_none()
+    if body.kind == "manual" && database::latest_completed_entry_summary(&conn, entry_id)?.is_none()
     {
         return Err(ApiError::conflict("no summary to edit"));
     }
@@ -923,7 +980,6 @@ async fn put_entry_summary_handler(
         .ok_or_else(|| anyhow::anyhow!("inserted summary not found"))?;
     Ok((StatusCode::CREATED, Json(serde_json::to_value(record)?)))
 }
-
 
 /// `GET /api/summary/transcription-engines`
 ///
@@ -952,7 +1008,9 @@ fn catch_job_panic<T>(
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("non-string panic payload");
         eprintln!("warn: {kind} {uid}: worker panicked: {message}");
-        Err(anyhow::anyhow!("internal error: worker panicked: {message}"))
+        Err(anyhow::anyhow!(
+            "internal error: worker panicked: {message}"
+        ))
     })
 }
 
@@ -1239,7 +1297,10 @@ async fn list_tags(
     auth_user.require_auth()?;
     let mounted = mounted_archive(&state, &archive_id)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
-    Ok(Json(archive::list_tag_tree(&conn, auth_to_caller_bits(&auth_user))?))
+    Ok(Json(archive::list_tag_tree(
+        &conn,
+        auth_to_caller_bits(&auth_user),
+    )?))
 }
 
 async fn create_tag_handler(
@@ -1510,7 +1571,12 @@ async fn generate_text_title_handler(
     let auth_conn = database::open_auth_db(&state.auth_db_path)?;
     let settings = database::get_instance_settings(&auth_conn)?;
     let openai_overrides = settings.openai_compatible_overrides();
-    let provider_kind = match body.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let provider_kind = match body
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(p) => p.to_string(),
         None => database::get_user_summary_provider(&auth_conn, caller_id)?
             .unwrap_or_else(|| "anthropic_http".to_string()),
@@ -1562,7 +1628,12 @@ async fn generate_thread_title_handler(
     let auth_conn = database::open_auth_db(&state.auth_db_path)?;
     let settings = database::get_instance_settings(&auth_conn)?;
     let openai_overrides = settings.openai_compatible_overrides();
-    let provider_kind = match body.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let provider_kind = match body
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(p) => p.to_string(),
         None => database::get_user_summary_provider(&auth_conn, caller_id)?
             .unwrap_or_else(|| "anthropic_http".to_string()),
@@ -1594,7 +1665,9 @@ async fn generate_thread_title_handler(
     })
     .await
     .map_err(|e| ApiError::internal(&format!("thread title task failed: {e}")))??;
-    Ok(Json(serde_json::json!({ "entry_uid": entry_uid, "title": title })))
+    Ok(Json(
+        serde_json::json!({ "entry_uid": entry_uid, "title": title }),
+    ))
 }
 
 /// Expected load failures (not a thread, no archived text) are 400 with their
@@ -1913,20 +1986,26 @@ async fn capture_handler(
             }
         };
         database::update_capture_job_status(&conn, &job_uid_bg, "running", None, None, None).ok();
-        match catch_job_panic("capture job", &job_uid_bg, || capture::perform_capture(
-            &archive_paths,
-            &locator,
-            Some(&archive_id_bg),
-            quality.as_deref(),
-            &capture_config,
-        )) {
+        match catch_job_panic("capture job", &job_uid_bg, || {
+            capture::perform_capture(
+                &archive_paths,
+                &locator,
+                Some(&archive_id_bg),
+                quality.as_deref(),
+                &capture_config,
+            )
+        }) {
             Ok(result) => {
                 // Opt-in: title the X threads this run created before the job completes, so the
                 // refreshed list shows the final title. Failures keep `Thread by @…`, never fail
                 // the capture.
                 if let Some(providers) = &auto_title_providers {
                     if let Err(e) = catch_job_panic("auto thread title", &job_uid_bg, || {
-                        thread_title::auto_title_run_threads(&archive_paths, &result.run_uid, providers)
+                        thread_title::auto_title_run_threads(
+                            &archive_paths,
+                            &result.run_uid,
+                            providers,
+                        )
                     }) {
                         eprintln!("warn: auto thread title for job {job_uid_bg}: {e:#}");
                     }
@@ -2020,7 +2099,7 @@ async fn capture_text_handler(
     // Validate MIME type
     if mime != "text/plain" && mime != "text/markdown" {
         return Err(ApiError::bad_request(
-            "unsupported MIME type: must be 'text/plain' or 'text/markdown'"
+            "unsupported MIME type: must be 'text/plain' or 'text/markdown'",
         ));
     }
 
@@ -2032,7 +2111,8 @@ async fn capture_text_handler(
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     let created_by = jobs::caller_user_uid(&state, &auth_user)?;
     let job_uid = database::create_capture_job_as(&conn, &archive_id, created_by.as_deref())?;
-    let text_notes = serde_json::json!({"locator": format!("text:{}", body.title.trim())}).to_string();
+    let text_notes =
+        serde_json::json!({"locator": format!("text:{}", body.title.trim())}).to_string();
     database::update_capture_job_notes(&conn, &job_uid, &text_notes).ok();
     drop(conn);
 
@@ -2712,9 +2792,18 @@ async fn get_instance_settings_handler(
             .filter_map(|kind| {
                 let instance = settings.title_model_override(kind);
                 let openai_overrides = settings.openai_compatible_overrides();
-                let (model, source) = thread_title::resolve_title_model_with_openai_overrides(kind, instance, Some(&openai_overrides))?;
+                let (model, source) = thread_title::resolve_title_model_with_openai_overrides(
+                    kind,
+                    instance,
+                    Some(&openai_overrides),
+                )?;
                 // Fallback = what applies if the instance value is cleared (placeholder).
-                let (fallback, fallback_source) = thread_title::resolve_title_model_with_openai_overrides(kind, None, Some(&openai_overrides))?;
+                let (fallback, fallback_source) =
+                    thread_title::resolve_title_model_with_openai_overrides(
+                        kind,
+                        None,
+                        Some(&openai_overrides),
+                    )?;
                 Some((
                     kind.to_string(),
                     serde_json::json!({
@@ -2727,7 +2816,10 @@ async fn get_instance_settings_handler(
                 ))
             })
             .collect();
-        obj.insert("title_models".into(), serde_json::Value::Object(title_models));
+        obj.insert(
+            "title_models".into(),
+            serde_json::Value::Object(title_models),
+        );
     }
     Ok(Json(val))
 }
@@ -2828,8 +2920,9 @@ async fn update_instance_settings_handler(
         settings.auto_thread_title_enabled = v;
     }
     if let Some(kinds) = body.auto_thread_title_providers {
-        settings.auto_thread_title_providers = thread_title::validate_title_provider_kinds(kinds)
-            .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
+        settings.auto_thread_title_providers =
+            thread_title::validate_title_provider_kinds(kinds)
+                .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
     }
     if settings.auto_thread_title_enabled && settings.auto_thread_title_providers.is_empty() {
         return Err(ApiError::bad_request(
@@ -2871,16 +2964,31 @@ async fn fetch_openai_models_handler(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(settings.openai_base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .or(settings
+            .openai_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()))
         .map(String::from)
-        .or_else(|| std::env::var("ARCHIVR_OPENAI_URL").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("ARCHIVR_OPENAI_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
 
     if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
-        return Err(ApiError::bad_request("base_url must start with http:// or https://"));
+        return Err(ApiError::bad_request(
+            "base_url must start with http:// or https://",
+        ));
     }
-    if base_url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(ApiError::bad_request("base_url must not contain whitespace or control characters"));
+    if base_url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(ApiError::bad_request(
+            "base_url must not contain whitespace or control characters",
+        ));
     }
 
     let api_key = body
@@ -2888,9 +2996,17 @@ async fn fetch_openai_models_handler(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(settings.openai_api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .or(settings
+            .openai_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()))
         .map(String::from)
-        .or_else(|| std::env::var("ARCHIVR_OPENAI_API_KEY").ok().filter(|s| !s.trim().is_empty()));
+        .or_else(|| {
+            std::env::var("ARCHIVR_OPENAI_API_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
 
     let timeout_secs = std::env::var("ARCHIVR_SUMMARY_HTTP_TIMEOUT")
         .ok()
@@ -3019,9 +3135,7 @@ async fn get_yt_dlp_status_handler(
     Ok(Json(tools_status_json(status, in_use)))
 }
 
-async fn update_yt_dlp_handler(
-    auth_user: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+async fn update_yt_dlp_handler(auth_user: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth_user.require_role(ROLE_ADMIN)?;
     let guard = YtDlpUpdateGuard::try_acquire()
         .ok_or_else(|| ApiError::conflict("a yt-dlp update is already running"))?;
@@ -3342,9 +3456,9 @@ async fn create_token(
     }
     let expires_at = match body.expires_in_days {
         None => None,
-        Some(days) if (1..=3650).contains(&days) => Some(
-            (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339(),
-        ),
+        Some(days) if (1..=3650).contains(&days) => {
+            Some((chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339())
+        }
         Some(_) => {
             return Err(ApiError::bad_request(
                 "expires_in_days must be between 1 and 3650",
@@ -3672,7 +3786,9 @@ fn media_token_issuer_can_view(
     if role_bits & (ROLE_ADMIN | ROLE_OWNER) != 0 {
         return Ok(true);
     }
-    Ok(database::caller_can_access_entry(conn, entry_uid, role_bits)?)
+    Ok(database::caller_can_access_entry(
+        conn, entry_uid, role_bits,
+    )?)
 }
 
 /// Runs `change` (a mutation of collection memberships or their visibility touching `entry_uids`)
@@ -3842,9 +3958,14 @@ async fn create_collection_handler(
     let mounted = mounted_archive(&state, &archive_id)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     ensure_known_visibility_bits(&state, body.default_visibility_bits)?;
-    let record =
-        database::create_collection(&conn, &body.name, &body.slug, body.default_visibility_bits, body.requires_auth)
-            .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
+    let record = database::create_collection(
+        &conn,
+        &body.name,
+        &body.slug,
+        body.default_visibility_bits,
+        body.requires_auth,
+    )
+    .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
     Ok((
         StatusCode::CREATED,
         Json(archive::CollectionSummary {
@@ -3972,9 +4093,12 @@ async fn remove_entry_from_collection_handler(
         )
         .optional()?
         .ok_or(ApiError::not_found("entry not found"))?;
-    let removed = apply_without_self_lockout(&conn, &auth, std::slice::from_ref(&entry_uid), || {
-        Ok(database::remove_entry_from_collection(&conn, coll.id, entry_id)?)
-    })?;
+    let removed =
+        apply_without_self_lockout(&conn, &auth, std::slice::from_ref(&entry_uid), || {
+            Ok(database::remove_entry_from_collection(
+                &conn, coll.id, entry_id,
+            )?)
+        })?;
     if removed {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -4003,14 +4127,15 @@ async fn update_entry_visibility_handler(
         .optional()?
         .ok_or(ApiError::not_found("entry not found"))?;
     ensure_known_visibility_bits(&state, body.visibility_bits)?;
-    let updated = apply_without_self_lockout(&conn, &auth, std::slice::from_ref(&entry_uid), || {
-        Ok(database::update_collection_entry_visibility(
-            &conn,
-            coll.id,
-            entry_id,
-            body.visibility_bits,
-        )?)
-    })?;
+    let updated =
+        apply_without_self_lockout(&conn, &auth, std::slice::from_ref(&entry_uid), || {
+            Ok(database::update_collection_entry_visibility(
+                &conn,
+                coll.id,
+                entry_id,
+                body.visibility_bits,
+            )?)
+        })?;
     if updated {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -4046,8 +4171,13 @@ async fn patch_collection_handler(
         ensure_known_visibility_bits(&state, bits)?;
     }
     let name_ref: Option<&str> = body.name.as_deref();
-    let updated =
-        database::update_collection(&conn, &coll_uid, name_ref, body.default_visibility_bits, body.requires_auth)?;
+    let updated = database::update_collection(
+        &conn,
+        &coll_uid,
+        name_ref,
+        body.default_visibility_bits,
+        body.requires_auth,
+    )?;
     if updated {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -4164,7 +4294,10 @@ mod tests {
 
     #[test]
     fn catch_job_panic_turns_panics_into_errors() {
-        assert_eq!(catch_job_panic("capture job", "job_1", || Ok(7)).unwrap(), 7);
+        assert_eq!(
+            catch_job_panic("capture job", "job_1", || Ok(7)).unwrap(),
+            7
+        );
 
         // The reported panic: a byte-index slice inside a multi-byte character.
         let err = catch_job_panic("capture job", "job_1", || -> anyhow::Result<()> {
@@ -4173,13 +4306,19 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert!(format!("{err:#}").contains("is not a char boundary"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("is not a char boundary"),
+            "{err:#}"
+        );
 
         let err = catch_job_panic("summary", "sum_1", || -> anyhow::Result<()> {
             panic!("static message")
         })
         .unwrap_err();
-        assert_eq!(format!("{err:#}"), "internal error: worker panicked: static message");
+        assert_eq!(
+            format!("{err:#}"),
+            "internal error: worker panicked: static message"
+        );
     }
 
     use axum::body::Body;
@@ -4976,8 +5115,8 @@ mod tests {
         let conn = database::open_or_initialize(archive_path).unwrap();
         let user_id = database::ensure_default_user(&conn).unwrap();
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
-        let si = database::upsert_source_identity(&conn, "web", "page", None, Some(url), url)
-            .unwrap();
+        let si =
+            database::upsert_source_identity(&conn, "web", "page", None, Some(url), url).unwrap();
         database::create_archived_entry(
             &conn,
             &database::NewEntry {
@@ -5061,7 +5200,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
                     .header("content-type", "application/json")
                     .header("cookie", &session_cookie)
                     .body(json_body(&serde_json::json!({
@@ -5079,7 +5221,11 @@ mod tests {
             "Claude CLI cannot attach local images; choose an HTTP provider or Codex CLI"
         );
         let conn = database::open_or_initialize(&archive_path).unwrap();
-        assert!(database::latest_entry_summary(&conn, entry.id).unwrap().is_none());
+        assert!(
+            database::latest_entry_summary(&conn, entry.id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -5109,7 +5255,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
                     .header("content-type", "application/json")
                     .header("cookie", &session_cookie)
                     .body(json_body(&serde_json::json!({
@@ -5148,7 +5297,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
                     .header("content-type", "application/json")
                     .header("cookie", &session_cookie)
                     .body(json_body(&serde_json::json!({ "provider": "codex_cli" })))
@@ -5162,7 +5314,10 @@ mod tests {
         }
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error = body_json(response).await["error"].as_str().unwrap().to_string();
+        let error = body_json(response).await["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert_eq!(error, summarizer::UNSUPPORTED_SUMMARY_CONTENT_MESSAGE);
         assert!(!error.contains("raw/"));
         assert!(!error.contains("mime"));
@@ -5206,74 +5361,146 @@ mod tests {
         let session = make_test_session(&auth_path);
         let conn = database::open_or_initialize(&archive_path).unwrap();
         let completed_uid = database::upsert_pending_entry_summary(
-            &conn, entry.id, "codex_cli", None, summarizer::PROMPT_VERSION, "completed-public-test",
+            &conn,
+            entry.id,
+            "codex_cli",
+            None,
+            summarizer::PROMPT_VERSION,
+            "completed-public-test",
         )
         .unwrap();
         database::update_entry_summary_status(
-            &conn, &completed_uid, "completed", Some("previous completed summary"), None,
+            &conn,
+            &completed_uid,
+            "completed",
+            Some("previous completed summary"),
+            None,
         )
         .unwrap();
         let summary_uid = database::upsert_pending_entry_summary(
-            &conn, entry.id, "codex_cli", None, summarizer::PROMPT_VERSION, "failed-public-test",
+            &conn,
+            entry.id,
+            "codex_cli",
+            None,
+            summarizer::PROMPT_VERSION,
+            "failed-public-test",
         )
         .unwrap();
         database::update_entry_summary_status(
-            &conn, &summary_uid, "failed", None, Some("provider secret: raw diagnostic"),
+            &conn,
+            &summary_uid,
+            "failed",
+            None,
+            Some("provider secret: raw diagnostic"),
         )
         .unwrap();
         drop(conn);
         let collection = api_make_collection(
-            registry.clone(), auth_path.clone(), &session, "Public summaries", "public-summaries", 3, false,
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "Public summaries",
+            "public-summaries",
+            3,
+            false,
         )
         .await;
         api_add_to_coll(
-            registry.clone(), auth_path.clone(), &session, &collection, &entry.entry_uid, 3,
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &collection,
+            &entry.entry_uid,
+            3,
         )
         .await;
 
         let public_summary = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
-                .body(Body::empty()).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(public_summary.status(), StatusCode::OK);
         let public_summary = body_json(public_summary).await;
         assert_eq!(public_summary["summary"]["summary_uid"], completed_uid);
         assert!(public_summary.get("attempt").is_none());
 
         let public_detail = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
-                .body(Body::empty()).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(public_detail.status(), StatusCode::OK);
         let public_detail = body_json(public_detail).await;
-        assert_eq!(public_detail["latest_summary"]["summary_uid"], completed_uid);
+        assert_eq!(
+            public_detail["latest_summary"]["summary_uid"],
+            completed_uid
+        );
         assert!(public_detail["summary_attempt"].is_null());
 
         let authenticated_summary = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
-                .header("cookie", &session)
-                .body(Body::empty()).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
+                    .header("cookie", &session)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let authenticated_summary = body_json(authenticated_summary).await;
-        assert_eq!(authenticated_summary["summary"]["summary_uid"], completed_uid);
-        assert_eq!(authenticated_summary["summary"]["summary_text"], "previous completed summary");
+        assert_eq!(
+            authenticated_summary["summary"]["summary_uid"],
+            completed_uid
+        );
+        assert_eq!(
+            authenticated_summary["summary"]["summary_text"],
+            "previous completed summary"
+        );
         assert_eq!(authenticated_summary["attempt"]["status"], "failed");
-        assert_eq!(authenticated_summary["attempt"]["error_text"], "provider secret: raw diagnostic");
+        assert_eq!(
+            authenticated_summary["attempt"]["error_text"],
+            "provider secret: raw diagnostic"
+        );
 
         let authenticated_detail = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
-                .header("cookie", &session)
-                .body(Body::empty()).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
+                    .header("cookie", &session)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let authenticated_detail = body_json(authenticated_detail).await;
-        assert_eq!(authenticated_detail["latest_summary"]["summary_uid"], completed_uid);
-        assert_eq!(authenticated_detail["latest_summary"]["summary_text"], "previous completed summary");
+        assert_eq!(
+            authenticated_detail["latest_summary"]["summary_uid"],
+            completed_uid
+        );
+        assert_eq!(
+            authenticated_detail["latest_summary"]["summary_text"],
+            "previous completed summary"
+        );
         assert_eq!(authenticated_detail["summary_attempt"]["status"], "failed");
-        assert_eq!(authenticated_detail["summary_attempt"]["error_text"], "provider secret: raw diagnostic");
+        assert_eq!(
+            authenticated_detail["summary_attempt"]["error_text"],
+            "provider secret: raw diagnostic"
+        );
     }
 
     #[test]
@@ -5396,7 +5623,10 @@ mod tests {
             stored.error_text.as_deref(),
             Some(summarizer::NO_SUBTITLES_SUMMARY_MESSAGE)
         );
-        assert_eq!(stored.input_sha256, summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256);
+        assert_eq!(
+            stored.input_sha256,
+            summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256
+        );
     }
 
     #[tokio::test]
@@ -5431,7 +5661,10 @@ mod tests {
         let stored = database::get_entry_summary_by_uid(&conn, &summary_uid)
             .unwrap()
             .unwrap();
-        assert_ne!(stored.input_sha256, summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256);
+        assert_ne!(
+            stored.input_sha256,
+            summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256
+        );
     }
 
     #[test]
@@ -5494,7 +5727,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
                     .header("content-type", "application/json")
                     .header("cookie", &session_cookie)
                     .body(json_body(&serde_json::json!({ "provider": "codex_cli" })))
@@ -5508,7 +5744,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
                     .header("content-type", "application/json")
                     .header("cookie", &session_cookie)
                     .body(json_body(&serde_json::json!({
@@ -5579,8 +5818,14 @@ mod tests {
             "prior-sha",
         )
         .unwrap();
-        database::update_entry_summary_status(&conn, &old_uid, "completed", Some("old summary"), None)
-            .unwrap();
+        database::update_entry_summary_status(
+            &conn,
+            &old_uid,
+            "completed",
+            Some("old summary"),
+            None,
+        )
+        .unwrap();
         drop(conn);
 
         let resp = put_summary(
@@ -5605,15 +5850,22 @@ mod tests {
         assert_eq!(body["resolved_model"], "claude-x");
         assert_eq!(body["prompt_version"], "external");
         assert_eq!(body["status"], "completed");
-        let text: serde_json::Value = serde_json::from_str(body["summary_text"].as_str().unwrap()).unwrap();
-        assert_eq!(text, serde_json::json!({"tldr": "T", "summary": "S", "tags": ["rust", "cli"]}));
+        let text: serde_json::Value =
+            serde_json::from_str(body["summary_text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            text,
+            serde_json::json!({"tldr": "T", "summary": "S", "tags": ["rust", "cli"]})
+        );
 
         // GET /summary now returns this uid as summary and attempt null.
         let new_uid = body["summary_uid"].as_str().unwrap().to_string();
         let get_resp = app(registry.clone(), auth_path.clone())
             .oneshot(
                 Request::builder()
-                    .uri(format!("/api/archives/test/entries/{}/summary", entry.entry_uid))
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/summary",
+                        entry.entry_uid
+                    ))
                     .header("cookie", &session)
                     .body(Body::empty())
                     .unwrap(),
@@ -5695,7 +5947,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_json(resp3).await["error"], "model is only accepted for kind 'agent'");
+        assert_eq!(
+            body_json(resp3).await["error"],
+            "model is only accepted for kind 'agent'"
+        );
     }
 
     #[tokio::test]
@@ -5717,7 +5972,10 @@ mod tests {
         )
         .await;
         assert_eq!(r1.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_json(r1).await["error"], "kind must be 'agent' or 'manual'");
+        assert_eq!(
+            body_json(r1).await["error"],
+            "kind must be 'agent' or 'manual'"
+        );
 
         // Empty summary.
         let r2 = put_summary(
@@ -6827,9 +7085,11 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&resp_bytes).unwrap();
-        assert!(json["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("same origin")));
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("same origin"))
+        );
     }
 
     #[tokio::test]
@@ -7094,10 +7354,11 @@ mod tests {
         let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
-        let job_uid = serde_json::from_slice::<serde_json::Value>(&response_body).unwrap()["job_uid"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let job_uid =
+            serde_json::from_slice::<serde_json::Value>(&response_body).unwrap()["job_uid"]
+                .as_str()
+                .unwrap()
+                .to_string();
 
         let status = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
@@ -7157,9 +7418,11 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(json["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("title must not be empty")));
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("title must not be empty"))
+        );
     }
 
     #[tokio::test]
@@ -7186,9 +7449,11 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(json["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("body must not be empty")));
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("body must not be empty"))
+        );
     }
 
     #[tokio::test]
@@ -7215,9 +7480,11 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(json["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("unsupported MIME type")));
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("unsupported MIME type"))
+        );
     }
 
     #[tokio::test]
@@ -7229,9 +7496,7 @@ mod tests {
                     .method("POST")
                     .uri("/api/archives/test/captures/text")
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"title":"Test","body":"Content"}"#,
-                    ))
+                    .body(Body::from(r#"{"title":"Test","body":"Content"}"#))
                     .unwrap(),
             )
             .await
@@ -7491,7 +7756,10 @@ mod tests {
         let (registry, _, auth_path) = make_test_registry(&dir);
         let plain = make_role_session(&auth_path, "plain", &["user"]);
         let app = app(registry, auth_path);
-        for (method, uri) in [("GET", "/api/admin/yt-dlp"), ("POST", "/api/admin/yt-dlp/update")] {
+        for (method, uri) in [
+            ("GET", "/api/admin/yt-dlp"),
+            ("POST", "/api/admin/yt-dlp/update"),
+        ] {
             let response = app
                 .clone()
                 .oneshot(
@@ -7535,7 +7803,9 @@ mod tests {
         assert!(json["yt_dlp_chosen"]["path"].is_string());
         // Value not asserted: the concurrent-run test may hold the guard right now.
         assert!(json["update_running"].is_boolean());
-        let in_use = json.get("js_runtime_in_use").expect("js_runtime_in_use key");
+        let in_use = json
+            .get("js_runtime_in_use")
+            .expect("js_runtime_in_use key");
         assert!(in_use.is_null() || in_use["kind"].is_string(), "{in_use}");
     }
 
@@ -7559,7 +7829,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let json = body_json(response).await;
         assert!(
-            json["error"].as_str().is_some_and(|e| e.contains("already running")),
+            json["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("already running")),
             "{json}"
         );
         drop(guard);
@@ -8400,12 +8672,7 @@ mod tests {
         // Now GET without auth — must be 401 because requires_auth == true.
         let uri = format!("/api/archives/test/collections/{coll_uid}");
         let response = app(registry, auth_path)
-            .oneshot(
-                Request::builder()
-                    .uri(&uri)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -8437,16 +8704,14 @@ mod tests {
         assert_eq!(create_resp.status(), StatusCode::CREATED);
         let coll = body_json(create_resp).await;
         let coll_uid = coll["collection_uid"].as_str().unwrap().to_string();
-        assert_eq!(coll["requires_auth"], false, "requires_auth should be false");
+        assert_eq!(
+            coll["requires_auth"], false,
+            "requires_auth should be false"
+        );
         // GET without any auth cookie — must be 200.
         let uri = format!("/api/archives/test/collections/{coll_uid}");
         let response = app(registry, auth_path)
-            .oneshot(
-                Request::builder()
-                    .uri(&uri)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -8488,17 +8753,43 @@ mod tests {
         let (registry, _, auth_path) = make_test_registry(&dir);
         let session_cookie = make_test_session(&auth_path);
         let router = app(registry, auth_path);
-        let list = router.clone().oneshot(Request::builder()
-            .uri("/api/archives/test/collections").header("cookie", &session_cookie)
-            .body(Body::empty()).unwrap()).await.unwrap();
+        let list = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/collections")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let collections = body_json(list).await;
-        let default_uid = collections.as_array().unwrap().iter()
-            .find(|c| c["slug"] == "_default_").unwrap()["collection_uid"].as_str().unwrap().to_string();
-        let response = router.oneshot(Request::builder().method("DELETE")
-            .uri(format!("/api/archives/test/collections/{default_uid}"))
-            .header("cookie", &session_cookie).body(Body::empty()).unwrap()).await.unwrap();
+        let default_uid = collections
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["slug"] == "_default_")
+            .unwrap()["collection_uid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/archives/test/collections/{default_uid}"))
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_json(response).await["error"], "cannot delete the default collection");
+        assert_eq!(
+            body_json(response).await["error"],
+            "cannot delete the default collection"
+        );
     }
 
     // ── Task 2: list_entries / search_entries auth enforcement ───────────────
@@ -8581,22 +8872,33 @@ mod tests {
         let session_cookie = make_test_session(&auth_path);
         // Create a public collection.
         let create = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("POST")
-                .uri("/api/archives/test/collections")
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({
-                    "name": "Public Coll", "slug": "public-coll",
-                    "default_visibility_bits": 3, "requires_auth": false
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/collections")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({
+                        "name": "Public Coll", "slug": "public-coll",
+                        "default_visibility_bits": 3, "requires_auth": false
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(create.status(), StatusCode::CREATED);
         let coll = body_json(create).await;
         let uid = coll["collection_uid"].as_str().unwrap().to_string();
         // Guest access to entries scoped to that collection → 200.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries?collection={uid}"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries?collection={uid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -8607,22 +8909,33 @@ mod tests {
         let (registry, _, auth_path) = make_test_registry(&dir);
         let session_cookie = make_test_session(&auth_path);
         let create = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("POST")
-                .uri("/api/archives/test/collections")
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({
-                    "name": "Private Coll", "slug": "private-coll",
-                    "default_visibility_bits": 2, "requires_auth": true
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/collections")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({
+                        "name": "Private Coll", "slug": "private-coll",
+                        "default_visibility_bits": 2, "requires_auth": true
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(create.status(), StatusCode::CREATED);
         let coll = body_json(create).await;
         let uid = coll["collection_uid"].as_str().unwrap().to_string();
         // Guest access → 401.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries?collection={uid}"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries?collection={uid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -8635,21 +8948,34 @@ mod tests {
         // PATCH the default collection to make it public.
         let default_uid = {
             let conn = database::open_or_initialize(&archive_path).unwrap();
-            database::get_collection_by_slug(&conn, "_default_").unwrap().unwrap().collection_uid
+            database::get_collection_by_slug(&conn, "_default_")
+                .unwrap()
+                .unwrap()
+                .collection_uid
         };
         let patch = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("PATCH")
-                .uri(format!("/api/archives/test/collections/{default_uid}"))
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({ "requires_auth": false }))).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/archives/test/collections/{default_uid}"))
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({ "requires_auth": false })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(patch.status(), StatusCode::NO_CONTENT);
         // Guest access to /entries (no collection param → resolves to _default_) → 200.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri("/api/archives/test/entries")
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -8660,22 +8986,35 @@ mod tests {
         let (registry, _, auth_path) = make_test_registry(&dir);
         let session_cookie = make_test_session(&auth_path);
         let create = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("POST")
-                .uri("/api/archives/test/collections")
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({
-                    "name": "Public Search", "slug": "public-search",
-                    "default_visibility_bits": 3, "requires_auth": false
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/collections")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({
+                        "name": "Public Search", "slug": "public-search",
+                        "default_visibility_bits": 3, "requires_auth": false
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(create.status(), StatusCode::CREATED);
         let coll = body_json(create).await;
         let uid = coll["collection_uid"].as_str().unwrap().to_string();
         // Guest search scoped to that collection → 200.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/search?collection={uid}&q=test"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/search?collection={uid}&q=test"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -8686,22 +9025,35 @@ mod tests {
         let (registry, _, auth_path) = make_test_registry(&dir);
         let session_cookie = make_test_session(&auth_path);
         let create = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("POST")
-                .uri("/api/archives/test/collections")
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({
-                    "name": "Private Search", "slug": "private-search",
-                    "default_visibility_bits": 2, "requires_auth": true
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/collections")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({
+                        "name": "Private Search", "slug": "private-search",
+                        "default_visibility_bits": 2, "requires_auth": true
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(create.status(), StatusCode::CREATED);
         let coll = body_json(create).await;
         let uid = coll["collection_uid"].as_str().unwrap().to_string();
         // Guest search → 401.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/search?collection={uid}&q=test"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/search?collection={uid}&q=test"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -8718,29 +9070,47 @@ mod tests {
         // Two public collections: CollA (default vis=2) and CollB (default vis=3).
         let coll_a_uid = {
             let r = app(registry.clone(), auth_path.clone())
-                .oneshot(Request::builder().method("POST")
-                    .uri("/api/archives/test/collections")
-                    .header("content-type", "application/json")
-                    .header("cookie", &session_cookie)
-                    .body(json_body(&serde_json::json!({
-                        "name": "CollA", "slug": "coll-a",
-                        "default_visibility_bits": 2, "requires_auth": false
-                    }))).unwrap()).await.unwrap();
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/archives/test/collections")
+                        .header("content-type", "application/json")
+                        .header("cookie", &session_cookie)
+                        .body(json_body(&serde_json::json!({
+                            "name": "CollA", "slug": "coll-a",
+                            "default_visibility_bits": 2, "requires_auth": false
+                        })))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
             assert_eq!(r.status(), StatusCode::CREATED);
-            body_json(r).await["collection_uid"].as_str().unwrap().to_string()
+            body_json(r).await["collection_uid"]
+                .as_str()
+                .unwrap()
+                .to_string()
         };
         let coll_b_uid = {
             let r = app(registry.clone(), auth_path.clone())
-                .oneshot(Request::builder().method("POST")
-                    .uri("/api/archives/test/collections")
-                    .header("content-type", "application/json")
-                    .header("cookie", &session_cookie)
-                    .body(json_body(&serde_json::json!({
-                        "name": "CollB", "slug": "coll-b",
-                        "default_visibility_bits": 3, "requires_auth": false
-                    }))).unwrap()).await.unwrap();
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/archives/test/collections")
+                        .header("content-type", "application/json")
+                        .header("cookie", &session_cookie)
+                        .body(json_body(&serde_json::json!({
+                            "name": "CollB", "slug": "coll-b",
+                            "default_visibility_bits": 3, "requires_auth": false
+                        })))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
             assert_eq!(r.status(), StatusCode::CREATED);
-            body_json(r).await["collection_uid"].as_str().unwrap().to_string()
+            body_json(r).await["collection_uid"]
+                .as_str()
+                .unwrap()
+                .to_string()
         };
 
         // Create a fixture entry (title "Test Entry" is searchable).
@@ -8748,67 +9118,123 @@ mod tests {
 
         // Add entry to CollA with visibility_bits=2 (users-only in CollA).
         let add_a = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("POST")
-                .uri(format!("/api/archives/test/collections/{coll_a_uid}/entries"))
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({
-                    "entry_uid": entry.entry_uid, "visibility_bits": 2
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/archives/test/collections/{coll_a_uid}/entries"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({
+                        "entry_uid": entry.entry_uid, "visibility_bits": 2
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(add_a.status(), StatusCode::NO_CONTENT);
 
         // Add same entry to CollB with visibility_bits=3 (public in CollB).
         let add_b = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder().method("POST")
-                .uri(format!("/api/archives/test/collections/{coll_b_uid}/entries"))
-                .header("content-type", "application/json")
-                .header("cookie", &session_cookie)
-                .body(json_body(&serde_json::json!({
-                    "entry_uid": entry.entry_uid, "visibility_bits": 3
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/archives/test/collections/{coll_b_uid}/entries"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(json_body(&serde_json::json!({
+                        "entry_uid": entry.entry_uid, "visibility_bits": 3
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(add_b.status(), StatusCode::NO_CONTENT);
 
         // ── list_entries scoping ──────────────────────────────────────────
         // Guest list CollA → 0 results (users-only there).
         let list_a = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries?collection={coll_a_uid}"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries?collection={coll_a_uid}"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(list_a.status(), StatusCode::OK);
         let body_a = body_json(list_a).await;
-        assert_eq!(body_a.as_array().unwrap().len(), 0,
-            "guest must not see users-only entry in CollA via list");
+        assert_eq!(
+            body_a.as_array().unwrap().len(),
+            0,
+            "guest must not see users-only entry in CollA via list"
+        );
 
         // Guest list CollB → 1 result (public there).
         let list_b = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries?collection={coll_b_uid}"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries?collection={coll_b_uid}"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(list_b.status(), StatusCode::OK);
         let body_b = body_json(list_b).await;
-        assert_eq!(body_b.as_array().unwrap().len(), 1,
-            "guest should see public entry in CollB via list");
+        assert_eq!(
+            body_b.as_array().unwrap().len(),
+            1,
+            "guest should see public entry in CollB via list"
+        );
 
         // ── search_entries scoping ────────────────────────────────────────
         // Guest search CollA → 0 results (entry is users-only there, not leaked by CollB).
         let search_a = app(registry.clone(), auth_path.clone())
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/search?collection={coll_a_uid}&q=Test"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/search?collection={coll_a_uid}&q=Test"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(search_a.status(), StatusCode::OK);
         let srch_a = body_json(search_a).await;
-        assert_eq!(srch_a.as_array().unwrap().len(), 0,
-            "guest search in CollA must not return entry visible only in CollB");
+        assert_eq!(
+            srch_a.as_array().unwrap().len(),
+            0,
+            "guest search in CollA must not return entry visible only in CollB"
+        );
 
         // Guest search CollB → 1 result (public there).
         let search_b = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/search?collection={coll_b_uid}&q=Test"))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/search?collection={coll_b_uid}&q=Test"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(search_b.status(), StatusCode::OK);
         let srch_b = body_json(search_b).await;
-        assert_eq!(srch_b.as_array().unwrap().len(), 1,
-            "guest search in CollB must return the public entry");
+        assert_eq!(
+            srch_b.as_array().unwrap().len(),
+            1,
+            "guest search in CollB must return the public entry"
+        );
     }
 
     #[tokio::test]
@@ -8887,7 +9313,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
-    fn make_test_thread_entry(archive_path: &std::path::Path) -> archivr_core::database::ArchivedEntry {
+    fn make_test_thread_entry(
+        archive_path: &std::path::Path,
+    ) -> archivr_core::database::ArchivedEntry {
         let conn = database::open_or_initialize(archive_path).unwrap();
         let user_id = database::ensure_default_user(&conn).unwrap();
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
@@ -8938,10 +9366,16 @@ mod tests {
         entry
     }
 
-    fn thread_title_request(entry_uid: &str, provider: &str, cookie: Option<&str>) -> Request<Body> {
+    fn thread_title_request(
+        entry_uid: &str,
+        provider: &str,
+        cookie: Option<&str>,
+    ) -> Request<Body> {
         let mut builder = Request::builder()
             .method("POST")
-            .uri(format!("/api/archives/test/entries/{entry_uid}/thread-title"))
+            .uri(format!(
+                "/api/archives/test/entries/{entry_uid}/thread-title"
+            ))
             .header("content-type", "application/json");
         if let Some(cookie) = cookie {
             builder = builder.header("cookie", cookie);
@@ -8969,7 +9403,11 @@ mod tests {
         let (registry, _, auth_path) = make_test_registry(&dir);
         let session_cookie = make_test_session(&auth_path);
         let response = app(registry, auth_path)
-            .oneshot(thread_title_request("no-such-uid", "claude_cli", Some(&session_cookie)))
+            .oneshot(thread_title_request(
+                "no-such-uid",
+                "claude_cli",
+                Some(&session_cookie),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -8983,11 +9421,18 @@ mod tests {
         let session_cookie = make_test_session(&auth_path);
         let entry = make_test_entry(&archive_path);
         let response = app(registry, auth_path)
-            .oneshot(thread_title_request(&entry.entry_uid, "claude_cli", Some(&session_cookie)))
+            .oneshot(thread_title_request(
+                &entry.entry_uid,
+                "claude_cli",
+                Some(&session_cookie),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error = body_json(response).await["error"].as_str().unwrap().to_string();
+        let error = body_json(response).await["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(error.contains("not an X thread"), "{error}");
     }
 
@@ -9011,11 +9456,18 @@ mod tests {
         let session_cookie = make_test_session(&auth_path);
         let entry = make_test_thread_entry(&archive_path);
         let response = app(registry, auth_path)
-            .oneshot(thread_title_request(&entry.entry_uid, "gemini", Some(&session_cookie)))
+            .oneshot(thread_title_request(
+                &entry.entry_uid,
+                "gemini",
+                Some(&session_cookie),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error = body_json(response).await["error"].as_str().unwrap().to_string();
+        let error = body_json(response).await["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(error.contains("unknown summary provider"), "{error}");
     }
 
@@ -9048,12 +9500,18 @@ mod tests {
             let mut attempt = 0;
             loop {
                 let response = app(registry.clone(), auth_path.clone())
-                    .oneshot(thread_title_request(&entry.entry_uid, "claude_cli", Some(&session_cookie)))
+                    .oneshot(thread_title_request(
+                        &entry.entry_uid,
+                        "claude_cli",
+                        Some(&session_cookie),
+                    ))
                     .await
                     .unwrap();
                 let status = response.status();
                 let body = body_json(response).await;
-                let busy = body["error"].as_str().is_some_and(|e| e.contains("Text file busy"));
+                let busy = body["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("Text file busy"));
                 if busy && attempt < 20 {
                     attempt += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -9118,8 +9576,13 @@ mod tests {
                     .await
                     .unwrap();
                 let status = resp.status();
-                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-                (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+                )
             }
         };
 
@@ -9128,7 +9591,10 @@ mod tests {
         assert_eq!(s["auto_thread_title_providers"], serde_json::json!([]));
 
         for (body, needle) in [
-            (serde_json::json!({ "auto_thread_title_enabled": true }), "at least one provider"),
+            (
+                serde_json::json!({ "auto_thread_title_enabled": true }),
+                "at least one provider",
+            ),
             (
                 serde_json::json!({ "auto_thread_title_providers": ["claude_cli", "gemini"] }),
                 "unknown summary provider",
@@ -9140,7 +9606,10 @@ mod tests {
         ] {
             let (status, err) = patch(body.clone(), owner.clone()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-            assert!(err["error"].as_str().unwrap().contains(needle), "{body}: {err}");
+            assert!(
+                err["error"].as_str().unwrap().contains(needle),
+                "{body}: {err}"
+            );
         }
 
         let user = make_role_session(&auth_path, "plainuser", &["user"]);
@@ -9163,17 +9632,27 @@ mod tests {
         assert_eq!(s["auto_thread_title_providers"], order);
 
         // An unrelated save keeps both; clearing the list while enabled is refused.
-        let (status, _) = patch(serde_json::json!({ "ublock_enabled": false }), owner.clone()).await;
+        let (status, _) = patch(
+            serde_json::json!({ "ublock_enabled": false }),
+            owner.clone(),
+        )
+        .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _) =
-            patch(serde_json::json!({ "auto_thread_title_providers": [] }), owner.clone()).await;
+        let (status, _) = patch(
+            serde_json::json!({ "auto_thread_title_providers": [] }),
+            owner.clone(),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let s = get_settings_json(registry.clone(), auth_path.clone(), &owner).await;
         assert_eq!(s["auto_thread_title_providers"], order);
 
         // Disabling keeps the saved priority for later.
-        let (status, _) =
-            patch(serde_json::json!({ "auto_thread_title_enabled": false }), owner.clone()).await;
+        let (status, _) = patch(
+            serde_json::json!({ "auto_thread_title_enabled": false }),
+            owner.clone(),
+        )
+        .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let s = get_settings_json(registry, auth_path, &owner).await;
         assert_eq!(s["auto_thread_title_enabled"], false);
@@ -9201,7 +9680,10 @@ mod tests {
             auto_thread_title_enabled: false,
             auto_thread_title_providers: vec!["claude_cli".into(), "anthropic_http".into()],
         };
-        assert!(auto_thread_title_providers(&settings).is_none(), "disabled by default");
+        assert!(
+            auto_thread_title_providers(&settings).is_none(),
+            "disabled by default"
+        );
         settings.auto_thread_title_enabled = true;
         let providers = auto_thread_title_providers(&settings).unwrap();
         let kinds: Vec<_> = providers.iter().map(|p| p.kind.as_str()).collect();
@@ -9226,14 +9708,20 @@ mod tests {
     impl ScopedEnv {
         fn new(vars: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
             let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let saved = vars.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
+            let saved = vars
+                .iter()
+                .map(|(k, _)| (*k, std::env::var_os(k)))
+                .collect();
             for (k, v) in vars {
                 match v {
                     Some(v) => unsafe { std::env::set_var(k, v) },
                     None => unsafe { std::env::remove_var(k) },
                 }
             }
-            Self { saved, _guard: guard }
+            Self {
+                saved,
+                _guard: guard,
+            }
         }
     }
 
@@ -9279,13 +9767,18 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
                     .uri("/api/archives/test/captures")
                     .header("content-type", "application/json")
                     .header("cookie", cookie)
-                    .body(Body::from(serde_json::json!({ "locator": locator }).to_string()))
+                    .body(Body::from(
+                        serde_json::json!({ "locator": locator }).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::ACCEPTED);
-        let job_uid = body_json(resp).await["job_uid"].as_str().unwrap().to_string();
+        let job_uid = body_json(resp).await["job_uid"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let (status, run_uid, error): (String, Option<String>, Option<String>) =
@@ -9309,7 +9802,10 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
                 "failed" => panic!("capture {locator} failed: {error:?}"),
                 _ => {}
             }
-            assert!(std::time::Instant::now() < deadline, "capture {locator} timed out");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "capture {locator} timed out"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
@@ -9340,7 +9836,14 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let owner = make_test_session(&auth_path);
 
         // Default (disabled): the capture title stays generic.
-        let first = capture_and_wait(&registry, &auth_path, &archive_path, &owner, "x:thread:9001").await;
+        let first = capture_and_wait(
+            &registry,
+            &auth_path,
+            &archive_path,
+            &owner,
+            "x:thread:9001",
+        )
+        .await;
         assert_eq!(first, [Some("Thread by @alice".to_string())]);
 
         let resp = app(registry.clone(), auth_path.clone())
@@ -9355,10 +9858,19 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
-        let second = capture_and_wait(&registry, &auth_path, &archive_path, &owner, "x:thread:9002").await;
+        let second = capture_and_wait(
+            &registry,
+            &auth_path,
+            &archive_path,
+            &owner,
+            "x:thread:9002",
+        )
+        .await;
         assert_eq!(
             second,
-            [Some("Thread about Rust async runtimes compared — @alice".to_string())]
+            [Some(
+                "Thread about Rust async runtimes compared — @alice".to_string()
+            )]
         );
 
         // The earlier entry is not retitled by a later capture.
@@ -9367,13 +9879,23 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             let mut stmt = conn
                 .prepare("SELECT title FROM archived_entries WHERE entity_kind = 'tweet_thread' ORDER BY id")
                 .unwrap();
-            stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
         };
         assert_eq!(titles[0], "Thread by @alice");
 
         // Every provider failing keeps the generic title and still completes the capture.
         unsafe { std::env::set_var("ARCHIVR_CLAUDE_CLI", dir.path().join("missing-claude")) };
-        let third = capture_and_wait(&registry, &auth_path, &archive_path, &owner, "x:thread:9003").await;
+        let third = capture_and_wait(
+            &registry,
+            &auth_path,
+            &archive_path,
+            &owner,
+            "x:thread:9003",
+        )
+        .await;
         assert_eq!(third, [Some("Thread by @alice".to_string())]);
     }
 
@@ -9387,7 +9909,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         };
         let long = "m".repeat(101);
         for bad in ["has space", "tab\there", "ctl\u{7}x", long.as_str()] {
-            let resp = patch(serde_json::json!({ "title_model_codex_cli": bad })).await.unwrap();
+            let resp = patch(serde_json::json!({ "title_model_codex_cli": bad }))
+                .await
+                .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad:?}");
         }
         let resp = patch(serde_json::json!({ "title_model_anthropic_http": "  claude-x-1  " }))
@@ -9403,7 +9927,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         assert_ne!(anthropic["fallback_source"], "instance");
         assert_eq!(anthropic["env_var"], "ARCHIVR_ANTHROPIC_TITLE_MODEL");
         // Empty clears back to NULL.
-        let resp = patch(serde_json::json!({ "title_model_anthropic_http": "   " })).await.unwrap();
+        let resp = patch(serde_json::json!({ "title_model_anthropic_http": "   " }))
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         let json = get_settings_json(registry, auth_path, &owner).await;
         assert!(json["title_model_anthropic_http"].is_null());
@@ -9413,13 +9939,17 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
     fn reorder_request(parent_uid: &str, uids: &[&str], cookie: Option<&str>) -> Request<Body> {
         let mut builder = Request::builder()
             .method("PUT")
-            .uri(format!("/api/archives/test/entries/{parent_uid}/children/order"))
+            .uri(format!(
+                "/api/archives/test/entries/{parent_uid}/children/order"
+            ))
             .header("content-type", "application/json");
         if let Some(cookie) = cookie {
             builder = builder.header("cookie", cookie);
         }
         builder
-            .body(Body::from(serde_json::json!({ "child_uids": uids }).to_string()))
+            .body(Body::from(
+                serde_json::json!({ "child_uids": uids }).to_string(),
+            ))
             .unwrap()
     }
 
@@ -9472,7 +10002,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let a = make_test_child(&archive_path, parent.id, "A", "https://example.com/a");
         let b = make_test_child(&archive_path, parent.id, "B", "https://example.com/b");
         let c = make_test_child(&archive_path, parent.id, "C", "https://example.com/c");
-        let order = [c.entry_uid.as_str(), a.entry_uid.as_str(), b.entry_uid.as_str()];
+        let order = [
+            c.entry_uid.as_str(),
+            a.entry_uid.as_str(),
+            b.entry_uid.as_str(),
+        ];
         let resp = app(registry.clone(), auth_path.clone())
             .oneshot(reorder_request(&parent.entry_uid, &order, Some(&cookie)))
             .await
@@ -9531,7 +10065,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let b = make_test_child(&archive_path, parent.id, "B", "https://example.com/b");
         let (a_u, b_u) = (a.entry_uid.as_str(), b.entry_uid.as_str());
         let resp = app(registry.clone(), auth_path.clone())
-            .oneshot(reorder_request(&parent.entry_uid, &[b_u, a_u], Some(&plain)))
+            .oneshot(reorder_request(
+                &parent.entry_uid,
+                &[b_u, a_u],
+                Some(&plain),
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -9551,7 +10089,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let b = make_test_child(&archive_path, parent.id, "B", "https://example.com/b");
         let (a_u, b_u) = (a.entry_uid.as_str(), b.entry_uid.as_str());
         let resp = app(registry.clone(), auth_path.clone())
-            .oneshot(reorder_request(&parent.entry_uid, &[b_u, a_u], Some(&admin)))
+            .oneshot(reorder_request(
+                &parent.entry_uid,
+                &[b_u, a_u],
+                Some(&admin),
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
@@ -9623,12 +10165,20 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             .oneshot(reorder_request(&parent.entry_uid, &order, Some(&user)))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "granted but cannot see the parent");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "granted but cannot see the parent"
+        );
         let resp = app(registry, auth_path)
             .oneshot(reorder_request(&parent.entry_uid, &order, Some(&owner)))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "owner sees every entry");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NO_CONTENT,
+            "owner sees every entry"
+        );
     }
 
     #[tokio::test]
@@ -9647,7 +10197,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         let resp = app(registry, auth_path)
-            .oneshot(reorder_request(&parent.entry_uid, &[&a.entry_uid], Some(&owner)))
+            .oneshot(reorder_request(
+                &parent.entry_uid,
+                &[&a.entry_uid],
+                Some(&owner),
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -10486,33 +11040,59 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
 
     /// Build a collection via API; return its uid.
     async fn api_make_collection(
-        registry: ServerRegistry, auth_path: std::path::PathBuf,
-        session: &str, name: &str, slug: &str, vis: u32, requires_auth: bool,
+        registry: ServerRegistry,
+        auth_path: std::path::PathBuf,
+        session: &str,
+        name: &str,
+        slug: &str,
+        vis: u32,
+        requires_auth: bool,
     ) -> String {
         let r = app(registry, auth_path)
-            .oneshot(Request::builder().method("POST")
-                .uri("/api/archives/test/collections")
-                .header("content-type", "application/json").header("cookie", session)
-                .body(json_body(&serde_json::json!({
-                    "name": name, "slug": slug,
-                    "default_visibility_bits": vis, "requires_auth": requires_auth
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/collections")
+                    .header("content-type", "application/json")
+                    .header("cookie", session)
+                    .body(json_body(&serde_json::json!({
+                        "name": name, "slug": slug,
+                        "default_visibility_bits": vis, "requires_auth": requires_auth
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(r.status(), StatusCode::CREATED);
-        body_json(r).await["collection_uid"].as_str().unwrap().to_string()
+        body_json(r).await["collection_uid"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     /// Add an entry to a collection via API.
     async fn api_add_to_coll(
-        registry: ServerRegistry, auth_path: std::path::PathBuf,
-        session: &str, coll_uid: &str, entry_uid: &str, vis: u32,
+        registry: ServerRegistry,
+        auth_path: std::path::PathBuf,
+        session: &str,
+        coll_uid: &str,
+        entry_uid: &str,
+        vis: u32,
     ) {
         let r = app(registry, auth_path)
-            .oneshot(Request::builder().method("POST")
-                .uri(format!("/api/archives/test/collections/{coll_uid}/entries"))
-                .header("content-type", "application/json").header("cookie", session)
-                .body(json_body(&serde_json::json!({
-                    "entry_uid": entry_uid, "visibility_bits": vis
-                }))).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/archives/test/collections/{coll_uid}/entries"))
+                    .header("content-type", "application/json")
+                    .header("cookie", session)
+                    .body(json_body(&serde_json::json!({
+                        "entry_uid": entry_uid, "visibility_bits": vis
+                    })))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
 
@@ -10525,32 +11105,62 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let user_id = database::ensure_default_user(&conn).unwrap();
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
         let si = database::upsert_source_identity(
-            &conn, "web", "page", None,
-            Some("https://example.com/artitest"), "https://example.com/artitest",
-        ).unwrap();
-        let entry = database::create_archived_entry(&conn, &database::NewEntry {
-            source_identity_id: si, archive_run_id: run.id,
-            parent_entry_id: None, root_entry_id: None,
-            created_by_user_id: user_id, owned_by_user_id: user_id,
-            source_kind: "web".to_string(), entity_kind: "page".to_string(),
-            title: Some("Artifact Test".to_string()), visibility: "private".to_string(),
-            representation_kind: "html".to_string(),
-            source_metadata_json: "{}".to_string(), display_metadata_json: None,
-        }).unwrap();
+            &conn,
+            "web",
+            "page",
+            None,
+            Some("https://example.com/artitest"),
+            "https://example.com/artitest",
+        )
+        .unwrap();
+        let entry = database::create_archived_entry(
+            &conn,
+            &database::NewEntry {
+                source_identity_id: si,
+                archive_run_id: run.id,
+                parent_entry_id: None,
+                root_entry_id: None,
+                created_by_user_id: user_id,
+                owned_by_user_id: user_id,
+                source_kind: "web".to_string(),
+                entity_kind: "page".to_string(),
+                title: Some("Artifact Test".to_string()),
+                visibility: "private".to_string(),
+                representation_kind: "html".to_string(),
+                source_metadata_json: "{}".to_string(),
+                display_metadata_json: None,
+            },
+        )
+        .unwrap();
         let relpath = "raw/pp/qq/test.html";
         let file_dir = store_path.join("raw").join("pp").join("qq");
         std::fs::create_dir_all(&file_dir).unwrap();
         std::fs::write(file_dir.join("test.html"), b"<html>pub</html>").unwrap();
-        let blob_id = database::upsert_blob(&conn, &database::BlobRecord {
-            sha256: "cccc3333dddd4444eeee5555ffff6666cccc3333dddd4444eeee5555ffff6666".to_string(),
-            byte_size: 16, mime_type: Some("text/html".to_string()),
-            extension: Some("html".to_string()), raw_relpath: relpath.to_string(),
-        }).unwrap();
-        database::add_entry_artifact(&conn, &database::NewArtifact {
-            entry_id: entry.id, artifact_role: "primary_media".to_string(),
-            storage_area: "raw".to_string(), relpath: relpath.to_string(),
-            blob_id: Some(blob_id), logical_path: None, metadata_json: None,
-        }).unwrap();
+        let blob_id = database::upsert_blob(
+            &conn,
+            &database::BlobRecord {
+                sha256: "cccc3333dddd4444eeee5555ffff6666cccc3333dddd4444eeee5555ffff6666"
+                    .to_string(),
+                byte_size: 16,
+                mime_type: Some("text/html".to_string()),
+                extension: Some("html".to_string()),
+                raw_relpath: relpath.to_string(),
+            },
+        )
+        .unwrap();
+        database::add_entry_artifact(
+            &conn,
+            &database::NewArtifact {
+                entry_id: entry.id,
+                artifact_role: "primary_media".to_string(),
+                storage_area: "raw".to_string(),
+                relpath: relpath.to_string(),
+                blob_id: Some(blob_id),
+                logical_path: None,
+                metadata_json: None,
+            },
+        )
+        .unwrap();
         entry
     }
 
@@ -10562,14 +11172,33 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let session = make_test_session(&auth_path);
         let entry = make_test_entry(&archive_path);
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            "PubD", "pub-d", 3, false,
-        ).await;
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &entry.entry_uid, 3).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "PubD",
+            "pub-d",
+            3,
+            false,
+        )
+        .await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &entry.entry_uid,
+            3,
+        )
+        .await;
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -10581,15 +11210,34 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let session = make_test_session(&auth_path);
         let entry = make_test_entry(&archive_path);
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            "SemiPub", "semi-pub", 3, false,
-        ).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "SemiPub",
+            "semi-pub",
+            3,
+            false,
+        )
+        .await;
         // Add with visibility_bits=2: users-only, ROLE_GUEST bit not set.
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &entry.entry_uid, 2).await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &entry.entry_uid,
+            2,
+        )
+        .await;
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -10601,14 +11249,33 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let session = make_test_session(&auth_path);
         let entry = make_test_entry(&archive_path);
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            "AuthColl", "auth-coll", 3, true,
-        ).await;
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &entry.entry_uid, 3).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "AuthColl",
+            "auth-coll",
+            3,
+            true,
+        )
+        .await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &entry.entry_uid,
+            3,
+        )
+        .await;
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -10617,9 +11284,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         // Artifact of an entry in a public collection is accessible without cookie.
         let dir = tempfile::tempdir().unwrap();
         let store_path = dir.path().join("store");
-        let paths = archivr_core::archive::initialize_archive(
-            dir.path(), &store_path, "test", false,
-        ).unwrap();
+        let paths =
+            archivr_core::archive::initialize_archive(dir.path(), &store_path, "test", false)
+                .unwrap();
         let auth_path = dir.path().join("auth.sqlite");
         {
             let conn = archivr_core::database::open_auth_db(&auth_path).unwrap();
@@ -10627,22 +11294,46 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         }
         let registry = ServerRegistry {
             archives: vec![MountedArchive {
-                id: "test".to_string(), label: "Test".to_string(),
+                id: "test".to_string(),
+                label: "Test".to_string(),
                 archive_path: paths.archive_path.clone(),
             }],
-            bind: None, auth_db_path: None,
+            bind: None,
+            auth_db_path: None,
         };
         let session = make_test_session(&auth_path);
         let entry = make_entry_with_artifact(&paths.archive_path, &store_path);
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            "PubArt", "pub-art", 3, false,
-        ).await;
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &entry.entry_uid, 3).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "PubArt",
+            "pub-art",
+            3,
+            false,
+        )
+        .await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &entry.entry_uid,
+            3,
+        )
+        .await;
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}/artifacts/0", entry.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/artifacts/0",
+                        entry.entry_uid
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -10651,9 +11342,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         // Artifact of a users-only entry is blocked for guests even in a public collection.
         let dir = tempfile::tempdir().unwrap();
         let store_path = dir.path().join("store");
-        let paths = archivr_core::archive::initialize_archive(
-            dir.path(), &store_path, "test", false,
-        ).unwrap();
+        let paths =
+            archivr_core::archive::initialize_archive(dir.path(), &store_path, "test", false)
+                .unwrap();
         let auth_path = dir.path().join("auth.sqlite");
         {
             let conn = archivr_core::database::open_auth_db(&auth_path).unwrap();
@@ -10661,23 +11352,47 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         }
         let registry = ServerRegistry {
             archives: vec![MountedArchive {
-                id: "test".to_string(), label: "Test".to_string(),
+                id: "test".to_string(),
+                label: "Test".to_string(),
                 archive_path: paths.archive_path.clone(),
             }],
-            bind: None, auth_db_path: None,
+            bind: None,
+            auth_db_path: None,
         };
         let session = make_test_session(&auth_path);
         let entry = make_entry_with_artifact(&paths.archive_path, &store_path);
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            "PubArt2", "pub-art2", 3, false,
-        ).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "PubArt2",
+            "pub-art2",
+            3,
+            false,
+        )
+        .await;
         // visibility_bits=2: users-only, guest cannot see.
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &entry.entry_uid, 2).await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &entry.entry_uid,
+            2,
+        )
+        .await;
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}/artifacts/0", entry.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/artifacts/0",
+                        entry.entry_uid
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -10690,23 +11405,58 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         // Create parent entry.
         let parent = make_test_entry(&archive_path);
         // Create child entry referencing parent.
-        let child = make_test_child(&archive_path, parent.id, "Child Entry", "https://example.com/child");
+        let child = make_test_child(
+            &archive_path,
+            parent.id,
+            "Child Entry",
+            "https://example.com/child",
+        );
         // Put parent in a public collection with guest visibility.
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session, "PubParent", "pub-parent", 3, false,
-        ).await;
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &parent.entry_uid, 3).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "PubParent",
+            "pub-parent",
+            3,
+            false,
+        )
+        .await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &parent.entry_uid,
+            3,
+        )
+        .await;
         // Guest requests children of the public parent — must see the child, not just 200.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}/children", parent.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/children",
+                        parent.entry_uid
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_json(resp).await;
-        let uids: Vec<&str> = body.as_array().unwrap()
-            .iter().map(|e| e["entry_uid"].as_str().unwrap()).collect();
-        assert!(uids.contains(&child.entry_uid.as_str()),
-            "guest must see child uid in children response; got {:?}", uids);
+        let uids: Vec<&str> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["entry_uid"].as_str().unwrap())
+            .collect();
+        assert!(
+            uids.contains(&child.entry_uid.as_str()),
+            "guest must see child uid in children response; got {:?}",
+            uids
+        );
     }
 
     #[tokio::test]
@@ -10717,9 +11467,17 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         // Parent only in _default_ (requires_auth=true by default); not in any public collection.
         let parent = make_test_entry(&archive_path);
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}/children", parent.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/children",
+                        parent.entry_uid
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -10735,29 +11493,64 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             let user_id = database::ensure_default_user(&conn).unwrap();
             let run = database::create_archive_run(&conn, user_id, 1).unwrap();
             let si = database::upsert_source_identity(
-                &conn, "web", "page", None,
-                Some("https://example.com/child2"), "https://example.com/child2",
-            ).unwrap();
-            database::create_archived_entry(&conn, &database::NewEntry {
-                source_identity_id: si, archive_run_id: run.id,
-                parent_entry_id: Some(parent.id), root_entry_id: Some(parent.id),
-                created_by_user_id: user_id, owned_by_user_id: user_id,
-                source_kind: "web".to_string(), entity_kind: "page".to_string(),
-                title: Some("Child Detail Test".to_string()), visibility: "private".to_string(),
-                representation_kind: "html".to_string(),
-                source_metadata_json: "{}".to_string(), display_metadata_json: None,
-            }).unwrap()
+                &conn,
+                "web",
+                "page",
+                None,
+                Some("https://example.com/child2"),
+                "https://example.com/child2",
+            )
+            .unwrap();
+            database::create_archived_entry(
+                &conn,
+                &database::NewEntry {
+                    source_identity_id: si,
+                    archive_run_id: run.id,
+                    parent_entry_id: Some(parent.id),
+                    root_entry_id: Some(parent.id),
+                    created_by_user_id: user_id,
+                    owned_by_user_id: user_id,
+                    source_kind: "web".to_string(),
+                    entity_kind: "page".to_string(),
+                    title: Some("Child Detail Test".to_string()),
+                    visibility: "private".to_string(),
+                    representation_kind: "html".to_string(),
+                    source_metadata_json: "{}".to_string(),
+                    display_metadata_json: None,
+                },
+            )
+            .unwrap()
         };
         // Parent in a public collection with guest visibility.
         let coll = api_make_collection(
-            registry.clone(), auth_path.clone(), &session, "PubParent2", "pub-parent2", 3, false,
-        ).await;
-        api_add_to_coll(registry.clone(), auth_path.clone(), &session, &coll, &parent.entry_uid, 3).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "PubParent2",
+            "pub-parent2",
+            3,
+            false,
+        )
+        .await;
+        api_add_to_coll(
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            &coll,
+            &parent.entry_uid,
+            3,
+        )
+        .await;
         // Child detail accessible to guest via parent's public membership.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri(format!("/api/archives/test/entries/{}", child.entry_uid))
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", child.entry_uid))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -10770,27 +11563,54 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let session = make_test_session(&auth_path);
         // Create one public and one auth-required collection.
         let _ = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            "PublicColl", "public-coll", 3, false,
-        ).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            "PublicColl",
+            "public-coll",
+            3,
+            false,
+        )
+        .await;
         let auth_coll_name = "SecretColl";
         let _ = api_make_collection(
-            registry.clone(), auth_path.clone(), &session,
-            auth_coll_name, "secret-coll", 2, true,
-        ).await;
+            registry.clone(),
+            auth_path.clone(),
+            &session,
+            auth_coll_name,
+            "secret-coll",
+            2,
+            true,
+        )
+        .await;
         // Guest fetches the collection list.
         let resp = app(registry, auth_path)
-            .oneshot(Request::builder()
-                .uri("/api/archives/test/collections")
-                .body(Body::empty()).unwrap()).await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/collections")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_json(resp).await;
-        let names: Vec<&str> = body.as_array().unwrap()
-            .iter().map(|c| c["name"].as_str().unwrap()).collect();
-        assert!(!names.contains(&auth_coll_name),
-            "auth-required collection name must not be returned to guests; got {:?}", names);
-        assert!(names.contains(&"PublicColl"),
-            "public collection must be returned to guests; got {:?}", names);
+        let names: Vec<&str> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            !names.contains(&auth_coll_name),
+            "auth-required collection name must not be returned to guests; got {:?}",
+            names
+        );
+        assert!(
+            names.contains(&"PublicColl"),
+            "public collection must be returned to guests; got {:?}",
+            names
+        );
     }
 
     // ── Local transcription fallback ───────────────────────────────────────
@@ -10834,7 +11654,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
     }
 
     fn transcribe_env(vars: &[(&str, &str)]) -> TranscribeEnv {
-        let guard = TRANSCRIBE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = TRANSCRIBE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let saved = TRANSCRIBE_ENV_VARS
             .iter()
             .map(|k| (*k, std::env::var_os(k)))
@@ -10861,7 +11683,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         let (shebang, rest) = body.split_once('\n').unwrap_or((body, ""));
-        std::fs::write(&path, format!("{shebang}\n[ \"$1\" = --version ] && exit 0\n{rest}")).unwrap();
+        std::fs::write(
+            &path,
+            format!("{shebang}\n[ \"$1\" = --version ] && exit 0\n{rest}"),
+        )
+        .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         for _ in 0..200 {
             match std::process::Command::new(&path).arg("--version").output() {
@@ -10965,9 +11791,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let body = body_json(response).await.to_string();
         assert!(body.contains("ARCHIVR_WHISPER_MODEL"), "{body}");
         let conn = database::open_or_initialize(&archive_path).unwrap();
-        assert!(database::latest_entry_summary_attempt(&conn, entry.id)
-            .unwrap()
-            .is_none());
+        assert!(
+            database::latest_entry_summary_attempt(&conn, entry.id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -10991,9 +11819,11 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         let body = body_json(response).await.to_string();
         assert!(body.contains("ARCHIVR_TRANSCRIBE_ENGINES"), "{body}");
         let conn = database::open_or_initialize(&archive_path).unwrap();
-        assert!(database::latest_entry_summary_attempt(&conn, entry.id)
-            .unwrap()
-            .is_none());
+        assert!(
+            database::latest_entry_summary_attempt(&conn, entry.id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[cfg(unix)]
@@ -11061,13 +11891,23 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         // Neither the no-subtitles copy nor a transcription copy: transcription
         // succeeded and the (failing) provider ran.
         assert_ne!(error_text, summarizer::NO_SUBTITLES_SUMMARY_MESSAGE);
-        assert_ne!(error_text, summarizer::NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE);
-        assert!(!error_text.starts_with("Local transcription"), "{error_text}");
+        assert_ne!(
+            error_text,
+            summarizer::NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE
+        );
+        assert!(
+            !error_text.starts_with("Local transcription"),
+            "{error_text}"
+        );
         assert!(!error_text.contains("can’t be transcribed"), "{error_text}");
-        assert_ne!(stored.input_sha256, summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256);
+        assert_ne!(
+            stored.input_sha256,
+            summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256
+        );
 
         let conn = database::open_or_initialize(&archive_path).unwrap();
-        let subtitles = database::list_entry_artifacts_by_role(&conn, entry.id, "subtitle").unwrap();
+        let subtitles =
+            database::list_entry_artifacts_by_role(&conn, entry.id, "subtitle").unwrap();
         assert_eq!(subtitles.len(), 1);
         let meta: serde_json::Value =
             serde_json::from_str(subtitles[0].metadata_json.as_deref().unwrap()).unwrap();
@@ -11081,7 +11921,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
     fn summary_failure_error_text_prefers_transcription_copy() {
         let copy = "Local transcription with Whisper failed: the transcription engine exited with an error. Check the server log for details.";
         let error = anyhow::anyhow!("whisper-cli exited with 1: /secret/path")
-            .context(archivr_core::transcriber::TranscriptionUserMessage(copy.to_string()))
+            .context(archivr_core::transcriber::TranscriptionUserMessage(
+                copy.to_string(),
+            ))
             .context("outer");
         assert_eq!(summary_failure_error_text(&error), copy);
     }

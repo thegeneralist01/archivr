@@ -13,9 +13,7 @@ use axum::{
     routing::get,
 };
 
-use crate::routes::{
-    ApiError, AppState, AuthUser, ROLE_ADMIN, ROLE_USER, mounted_archive,
-};
+use crate::routes::{ApiError, AppState, AuthUser, ROLE_ADMIN, ROLE_USER, mounted_archive};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(
@@ -79,8 +77,8 @@ async fn list_capture_jobs_handler(
         .unwrap_or(capture_jobs::JOB_LIST_DEFAULT_LIMIT);
     let offset = parse_int_param("offset", q.offset.as_deref())?.unwrap_or(0);
     let mounted = mounted_archive(&state, &archive_id)?;
-    let caller_uid = caller_user_uid(&state, &auth)?
-        .ok_or_else(|| ApiError::unauthorized("login required"))?;
+    let caller_uid =
+        caller_user_uid(&state, &auth)?.ok_or_else(|| ApiError::unauthorized("login required"))?;
     let is_admin = auth.has_role(ROLE_ADMIN);
 
     // `None` = no owner filter (admin only); a non-admin is always scoped to themselves.
@@ -291,7 +289,10 @@ mod tests {
 
         let (s, l) = get(&f.router, base, Some(&alice)).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(uids(&l), vec![failed.clone(), second.clone(), first.clone()]);
+        assert_eq!(
+            uids(&l),
+            vec![failed.clone(), second.clone(), first.clone()]
+        );
 
         let (_, l) = get(&f.router, &format!("{base}?status=failed"), Some(&alice)).await;
         assert_eq!(uids(&l), vec![failed.clone()]);
@@ -337,8 +338,10 @@ mod tests {
         let dave_uid = user_uid(&f.auth_path, "dave");
         let jobs_before = {
             let conn = database::open_or_initialize(&f.archive_path).unwrap();
-            conn.query_row("SELECT COUNT(*) FROM capture_jobs", [], |r| r.get::<_, i64>(0))
-                .unwrap()
+            conn.query_row("SELECT COUNT(*) FROM capture_jobs", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
         };
         let (s, _) = post_json(
             &f.router,
@@ -351,13 +354,16 @@ mod tests {
         let entry_uid: String = {
             let conn = database::open_or_initialize(&f.archive_path).unwrap();
             assert_eq!(
-                conn.query_row("SELECT COUNT(*) FROM capture_jobs", [], |r| r.get::<_, i64>(0))
+                conn.query_row("SELECT COUNT(*) FROM capture_jobs", [], |r| r
+                    .get::<_, i64>(0))
                     .unwrap(),
                 jobs_before,
                 "a 404 rearchive must not create a job"
             );
-            conn.query_row("SELECT entry_uid FROM archived_entries LIMIT 1", [], |r| r.get(0))
-                .unwrap()
+            conn.query_row("SELECT entry_uid FROM archived_entries LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
         };
         let (s, body) = post_json(
             &f.router,
@@ -370,7 +376,12 @@ mod tests {
         let rearchive_job = body["job_uid"].as_str().unwrap();
 
         let conn = database::open_or_initialize(&f.archive_path).unwrap();
-        let by = |uid: &str| database::get_capture_job(&conn, uid).unwrap().unwrap().created_by;
+        let by = |uid: &str| {
+            database::get_capture_job(&conn, uid)
+                .unwrap()
+                .unwrap()
+                .created_by
+        };
         assert_eq!(by(job_uid), Some(carol_uid));
         assert_eq!(by(rearchive_job), Some(dave_uid));
     }
@@ -423,12 +434,8 @@ mod tests {
         // A job whose run has not been linked yet has empty lists.
         let pending = {
             let conn = database::open_or_initialize(&f.archive_path).unwrap();
-            database::create_capture_job_as(
-                &conn,
-                "test",
-                Some(&user_uid(&f.auth_path, "alice")),
-            )
-            .unwrap()
+            database::create_capture_job_as(&conn, "test", Some(&user_uid(&f.auth_path, "alice")))
+                .unwrap()
         };
         let (s, p) = get(
             &f.router,
@@ -567,16 +574,28 @@ mod tests {
         };
         let paths = archivr_core::archive::read_archive_paths(&f.archive_path).unwrap();
         let result = archivr_core::capture::perform_text_capture_for_job(
-            &paths, "In flight", "body", "text/plain", None, Some(&job_uid),
+            &paths,
+            "In flight",
+            "body",
+            "text/plain",
+            None,
+            Some(&job_uid),
         )
         .unwrap();
         hide_all_entries_from_users(&f.archive_path);
 
         let runs = "/api/archives/test/runs";
         let (_, l) = get(&f.router, runs, Some(&alice)).await;
-        assert_eq!(run_uids(&l), vec![result.run_uid.clone()], "the creator sees it at once");
+        assert_eq!(
+            run_uids(&l),
+            vec![result.run_uid.clone()],
+            "the creator sees it at once"
+        );
         let (_, l) = get(&f.router, runs, Some(&bob)).await;
-        assert!(run_uids(&l).is_empty(), "other users see neither the run nor its entry");
+        assert!(
+            run_uids(&l).is_empty(),
+            "other users see neither the run nor its entry"
+        );
         let conn = database::open_or_initialize(&f.archive_path).unwrap();
         let job = database::get_capture_job(&conn, &job_uid).unwrap().unwrap();
         assert_eq!(job.status, "pending");
@@ -630,7 +649,10 @@ mod tests {
 
         let (s, body) = capture_locator(&f, &alice, "file:///etc/hosts").await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
-        assert_eq!(body["error"], "file:// locators must reference a staged upload");
+        assert_eq!(
+            body["error"],
+            "file:// locators must reference a staged upload"
+        );
 
         // Path traversal out of the staging dir and nonexistent files are rejected too.
         let paths = archivr_core::archive::read_archive_paths(&f.archive_path).unwrap();
@@ -639,7 +661,10 @@ mod tests {
         let (s, _) = capture_locator(
             &f,
             &alice,
-            &format!("file://{}/../../../../../../../../etc/hosts", staging.display()),
+            &format!(
+                "file://{}/../../../../../../../../etc/hosts",
+                staging.display()
+            ),
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -660,7 +685,12 @@ mod tests {
         // be refused too: absolute, and relative to the server's cwd.
         let (s, body) = capture_locator(&f, &alice, &outside.display().to_string()).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
-        assert!(body["error"].as_str().unwrap().contains("local paths are not accepted"));
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("local paths are not accepted")
+        );
         let (s, _) = capture_locator(&f, &alice, "/etc/hosts").await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         let (s, _) = capture_locator(&f, &alice, "Cargo.toml").await;
@@ -751,7 +781,8 @@ mod tests {
             let c = database::create_capture_job_as(&conn, "test", Some(&alice_uid)).unwrap();
             let legacy = database::create_capture_job(&conn, "test").unwrap();
             database::update_capture_job_status(&conn, &b, "running", None, None, None).unwrap();
-            database::update_capture_job_status(&conn, &c, "completed", Some("run-x"), None, None).unwrap();
+            database::update_capture_job_status(&conn, &c, "completed", Some("run-x"), None, None)
+                .unwrap();
             database::update_capture_job_notes(
                 &conn,
                 &b,
@@ -780,7 +811,12 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (_, list) = get(&f.router, &format!("{base}?status=active&created_by=all"), Some(&alice)).await;
+        let (_, list) = get(
+            &f.router,
+            &format!("{base}?status=active&created_by=all"),
+            Some(&alice),
+        )
+        .await;
         assert_eq!(uids(&list), vec![alice_pending.clone()]);
         let (_, list) = get(&f.router, &format!("{base}?status=active"), Some(&admin)).await;
         let visible = uids(&list);

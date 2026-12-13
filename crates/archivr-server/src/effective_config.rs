@@ -49,68 +49,312 @@ const fn spec(
     default: Option<&'static str>,
     description: &'static str,
 ) -> EnvSpec {
-    EnvSpec { name, group, description, secret: false, default }
+    EnvSpec {
+        name,
+        group,
+        description,
+        secret: false,
+        default,
+    }
 }
 
 const fn secret(name: &'static str, group: &'static str, description: &'static str) -> EnvSpec {
-    EnvSpec { name, group, description, secret: true, default: None }
+    EnvSpec {
+        name,
+        group,
+        description,
+        secret: true,
+        default: None,
+    }
 }
 
 /// Every `ARCHIVR_*` variable the workspace reads. Keep in sync: the drift test in this
 /// module greps the crates' source for `"ARCHIVR_*"` literals and fails on anything missing.
 pub(crate) static ENV_VARS: &[EnvSpec] = &[
     // server
-    spec("ARCHIVR_BIND", "server", Some("127.0.0.1:8080"), "Bind address; overrides `bind` in the server TOML."),
-    spec("ARCHIVR_STATIC_DIR", "server", None, "Pre-built frontend asset directory (defaults to the directory bundled with the server)."),
-    spec("ARCHIVR_STATE_DIR", "server", None, "Mutable state directory where self-updated yt-dlp and Deno are installed (defaults to the platform state dir)."),
+    spec(
+        "ARCHIVR_BIND",
+        "server",
+        Some("127.0.0.1:8080"),
+        "Bind address; overrides `bind` in the server TOML.",
+    ),
+    spec(
+        "ARCHIVR_STATIC_DIR",
+        "server",
+        None,
+        "Pre-built frontend asset directory (defaults to the directory bundled with the server).",
+    ),
+    spec(
+        "ARCHIVR_STATE_DIR",
+        "server",
+        None,
+        "Mutable state directory where self-updated yt-dlp and Deno are installed (defaults to the platform state dir).",
+    ),
     // tools
-    spec("ARCHIVR_YT_DLP", "tools", Some("yt-dlp"), "yt-dlp binary used for video and social downloads."),
-    spec("ARCHIVR_YT_DLP_FORCE", "tools", None, "Absolute path to a yt-dlp binary that must be used, bypassing the resolver."),
-    spec("ARCHIVR_DENO", "tools", None, "Pinned Deno binary offered to the JS runtime resolver."),
-    spec("ARCHIVR_JS_RUNTIME", "tools", None, "Forced JS runtime for yt-dlp as RUNTIME[:ABS_PATH] (deno, node, bun, quickjs)."),
-    spec("ARCHIVR_SINGLE_FILE", "tools", Some("single-file"), "single-file-cli binary for web page archiving."),
-    spec("ARCHIVR_CHROME", "tools", Some("chromium"), "Chromium executable used by single-file captures."),
-    spec("ARCHIVR_CHROME_ARGS", "tools", None, "Extra space-separated Chromium flags."),
-    spec("ARCHIVR_UBLOCK", "tools", Some("true"), "Default for the uBlock extension toggle when no instance setting overrides it (false or 0 disables)."),
-    spec("ARCHIVR_UBLOCK_EXT", "tools", None, "Directory of the unpacked uBlock extension."),
-    spec("ARCHIVR_COOKIE_CONSENT", "tools", Some("true"), "Default for the cookie-consent extension toggle when no instance setting overrides it (false or 0 disables)."),
-    spec("ARCHIVR_COOKIE_EXT", "tools", None, "Directory of the unpacked cookie-consent extension."),
-    spec("ARCHIVR_MODAL_CLOSER", "tools", Some("true"), "Default for the modal-closer script toggle when no instance setting overrides it (false or 0 disables)."),
-    secret("ARCHIVR_TWITTER_CREDENTIALS_FILE", "tools", "Cookies file for tweet/thread scraping (path is never shown)."),
-    spec("ARCHIVR_TWEET_SCRAPER", "tools", Some("vendor/twitter/scrape_user_tweet_contents.py"), "Tweet scraper script path."),
-    spec("ARCHIVR_TWEET_PYTHON", "tools", Some("python3"), "Python executable for the tweet scraper."),
+    spec(
+        "ARCHIVR_YT_DLP",
+        "tools",
+        Some("yt-dlp"),
+        "yt-dlp binary used for video and social downloads.",
+    ),
+    spec(
+        "ARCHIVR_YT_DLP_FORCE",
+        "tools",
+        None,
+        "Absolute path to a yt-dlp binary that must be used, bypassing the resolver.",
+    ),
+    spec(
+        "ARCHIVR_DENO",
+        "tools",
+        None,
+        "Pinned Deno binary offered to the JS runtime resolver.",
+    ),
+    spec(
+        "ARCHIVR_JS_RUNTIME",
+        "tools",
+        None,
+        "Forced JS runtime for yt-dlp as RUNTIME[:ABS_PATH] (deno, node, bun, quickjs).",
+    ),
+    spec(
+        "ARCHIVR_SINGLE_FILE",
+        "tools",
+        Some("single-file"),
+        "single-file-cli binary for web page archiving.",
+    ),
+    spec(
+        "ARCHIVR_CHROME",
+        "tools",
+        Some("chromium"),
+        "Chromium executable used by single-file captures.",
+    ),
+    spec(
+        "ARCHIVR_CHROME_ARGS",
+        "tools",
+        None,
+        "Extra space-separated Chromium flags.",
+    ),
+    spec(
+        "ARCHIVR_UBLOCK",
+        "tools",
+        Some("true"),
+        "Default for the uBlock extension toggle when no instance setting overrides it (false or 0 disables).",
+    ),
+    spec(
+        "ARCHIVR_UBLOCK_EXT",
+        "tools",
+        None,
+        "Directory of the unpacked uBlock extension.",
+    ),
+    spec(
+        "ARCHIVR_COOKIE_CONSENT",
+        "tools",
+        Some("true"),
+        "Default for the cookie-consent extension toggle when no instance setting overrides it (false or 0 disables).",
+    ),
+    spec(
+        "ARCHIVR_COOKIE_EXT",
+        "tools",
+        None,
+        "Directory of the unpacked cookie-consent extension.",
+    ),
+    spec(
+        "ARCHIVR_MODAL_CLOSER",
+        "tools",
+        Some("true"),
+        "Default for the modal-closer script toggle when no instance setting overrides it (false or 0 disables).",
+    ),
+    secret(
+        "ARCHIVR_TWITTER_CREDENTIALS_FILE",
+        "tools",
+        "Cookies file for tweet/thread scraping (path is never shown).",
+    ),
+    spec(
+        "ARCHIVR_TWEET_SCRAPER",
+        "tools",
+        Some("vendor/twitter/scrape_user_tweet_contents.py"),
+        "Tweet scraper script path.",
+    ),
+    spec(
+        "ARCHIVR_TWEET_PYTHON",
+        "tools",
+        Some("python3"),
+        "Python executable for the tweet scraper.",
+    ),
     // summaries
-    secret("ARCHIVR_ANTHROPIC_API_KEY", "summaries", "API key for the Anthropic Messages API (required for anthropic_http)."),
-    spec("ARCHIVR_ANTHROPIC_URL", "summaries", Some("https://api.anthropic.com/v1/messages"), "Anthropic endpoint override."),
-    spec("ARCHIVR_ANTHROPIC_MODEL", "summaries", Some("claude-3-5-sonnet-latest"), "Model id used for Anthropic summaries."),
-    secret("ARCHIVR_OPENAI_API_KEY", "summaries", "API key for an OpenAI-compatible endpoint (required for openai_compatible)."),
-    spec("ARCHIVR_OPENAI_URL", "summaries", Some("https://api.openai.com/v1/chat/completions"), "OpenAI-compatible endpoint override."),
-    spec("ARCHIVR_OPENAI_MODEL", "summaries", Some("gpt-4o-mini"), "Model id used for OpenAI-compatible summaries."),
-    spec("ARCHIVR_CLAUDE_CLI", "summaries", None, "Path to a local `claude` binary (auto-discovered when unset)."),
-    spec("ARCHIVR_CLAUDE_MODEL", "summaries", None, "Optional model override for the local Claude CLI."),
-    spec("ARCHIVR_CODEX_CLI", "summaries", None, "Path to a local `codex` binary (auto-discovered when unset)."),
-    spec("ARCHIVR_CODEX_MODEL", "summaries", None, "Optional model override for the local Codex CLI."),
-    spec("ARCHIVR_SUMMARY_HTTP_TIMEOUT", "summaries", Some("120"), "Seconds before an HTTP-provider summary is killed."),
-    spec("ARCHIVR_SUMMARY_CLI_TIMEOUT", "summaries", Some("300"), "Seconds before a CLI-provider summary is killed."),
+    secret(
+        "ARCHIVR_ANTHROPIC_API_KEY",
+        "summaries",
+        "API key for the Anthropic Messages API (required for anthropic_http).",
+    ),
+    spec(
+        "ARCHIVR_ANTHROPIC_URL",
+        "summaries",
+        Some("https://api.anthropic.com/v1/messages"),
+        "Anthropic endpoint override.",
+    ),
+    spec(
+        "ARCHIVR_ANTHROPIC_MODEL",
+        "summaries",
+        Some("claude-3-5-sonnet-latest"),
+        "Model id used for Anthropic summaries.",
+    ),
+    secret(
+        "ARCHIVR_OPENAI_API_KEY",
+        "summaries",
+        "API key for an OpenAI-compatible endpoint (required for openai_compatible).",
+    ),
+    spec(
+        "ARCHIVR_OPENAI_URL",
+        "summaries",
+        Some("https://api.openai.com/v1/chat/completions"),
+        "OpenAI-compatible endpoint override.",
+    ),
+    spec(
+        "ARCHIVR_OPENAI_MODEL",
+        "summaries",
+        Some("gpt-4o-mini"),
+        "Model id used for OpenAI-compatible summaries.",
+    ),
+    spec(
+        "ARCHIVR_CLAUDE_CLI",
+        "summaries",
+        None,
+        "Path to a local `claude` binary (auto-discovered when unset).",
+    ),
+    spec(
+        "ARCHIVR_CLAUDE_MODEL",
+        "summaries",
+        None,
+        "Optional model override for the local Claude CLI.",
+    ),
+    spec(
+        "ARCHIVR_CODEX_CLI",
+        "summaries",
+        None,
+        "Path to a local `codex` binary (auto-discovered when unset).",
+    ),
+    spec(
+        "ARCHIVR_CODEX_MODEL",
+        "summaries",
+        None,
+        "Optional model override for the local Codex CLI.",
+    ),
+    spec(
+        "ARCHIVR_SUMMARY_HTTP_TIMEOUT",
+        "summaries",
+        Some("120"),
+        "Seconds before an HTTP-provider summary is killed.",
+    ),
+    spec(
+        "ARCHIVR_SUMMARY_CLI_TIMEOUT",
+        "summaries",
+        Some("300"),
+        "Seconds before a CLI-provider summary is killed.",
+    ),
     // titles
-    spec("ARCHIVR_ANTHROPIC_TITLE_MODEL", "titles", Some("claude-haiku-4-5"), "Anthropic model used only for thread-title generation."),
-    spec("ARCHIVR_OPENAI_TITLE_MODEL", "titles", Some("gpt-4o-mini"), "OpenAI-compatible model used only for thread-title generation."),
-    spec("ARCHIVR_CLAUDE_TITLE_MODEL", "titles", Some("haiku"), "Claude CLI model used only for thread-title generation."),
-    spec("ARCHIVR_CODEX_TITLE_MODEL", "titles", Some("gpt-6-luna"), "Codex CLI model used only for thread-title generation."),
-    spec("ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS", "titles", None, "CLI only: comma-separated summary provider kinds tried in order to title X threads captured by `archivr archive` (e.g. `claude_cli,codex_cli`); unset or empty = off. The server uses Settings › Instance instead."),
+    spec(
+        "ARCHIVR_ANTHROPIC_TITLE_MODEL",
+        "titles",
+        Some("claude-haiku-4-5"),
+        "Anthropic model used only for thread-title generation.",
+    ),
+    spec(
+        "ARCHIVR_OPENAI_TITLE_MODEL",
+        "titles",
+        Some("gpt-4o-mini"),
+        "OpenAI-compatible model used only for thread-title generation.",
+    ),
+    spec(
+        "ARCHIVR_CLAUDE_TITLE_MODEL",
+        "titles",
+        Some("haiku"),
+        "Claude CLI model used only for thread-title generation.",
+    ),
+    spec(
+        "ARCHIVR_CODEX_TITLE_MODEL",
+        "titles",
+        Some("gpt-6-luna"),
+        "Codex CLI model used only for thread-title generation.",
+    ),
+    spec(
+        "ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS",
+        "titles",
+        None,
+        "CLI only: comma-separated summary provider kinds tried in order to title X threads captured by `archivr archive` (e.g. `claude_cli,codex_cli`); unset or empty = off. The server uses Settings › Instance instead.",
+    ),
     // transcription
-    spec("ARCHIVR_TRANSCRIBE_ENGINES", "transcription", None, "Comma-separated enabled local transcription engines: whisper, parakeet, phonon2."),
-    spec("ARCHIVR_TRANSCRIBE_TIMEOUT", "transcription", Some("3600"), "Seconds for one whole transcription job."),
-    spec("ARCHIVR_FFMPEG", "transcription", Some("ffmpeg"), "ffmpeg binary used to extract 16 kHz mono WAV."),
-    spec("ARCHIVR_WHISPER_BACKEND", "transcription", Some("whisper_cpp"), "Whisper backend: whisper_cpp or script."),
-    spec("ARCHIVR_WHISPER_CLI", "transcription", None, "whisper.cpp binary, or the wrapper script for the script backend."),
-    spec("ARCHIVR_WHISPER_MODEL", "transcription", None, "Whisper model (required for whisper)."),
-    spec("ARCHIVR_WHISPER_LANGUAGES", "transcription", None, "Optional allowlist of base language codes for Whisper."),
-    spec("ARCHIVR_PARAKEET_CLI", "transcription", None, "Parakeet wrapper script (required for parakeet)."),
-    spec("ARCHIVR_PARAKEET_MODEL", "transcription", Some("nvidia/parakeet-tdt-0.6b-v3"), "Parakeet model passed as --model."),
-    spec("ARCHIVR_PARAKEET_LANGUAGES", "transcription", None, "Optional allowlist of base language codes for Parakeet."),
-    spec("ARCHIVR_PHONON2_CLI", "transcription", None, "The `fermion` CLI used by Phonon-2 (auto-discovered when unset)."),
-    spec("ARCHIVR_PHONON2_MODEL", "transcription", Some("phonon-2"), "Model passed to `fermion transcribe`."),
+    spec(
+        "ARCHIVR_TRANSCRIBE_ENGINES",
+        "transcription",
+        None,
+        "Comma-separated enabled local transcription engines: whisper, parakeet, phonon2.",
+    ),
+    spec(
+        "ARCHIVR_TRANSCRIBE_TIMEOUT",
+        "transcription",
+        Some("3600"),
+        "Seconds for one whole transcription job.",
+    ),
+    spec(
+        "ARCHIVR_FFMPEG",
+        "transcription",
+        Some("ffmpeg"),
+        "ffmpeg binary used to extract 16 kHz mono WAV.",
+    ),
+    spec(
+        "ARCHIVR_WHISPER_BACKEND",
+        "transcription",
+        Some("whisper_cpp"),
+        "Whisper backend: whisper_cpp or script.",
+    ),
+    spec(
+        "ARCHIVR_WHISPER_CLI",
+        "transcription",
+        None,
+        "whisper.cpp binary, or the wrapper script for the script backend.",
+    ),
+    spec(
+        "ARCHIVR_WHISPER_MODEL",
+        "transcription",
+        None,
+        "Whisper model (required for whisper).",
+    ),
+    spec(
+        "ARCHIVR_WHISPER_LANGUAGES",
+        "transcription",
+        None,
+        "Optional allowlist of base language codes for Whisper.",
+    ),
+    spec(
+        "ARCHIVR_PARAKEET_CLI",
+        "transcription",
+        None,
+        "Parakeet wrapper script (required for parakeet).",
+    ),
+    spec(
+        "ARCHIVR_PARAKEET_MODEL",
+        "transcription",
+        Some("nvidia/parakeet-tdt-0.6b-v3"),
+        "Parakeet model passed as --model.",
+    ),
+    spec(
+        "ARCHIVR_PARAKEET_LANGUAGES",
+        "transcription",
+        None,
+        "Optional allowlist of base language codes for Parakeet.",
+    ),
+    spec(
+        "ARCHIVR_PHONON2_CLI",
+        "transcription",
+        None,
+        "The `fermion` CLI used by Phonon-2 (auto-discovered when unset).",
+    ),
+    spec(
+        "ARCHIVR_PHONON2_MODEL",
+        "transcription",
+        Some("phonon-2"),
+        "Model passed to `fermion transcribe`.",
+    ),
 ];
 
 /// Variables that appear as `"ARCHIVR_*"` literals only in test code.
@@ -135,7 +379,9 @@ pub(crate) fn redact_url(raw: &str) -> String {
         Some(i) => rest.split_at(i),
         None => (rest, ""),
     };
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     match scheme {
         Some(scheme) => format!("{scheme}://{host}{path}"),
         None => format!("{host}{path}"),
@@ -247,7 +493,9 @@ fn transcription_engines_json() -> Vec<Value> {
             let is_enabled = enabled.contains(kind);
             let info = available.iter().find(|info| info.kind == *kind);
             let error = if is_enabled && info.is_none() {
-                transcriber::transcriber_from_env(kind).err().map(|e| e.to_string())
+                transcriber::transcriber_from_env(kind)
+                    .err()
+                    .map(|e| e.to_string())
             } else {
                 None
             };
@@ -330,8 +578,10 @@ async fn archive_info_handler(
     let conn = database::open_or_initialize(&mounted.archive_path)?;
 
     let entry_count = count(&conn, "SELECT COUNT(*) FROM archived_entries")?;
-    let root_entry_count =
-        count(&conn, "SELECT COUNT(*) FROM archived_entries WHERE parent_entry_id IS NULL")?;
+    let root_entry_count = count(
+        &conn,
+        "SELECT COUNT(*) FROM archived_entries WHERE parent_entry_id IS NULL",
+    )?;
     let job_count = |status: &str| -> Result<i64, ApiError> {
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM capture_jobs WHERE status = ?1",
@@ -444,7 +694,11 @@ mod tests {
             .await
             .unwrap();
         let status = resp.status();
-        let body = if status == StatusCode::NO_CONTENT { Value::Null } else { body_json(resp).await };
+        let body = if status == StatusCode::NO_CONTENT {
+            Value::Null
+        } else {
+            body_json(resp).await
+        };
         (status, body)
     }
 
@@ -479,7 +733,12 @@ mod tests {
         assert_eq!(body["server"]["archives"][0]["label"], "Test");
         assert!(body["server"]["version"].is_string());
         assert_eq!(body["env_vars"].as_array().unwrap().len(), ENV_VARS.len());
-        for key in ["summary_providers", "title_models", "transcription_engines", "extensions"] {
+        for key in [
+            "summary_providers",
+            "title_models",
+            "transcription_engines",
+            "extensions",
+        ] {
             assert!(body.get(key).is_some(), "missing {key}");
         }
         // TOML-only values and filesystem paths never appear.
@@ -492,12 +751,21 @@ mod tests {
     async fn effective_config_hides_secrets_and_strips_url_userinfo() {
         let env = EnvGuard::new();
         env.set("ARCHIVR_ANTHROPIC_API_KEY", "sekret-canary");
-        env.set("ARCHIVR_ANTHROPIC_URL", "https://u:p@host.example/v1?key=1#frag");
+        env.set(
+            "ARCHIVR_ANTHROPIC_URL",
+            "https://u:p@host.example/v1?key=1#frag",
+        );
         let dir = tempfile::tempdir().unwrap();
         let (registry, _, auth_path) = make_test_registry(&dir);
         let admin = admin_session(&auth_path);
 
-        let (s, body) = status_and_body(&registry, &auth_path, "/api/admin/effective-config", Some(&admin)).await;
+        let (s, body) = status_and_body(
+            &registry,
+            &auth_path,
+            "/api/admin/effective-config",
+            Some(&admin),
+        )
+        .await;
         assert_eq!(s, StatusCode::OK);
         let text = body.to_string();
         assert!(!text.contains("sekret-canary"), "{text}");
@@ -527,7 +795,13 @@ mod tests {
         // Unset key: not set, provider unconfigured with the missing variable named.
         drop(env);
         let _env = EnvGuard::new();
-        let (_, body) = status_and_body(&registry, &auth_path, "/api/admin/effective-config", Some(&admin)).await;
+        let (_, body) = status_and_body(
+            &registry,
+            &auth_path,
+            "/api/admin/effective-config",
+            Some(&admin),
+        )
+        .await;
         let key = env_entry(&body, "ARCHIVR_ANTHROPIC_API_KEY");
         assert_eq!(key["set"], false);
         assert_eq!(key["source"], "unset");
@@ -544,7 +818,12 @@ mod tests {
             .unwrap();
         assert_eq!(provider["configured"], false);
         assert_eq!(provider["missing_env"][0], "ARCHIVR_ANTHROPIC_API_KEY");
-        assert!(provider["error"].as_str().unwrap().contains("ARCHIVR_ANTHROPIC_API_KEY"));
+        assert!(
+            provider["error"]
+                .as_str()
+                .unwrap()
+                .contains("ARCHIVR_ANTHROPIC_API_KEY")
+        );
     }
 
     #[tokio::test]
@@ -574,9 +853,14 @@ mod tests {
             .uri("/api/admin/instance-settings")
             .header("cookie", &admin)
             .header("content-type", "application/json")
-            .body(json_body(&json!({ "title_model_anthropic_http": "instance-model" })))
+            .body(json_body(
+                &json!({ "title_model_anthropic_http": "instance-model" }),
+            ))
             .unwrap();
-        let resp = app(registry.clone(), auth_path.clone()).oneshot(patch).await.unwrap();
+        let resp = app(registry.clone(), auth_path.clone())
+            .oneshot(patch)
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         let (_, body) = status_and_body(&registry, &auth_path, uri, Some(&admin)).await;
         let t = anthropic(&body);
@@ -598,13 +882,22 @@ mod tests {
         unsafe { std::env::remove_var("ARCHIVR_BIND") };
 
         let (_, body) = status_and_body(&registry, &auth_path, uri, Some(&admin)).await;
-        assert_eq!(body["server"]["bind"], json!({"value": "127.0.0.1:8080", "source": "default"}));
+        assert_eq!(
+            body["server"]["bind"],
+            json!({"value": "127.0.0.1:8080", "source": "default"})
+        );
         registry.bind = Some("0.0.0.0:9000".into());
         let (_, body) = status_and_body(&registry, &auth_path, uri, Some(&admin)).await;
-        assert_eq!(body["server"]["bind"], json!({"value": "0.0.0.0:9000", "source": "toml"}));
+        assert_eq!(
+            body["server"]["bind"],
+            json!({"value": "0.0.0.0:9000", "source": "toml"})
+        );
         unsafe { std::env::set_var("ARCHIVR_BIND", "127.0.0.1:7777") };
         let (_, body) = status_and_body(&registry, &auth_path, uri, Some(&admin)).await;
-        assert_eq!(body["server"]["bind"], json!({"value": "127.0.0.1:7777", "source": "env"}));
+        assert_eq!(
+            body["server"]["bind"],
+            json!({"value": "127.0.0.1:7777", "source": "env"})
+        );
 
         unsafe {
             match saved {
@@ -617,7 +910,10 @@ mod tests {
     #[test]
     fn redact_url_strips_userinfo_query_and_fragment() {
         assert_eq!(redact_url("https://user:pw@host/p?k=v"), "https://host/p");
-        assert_eq!(redact_url("http://127.0.0.1:8080/v1/chat#x"), "http://127.0.0.1:8080/v1/chat");
+        assert_eq!(
+            redact_url("http://127.0.0.1:8080/v1/chat#x"),
+            "http://127.0.0.1:8080/v1/chat"
+        );
         assert_eq!(redact_url("https://tok@host?x=1"), "https://host");
         assert_eq!(redact_url("https://host/a@b"), "https://host/a@b");
         assert_eq!(redact_url("u:p@host/v1?k=1"), "host/v1");
@@ -629,9 +925,15 @@ mod tests {
         let mut seen = BTreeSet::new();
         for spec in ENV_VARS {
             assert!(seen.insert(spec.name), "duplicate {}", spec.name);
-            assert!(groups.contains(&spec.group), "{} has group {}", spec.name, spec.group);
+            assert!(
+                groups.contains(&spec.group),
+                "{} has group {}",
+                spec.name,
+                spec.group
+            );
             assert!(!spec.description.is_empty(), "{}", spec.name);
-            let sensitive = spec.name.ends_with("_API_KEY") || spec.name.ends_with("_CREDENTIALS_FILE");
+            let sensitive =
+                spec.name.ends_with("_API_KEY") || spec.name.ends_with("_CREDENTIALS_FILE");
             assert_eq!(spec.secret, sensitive, "{} secret flag", spec.name);
             assert!(!(spec.secret && spec.default.is_some()), "{}", spec.name);
         }
@@ -639,14 +941,20 @@ mod tests {
         for kind in summarizer::PROVIDER_KINDS {
             let var = thread_title::title_model_env(kind).unwrap();
             let spec = ENV_VARS.iter().find(|s| s.name == var).unwrap();
-            assert_eq!(spec.default, thread_title::default_title_model(kind), "{var}");
+            assert_eq!(
+                spec.default,
+                thread_title::default_title_model(kind),
+                "{var}"
+            );
         }
     }
 
     /// Collects `"ARCHIVR_[A-Z0-9_]+"` string literals from `*/src/**/*.rs` of every crate.
     fn source_env_literals() -> BTreeSet<String> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -662,7 +970,11 @@ mod tests {
         for krate in std::fs::read_dir(&crates_dir).unwrap().flatten() {
             walk(&krate.path().join("src"), &mut files);
         }
-        assert!(files.len() > 10, "source walk found only {} files", files.len());
+        assert!(
+            files.len() > 10,
+            "source walk found only {} files",
+            files.len()
+        );
         let mut found = BTreeSet::new();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -695,7 +1007,10 @@ mod tests {
             .map(|s| s.name)
             .filter(|name| !found.contains(*name))
             .collect();
-        assert!(stale.is_empty(), "ENV_VARS entries no longer present in the source: {stale:?}");
+        assert!(
+            stale.is_empty(),
+            "ENV_VARS entries no longer present in the source: {stale:?}"
+        );
     }
 
     #[tokio::test]
@@ -713,7 +1028,13 @@ mod tests {
         assert_eq!(s, StatusCode::FORBIDDEN);
         let (s, _) = status_and_body(&registry, &auth_path, uri, Some(&user)).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = status_and_body(&registry, &auth_path, "/api/archives/nope/info", Some(&admin)).await;
+        let (s, _) = status_and_body(
+            &registry,
+            &auth_path,
+            "/api/archives/nope/info",
+            Some(&admin),
+        )
+        .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         let (s, body) = status_and_body(&registry, &auth_path, uri, Some(&admin)).await;
         assert_eq!(s, StatusCode::OK);
@@ -733,7 +1054,12 @@ mod tests {
         let user_id = database::ensure_default_user(&conn).unwrap();
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
         let si = database::upsert_source_identity(
-            &conn, "web", "page", None, Some("https://example.com/a"), "https://example.com/a",
+            &conn,
+            "web",
+            "page",
+            None,
+            Some("https://example.com/a"),
+            "https://example.com/a",
         )
         .unwrap();
         let new_entry = |parent: Option<i64>, root: Option<i64>| database::NewEntry {
@@ -753,21 +1079,37 @@ mod tests {
         };
         let root = database::create_archived_entry(&conn, &new_entry(None, None)).unwrap();
         let _root2 = database::create_archived_entry(&conn, &new_entry(None, None)).unwrap();
-        let _child = database::create_archived_entry(&conn, &new_entry(Some(root.id), Some(root.id))).unwrap();
+        let _child =
+            database::create_archived_entry(&conn, &new_entry(Some(root.id), Some(root.id)))
+                .unwrap();
         database::create_tag_path(&conn, "a/b").unwrap();
         conn.execute(
             "INSERT INTO blobs (sha256, byte_size, raw_relpath, created_at) VALUES ('aa', 100, 'r/aa', 'now'), ('bb', 23, 'r/bb', 'now')",
             [],
         )
         .unwrap();
-        let tag_count: i64 = conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0)).unwrap();
-        let collection_count: i64 = conn.query_row("SELECT COUNT(*) FROM collections", [], |r| r.get(0)).unwrap();
+        let tag_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))
+            .unwrap();
+        let collection_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM collections", [], |r| r.get(0))
+            .unwrap();
         let _pending = database::create_capture_job(&conn, "test").unwrap();
         let failed = database::create_capture_job(&conn, "test").unwrap();
-        conn.execute("UPDATE capture_jobs SET status = 'failed' WHERE job_uid = ?1", [&failed]).unwrap();
+        conn.execute(
+            "UPDATE capture_jobs SET status = 'failed' WHERE job_uid = ?1",
+            [&failed],
+        )
+        .unwrap();
         drop(conn);
 
-        let (s, body) = status_and_body(&registry, &auth_path, "/api/archives/test/info", Some(&admin)).await;
+        let (s, body) = status_and_body(
+            &registry,
+            &auth_path,
+            "/api/archives/test/info",
+            Some(&admin),
+        )
+        .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(body["entry_count"], 3);
         assert_eq!(body["root_entry_count"], 2);
@@ -780,7 +1122,10 @@ mod tests {
         assert_eq!(body["run_count"], 1);
         assert_eq!(body["summary_count"], 0);
         assert_eq!(body["artifact_count"], 0);
-        assert_eq!(body["job_counts"], json!({"pending": 1, "running": 0, "completed": 0, "failed": 1}));
+        assert_eq!(
+            body["job_counts"],
+            json!({"pending": 1, "running": 0, "completed": 0, "failed": 1})
+        );
         // Counts and sizes only: no filesystem paths anywhere in the body.
         let text = body.to_string();
         assert!(!text.contains(&dir.path().display().to_string()), "{text}");

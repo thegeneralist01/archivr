@@ -130,7 +130,8 @@ pub(crate) fn run_with_timeout(
     let started = Instant::now();
     let timeout_error = || {
         let secs = timeout.as_secs().max(1);
-        anyhow::Error::new(ProcessTimedOut { secs }).context(format!("{exe} timed out after {secs}s"))
+        anyhow::Error::new(ProcessTimedOut { secs })
+            .context(format!("{exe} timed out after {secs}s"))
     };
 
     let mut command = Command::new(executable);
@@ -247,7 +248,11 @@ fn last_chars(s: &str, max: usize) -> String {
 /// Shared by process-group tests here and in `downloader::ytdlp`.
 #[cfg(all(test, unix))]
 pub(crate) mod test_support {
-    use std::{path::Path, process::Command, time::{Duration, Instant}};
+    use std::{
+        path::Path,
+        process::Command,
+        time::{Duration, Instant},
+    };
 
     /// Shell snippet: start a background `sleep 30` and record its pid in `pid_file`.
     pub(crate) fn spawn_grandchild_snippet(pid_file: &Path) -> String {
@@ -257,7 +262,10 @@ pub(crate) mod test_support {
     /// Reads the pid written by [`spawn_grandchild_snippet`] and asserts the
     /// process disappears within a few seconds (allowing init to reap it).
     pub(crate) fn assert_grandchild_gone(pid_file: &Path) {
-        let pid = std::fs::read_to_string(pid_file).unwrap().trim().to_string();
+        let pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
         assert!(!pid.is_empty(), "grandchild pid not recorded");
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -322,7 +330,10 @@ mod tests {
     fn run_with_timeout_reports_nonzero_exit_with_stderr_tail() {
         let err = run_with_timeout(
             Path::new("sh"),
-            &os(&["-c", "echo first-line >&2; echo boom-at-the-end >&2; exit 3"]),
+            &os(&[
+                "-c",
+                "echo first-line >&2; echo boom-at-the-end >&2; exit 3",
+            ]),
             None,
             Duration::from_secs(30),
         )
@@ -356,10 +367,18 @@ mod tests {
     fn run_with_timeout_kills_grandchildren_on_timeout() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("grandchild.pid");
-        let script = format!("{}sleep 30", test_support::spawn_grandchild_snippet(&pid_file));
+        let script = format!(
+            "{}sleep 30",
+            test_support::spawn_grandchild_snippet(&pid_file)
+        );
         let started = Instant::now();
-        let err = run_with_timeout(Path::new("sh"), &os(&["-c", &script]), None, Duration::from_secs(1))
-            .unwrap_err();
+        let err = run_with_timeout(
+            Path::new("sh"),
+            &os(&["-c", &script]),
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert!(is_process_timeout(&err), "{err:#}");
         assert!(started.elapsed() < Duration::from_secs(5));
         test_support::assert_grandchild_gone(&pid_file);
@@ -370,12 +389,24 @@ mod tests {
     fn run_with_timeout_does_not_wait_out_budget_for_pipe_holding_grandchild() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("grandchild.pid");
-        let script = format!("{}echo done", test_support::spawn_grandchild_snippet(&pid_file));
+        let script = format!(
+            "{}echo done",
+            test_support::spawn_grandchild_snippet(&pid_file)
+        );
         let started = Instant::now();
-        let out = run_with_timeout(Path::new("sh"), &os(&["-c", &script]), None, Duration::from_secs(60))
-            .unwrap();
+        let out = run_with_timeout(
+            Path::new("sh"),
+            &os(&["-c", &script]),
+            None,
+            Duration::from_secs(60),
+        )
+        .unwrap();
         assert_eq!(out.stdout, "done\n");
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
         test_support::assert_grandchild_gone(&pid_file);
     }
 }

@@ -119,7 +119,11 @@ mod tests {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let (registry, _, auth_path) = make_test_registry(&dir);
-            Env { _dir: dir, registry, auth_path }
+            Env {
+                _dir: dir,
+                registry,
+                auth_path,
+            }
         }
 
         async fn call(
@@ -145,7 +149,9 @@ mod tests {
                 .await
                 .unwrap();
             let status = resp.status();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
             let value = if bytes.is_empty() {
                 Value::Null
             } else {
@@ -178,12 +184,16 @@ mod tests {
 
         fn user_id(&self, user_uid: &str) -> i64 {
             let conn = database::open_auth_db(&self.auth_path).unwrap();
-            database::get_user_id_by_uid(&conn, user_uid).unwrap().unwrap()
+            database::get_user_id_by_uid(&conn, user_uid)
+                .unwrap()
+                .unwrap()
         }
 
         fn exists(&self, user_uid: &str) -> bool {
             let conn = database::open_auth_db(&self.auth_path).unwrap();
-            database::get_user_id_by_uid(&conn, user_uid).unwrap().is_some()
+            database::get_user_id_by_uid(&conn, user_uid)
+                .unwrap()
+                .is_some()
         }
     }
 
@@ -210,7 +220,9 @@ mod tests {
         assert_eq!(s, StatusCode::FORBIDDEN);
 
         let admin = admin_session(&env.auth_path);
-        let (s, b) = env.call(Some(&admin), "DELETE", "/api/admin/users/usr_nope", None).await;
+        let (s, b) = env
+            .call(Some(&admin), "DELETE", "/api/admin/users/usr_nope", None)
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
 
         // Admin vs owner / admin: 403. Admin vs self: 409.
@@ -218,14 +230,24 @@ mod tests {
         let other_admin = env.user_uid("other-admin", &["admin"]);
         for target in [&owner_uid, &other_admin] {
             let (s, _) = env
-                .call(Some(&admin), "DELETE", &format!("/api/admin/users/{target}"), None)
+                .call(
+                    Some(&admin),
+                    "DELETE",
+                    &format!("/api/admin/users/{target}"),
+                    None,
+                )
                 .await;
             assert_eq!(s, StatusCode::FORBIDDEN);
             assert!(env.exists(target));
         }
         let admin_uid = env.user_uid_by_name("test-admin");
         let (s, _) = env
-            .call(Some(&admin), "DELETE", &format!("/api/admin/users/{admin_uid}"), None)
+            .call(
+                Some(&admin),
+                "DELETE",
+                &format!("/api/admin/users/{admin_uid}"),
+                None,
+            )
             .await;
         assert_eq!(s, StatusCode::CONFLICT);
 
@@ -246,20 +268,37 @@ mod tests {
 
         // Self: 409 even for an owner.
         let (s, _) = env
-            .call(Some(&owner), "DELETE", &format!("/api/admin/users/{owner1_uid}"), None)
+            .call(
+                Some(&owner),
+                "DELETE",
+                &format!("/api/admin/users/{owner1_uid}"),
+                None,
+            )
             .await;
         assert_eq!(s, StatusCode::CONFLICT);
         // Owner may delete an admin and another owner.
         let (s, _) = env
-            .call(Some(&owner), "DELETE", &format!("/api/admin/users/{admin_uid}"), None)
+            .call(
+                Some(&owner),
+                "DELETE",
+                &format!("/api/admin/users/{admin_uid}"),
+                None,
+            )
             .await;
         assert_eq!(s, StatusCode::NO_CONTENT);
         let (s, _) = env
-            .call(Some(&owner), "DELETE", &format!("/api/admin/users/{owner2_uid}"), None)
+            .call(
+                Some(&owner),
+                "DELETE",
+                &format!("/api/admin/users/{owner2_uid}"),
+                None,
+            )
             .await;
         assert_eq!(s, StatusCode::NO_CONTENT);
         // Its session died with it.
-        let (s, _) = env.call(Some(&second_owner_cookie), "GET", "/api/admin/users", None).await;
+        let (s, _) = env
+            .call(Some(&second_owner_cookie), "GET", "/api/admin/users", None)
+            .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 
@@ -283,16 +322,49 @@ mod tests {
             .await;
         assert_eq!(s, StatusCode::OK, "{b}");
         let token = make_api_token(&env.auth_path, "grantor", None, "full");
-        assert_eq!(count(&env.auth_path, "SELECT COUNT(*) FROM api_tokens WHERE user_id = ?1", grantor_id), 1);
+        assert_eq!(
+            count(
+                &env.auth_path,
+                "SELECT COUNT(*) FROM api_tokens WHERE user_id = ?1",
+                grantor_id
+            ),
+            1
+        );
 
         let (s, b) = env
-            .call(Some(&owner), "DELETE", &format!("/api/admin/users/{grantor_uid}"), None)
+            .call(
+                Some(&owner),
+                "DELETE",
+                &format!("/api/admin/users/{grantor_uid}"),
+                None,
+            )
             .await;
         assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
         assert!(!env.exists(&grantor_uid));
-        assert_eq!(count(&env.auth_path, "SELECT COUNT(*) FROM sessions WHERE user_id = ?1", grantor_id), 0);
-        assert_eq!(count(&env.auth_path, "SELECT COUNT(*) FROM api_tokens WHERE user_id = ?1", grantor_id), 0);
-        assert_eq!(count(&env.auth_path, "SELECT COUNT(*) FROM user_roles WHERE user_id = ?1", grantor_id), 0);
+        assert_eq!(
+            count(
+                &env.auth_path,
+                "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
+                grantor_id
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &env.auth_path,
+                "SELECT COUNT(*) FROM api_tokens WHERE user_id = ?1",
+                grantor_id
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &env.auth_path,
+                "SELECT COUNT(*) FROM user_roles WHERE user_id = ?1",
+                grantor_id
+            ),
+            0
+        );
         // Grantee keeps the role it was given.
         assert!(
             auth_users::user_has_role(
@@ -303,7 +375,9 @@ mod tests {
             .unwrap()
         );
         // The cookie and Bearer token are dead.
-        let (s, _) = env.call(Some(&grantor_cookie), "GET", "/api/admin/users", None).await;
+        let (s, _) = env
+            .call(Some(&grantor_cookie), "GET", "/api/admin/users", None)
+            .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
         let resp = app(env.registry.clone(), env.auth_path.clone())
             .oneshot(
@@ -325,7 +399,12 @@ mod tests {
         let env = Env::new();
         let owner = owner_session(&env.auth_path);
         let (s, _) = env
-            .call(Some(&owner), "POST", "/api/admin/roles", Some(json!({"slug": "editors", "name": "Editors"})))
+            .call(
+                Some(&owner),
+                "POST",
+                "/api/admin/roles",
+                Some(json!({"slug": "editors", "name": "Editors"})),
+            )
             .await;
         assert_eq!(s, StatusCode::CREATED);
         let uri = "/api/admin/roles/editors";
@@ -341,15 +420,24 @@ mod tests {
         assert_eq!(s, StatusCode::FORBIDDEN);
 
         let admin = admin_session(&env.auth_path);
-        let (s, b) = env.call(Some(&admin), "PATCH", uri, Some(json!({"name": "   "}))).await;
+        let (s, b) = env
+            .call(Some(&admin), "PATCH", uri, Some(json!({"name": "   "})))
+            .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
         for slug in ["guest", "user", "admin", "owner"] {
             let (s, _) = env
-                .call(Some(&admin), "PATCH", &format!("/api/admin/roles/{slug}"), body())
+                .call(
+                    Some(&admin),
+                    "PATCH",
+                    &format!("/api/admin/roles/{slug}"),
+                    body(),
+                )
                 .await;
             assert_eq!(s, StatusCode::BAD_REQUEST, "{slug}");
         }
-        let (s, _) = env.call(Some(&admin), "PATCH", "/api/admin/roles/nope", body()).await;
+        let (s, _) = env
+            .call(Some(&admin), "PATCH", "/api/admin/roles/nope", body())
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
         let (s, b) = env.call(Some(&admin), "PATCH", uri, body()).await;
@@ -358,8 +446,15 @@ mod tests {
         assert_eq!(b["name"], "Chief Editors");
         assert_eq!(b["is_builtin"], false);
         assert!(b["role_uid"].is_string() && b["bit_position"].is_number());
-        let (_, roles) = env.call(Some(&owner), "GET", "/api/admin/roles", None).await;
-        let listed = roles.as_array().unwrap().iter().find(|r| r["slug"] == "editors").unwrap();
+        let (_, roles) = env
+            .call(Some(&owner), "GET", "/api/admin/roles", None)
+            .await;
+        let listed = roles
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["slug"] == "editors")
+            .unwrap();
         assert_eq!(listed["name"], "Chief Editors");
     }
 
@@ -369,8 +464,13 @@ mod tests {
     async fn delete_role_gates_and_builtin_rejection() {
         let env = Env::new();
         let owner = owner_session(&env.auth_path);
-        env.call(Some(&owner), "POST", "/api/admin/roles", Some(json!({"slug": "editors", "name": "Editors"})))
-            .await;
+        env.call(
+            Some(&owner),
+            "POST",
+            "/api/admin/roles",
+            Some(json!({"slug": "editors", "name": "Editors"})),
+        )
+        .await;
         let uri = "/api/admin/roles/editors";
 
         let (s, _) = env.call(None, "DELETE", uri, None).await;
@@ -388,11 +488,18 @@ mod tests {
 
         for slug in ["guest", "user", "admin", "owner"] {
             let (s, _) = env
-                .call(Some(&owner), "DELETE", &format!("/api/admin/roles/{slug}"), None)
+                .call(
+                    Some(&owner),
+                    "DELETE",
+                    &format!("/api/admin/roles/{slug}"),
+                    None,
+                )
                 .await;
             assert_eq!(s, StatusCode::BAD_REQUEST, "{slug}");
         }
-        let (s, _) = env.call(Some(&owner), "DELETE", "/api/admin/roles/nope", None).await;
+        let (s, _) = env
+            .call(Some(&owner), "DELETE", "/api/admin/roles/nope", None)
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
@@ -401,7 +508,12 @@ mod tests {
         let env = Env::new();
         let owner = owner_session(&env.auth_path);
         let (_, role) = env
-            .call(Some(&owner), "POST", "/api/admin/roles", Some(json!({"slug": "editors", "name": "Editors"})))
+            .call(
+                Some(&owner),
+                "POST",
+                "/api/admin/roles",
+                Some(json!({"slug": "editors", "name": "Editors"})),
+            )
             .await;
         let bit = 1u32 << role["bit_position"].as_u64().unwrap();
         let holder_cookie = make_role_session(&env.auth_path, "holder", &["editors"]);
@@ -416,22 +528,45 @@ mod tests {
             )
             .await;
         assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
-        let (_, me) = env.call(Some(&holder_cookie), "GET", "/api/auth/me", None).await;
+        let (_, me) = env
+            .call(Some(&holder_cookie), "GET", "/api/auth/me", None)
+            .await;
         assert!(me["role_bits"].as_u64().unwrap() as u32 & bit != 0);
 
-        let (s, b) = env.call(Some(&owner), "DELETE", "/api/admin/roles/editors", None).await;
+        let (s, b) = env
+            .call(Some(&owner), "DELETE", "/api/admin/roles/editors", None)
+            .await;
         assert_eq!(s, StatusCode::OK, "{b}");
-        assert_eq!(b, json!({"slug": "editors", "users_affected": 1, "reorder_mask_cleared": true}));
+        assert_eq!(
+            b,
+            json!({"slug": "editors", "users_affected": 1, "reorder_mask_cleared": true})
+        );
 
         // Holder lost the bit (rows gone), its session is invalid, mask no longer has the bit.
         let conn = database::open_auth_db(&env.auth_path).unwrap();
-        assert_eq!(database::compute_role_bits(&conn, holder_id).unwrap() & bit, 0);
-        assert_eq!(count(&env.auth_path, "SELECT COUNT(*) FROM sessions WHERE user_id = ?1", holder_id), 0);
-        let (s, _) = env.call(Some(&holder_cookie), "GET", "/api/auth/me", None).await;
+        assert_eq!(
+            database::compute_role_bits(&conn, holder_id).unwrap() & bit,
+            0
+        );
+        assert_eq!(
+            count(
+                &env.auth_path,
+                "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
+                holder_id
+            ),
+            0
+        );
+        let (s, _) = env
+            .call(Some(&holder_cookie), "GET", "/api/auth/me", None)
+            .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
-        let (_, settings) = env.call(Some(&owner), "GET", "/api/admin/instance-settings", None).await;
+        let (_, settings) = env
+            .call(Some(&owner), "GET", "/api/admin/instance-settings", None)
+            .await;
         assert_eq!(settings["reorder_children_role_bits"], 12);
-        let (s, _) = env.call(Some(&owner), "DELETE", "/api/admin/roles/editors", None).await;
+        let (s, _) = env
+            .call(Some(&owner), "DELETE", "/api/admin/roles/editors", None)
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         // Unaffected users keep their sessions.
         let (s, _) = env.call(Some(&owner), "GET", "/api/auth/me", None).await;
@@ -456,39 +591,70 @@ mod tests {
         let (s, _) = env.call(None, "PATCH", &patch(&plain), disable()).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
         let guest = guest_session(&env.auth_path);
-        let (s, _) = env.call(Some(&guest), "PATCH", &patch(&plain), disable()).await;
+        let (s, _) = env
+            .call(Some(&guest), "PATCH", &patch(&plain), disable())
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&user), "PATCH", &patch(&plain), disable()).await;
+        let (s, _) = env
+            .call(Some(&user), "PATCH", &patch(&plain), disable())
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&admin), "PATCH", &patch("usr_nope"), disable()).await;
+        let (s, _) = env
+            .call(Some(&admin), "PATCH", &patch("usr_nope"), disable())
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
         // Self (admin and owner): 409. Admin vs owner/admin: 403.
-        let (s, _) = env.call(Some(&admin), "PATCH", &patch(&admin_uid), disable()).await;
+        let (s, _) = env
+            .call(Some(&admin), "PATCH", &patch(&admin_uid), disable())
+            .await;
         assert_eq!(s, StatusCode::CONFLICT);
-        let (s, _) = env.call(Some(&owner), "PATCH", &patch(&owner_uid), disable()).await;
+        let (s, _) = env
+            .call(Some(&owner), "PATCH", &patch(&owner_uid), disable())
+            .await;
         assert_eq!(s, StatusCode::CONFLICT);
         for target in [&owner_uid, &other_admin] {
-            let (s, _) = env.call(Some(&admin), "PATCH", &patch(target), disable()).await;
+            let (s, _) = env
+                .call(Some(&admin), "PATCH", &patch(target), disable())
+                .await;
             assert_eq!(s, StatusCode::FORBIDDEN);
             let (s, _) = env
-                .call(Some(&admin), "PATCH", &patch(target), Some(json!({"status": "active"})))
+                .call(
+                    Some(&admin),
+                    "PATCH",
+                    &patch(target),
+                    Some(json!({"status": "active"})),
+                )
                 .await;
             assert_eq!(s, StatusCode::FORBIDDEN);
         }
 
         // Admin disables/re-enables a plain user; owner may disable an admin.
-        let (s, b) = env.call(Some(&admin), "PATCH", &patch(&plain), disable()).await;
+        let (s, b) = env
+            .call(Some(&admin), "PATCH", &patch(&plain), disable())
+            .await;
         assert_eq!(s, StatusCode::OK, "{b}");
         assert_eq!(b["status"], "disabled");
         let (s, _) = env
-            .call(Some(&admin), "PATCH", &patch(&plain), Some(json!({"status": "active"})))
+            .call(
+                Some(&admin),
+                "PATCH",
+                &patch(&plain),
+                Some(json!({"status": "active"})),
+            )
             .await;
         assert_eq!(s, StatusCode::OK);
-        let (s, _) = env.call(Some(&owner), "PATCH", &patch(&other_admin), disable()).await;
+        let (s, _) = env
+            .call(Some(&owner), "PATCH", &patch(&other_admin), disable())
+            .await;
         assert_eq!(s, StatusCode::OK);
         let (s, _) = env
-            .call(Some(&owner), "PATCH", &patch(&plain), Some(json!({"status": "bogus"})))
+            .call(
+                Some(&owner),
+                "PATCH",
+                &patch(&plain),
+                Some(json!({"status": "bogus"})),
+            )
             .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
     }
@@ -504,42 +670,67 @@ mod tests {
         let plain = env.user_uid("plain", &["user"]);
         let other_admin = env.user_uid("other-admin", &["admin"]);
         let owner_uid = env.user_uid_by_name("testowner");
-        env.call(Some(&owner), "POST", "/api/admin/roles", Some(json!({"slug": "editors", "name": "Editors"})))
-            .await;
+        env.call(
+            Some(&owner),
+            "POST",
+            "/api/admin/roles",
+            Some(json!({"slug": "editors", "name": "Editors"})),
+        )
+        .await;
         let uri = |uid: &str| format!("/api/admin/users/{uid}/roles");
         let grant = |slug: &str| Some(json!({"role_slug": slug}));
 
         let (s, _) = env.call(None, "POST", &uri(&plain), grant("editors")).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
         let guest = guest_session(&env.auth_path);
-        let (s, _) = env.call(Some(&guest), "POST", &uri(&plain), grant("editors")).await;
+        let (s, _) = env
+            .call(Some(&guest), "POST", &uri(&plain), grant("editors"))
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&user), "POST", &uri(&plain), grant("editors")).await;
+        let (s, _) = env
+            .call(Some(&user), "POST", &uri(&plain), grant("editors"))
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&admin), "POST", &uri("usr_nope"), grant("editors")).await;
+        let (s, _) = env
+            .call(Some(&admin), "POST", &uri("usr_nope"), grant("editors"))
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         // Unknown slug: 404 (was 500).
-        let (s, _) = env.call(Some(&admin), "POST", &uri(&plain), grant("nope")).await;
+        let (s, _) = env
+            .call(Some(&admin), "POST", &uri(&plain), grant("nope"))
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
-        let (s, _) = env.call(Some(&owner), "POST", &uri(&plain), grant("nope")).await;
+        let (s, _) = env
+            .call(Some(&owner), "POST", &uri(&plain), grant("nope"))
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
         // Admin may grant custom/user roles to plain users but not owner/admin.
-        let (s, _) = env.call(Some(&admin), "POST", &uri(&plain), grant("editors")).await;
+        let (s, _) = env
+            .call(Some(&admin), "POST", &uri(&plain), grant("editors"))
+            .await;
         assert_eq!(s, StatusCode::OK);
         for slug in ["owner", "admin"] {
-            let (s, _) = env.call(Some(&admin), "POST", &uri(&plain), grant(slug)).await;
+            let (s, _) = env
+                .call(Some(&admin), "POST", &uri(&plain), grant(slug))
+                .await;
             assert_eq!(s, StatusCode::FORBIDDEN, "{slug}");
         }
         // Admin vs admin / owner targets: 403.
         for target in [&other_admin, &owner_uid] {
-            let (s, _) = env.call(Some(&admin), "POST", &uri(target), grant("editors")).await;
+            let (s, _) = env
+                .call(Some(&admin), "POST", &uri(target), grant("editors"))
+                .await;
             assert_eq!(s, StatusCode::FORBIDDEN);
         }
         // Owner can grant admin, and manage an admin.
-        let (s, _) = env.call(Some(&owner), "POST", &uri(&plain), grant("admin")).await;
+        let (s, _) = env
+            .call(Some(&owner), "POST", &uri(&plain), grant("admin"))
+            .await;
         assert_eq!(s, StatusCode::OK);
-        let (s, _) = env.call(Some(&owner), "POST", &uri(&other_admin), grant("editors")).await;
+        let (s, _) = env
+            .call(Some(&owner), "POST", &uri(&other_admin), grant("editors"))
+            .await;
         assert_eq!(s, StatusCode::OK);
     }
 
@@ -549,63 +740,106 @@ mod tests {
         let owner = owner_session(&env.auth_path);
         let admin = admin_session(&env.auth_path);
         let user = user_session(&env.auth_path);
-        env.call(Some(&owner), "POST", "/api/admin/roles", Some(json!({"slug": "editors", "name": "Editors"})))
-            .await;
+        env.call(
+            Some(&owner),
+            "POST",
+            "/api/admin/roles",
+            Some(json!({"slug": "editors", "name": "Editors"})),
+        )
+        .await;
         let plain = env.user_uid("plain", &["editors"]);
         let other_admin = env.user_uid("other-admin", &["admin"]);
         let owner_uid = env.user_uid_by_name("testowner");
         let uri = |uid: &str, slug: &str| format!("/api/admin/users/{uid}/roles/{slug}");
 
-        let (s, _) = env.call(None, "DELETE", &uri(&plain, "editors"), None).await;
+        let (s, _) = env
+            .call(None, "DELETE", &uri(&plain, "editors"), None)
+            .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
         let guest = guest_session(&env.auth_path);
-        let (s, _) = env.call(Some(&guest), "DELETE", &uri(&plain, "editors"), None).await;
+        let (s, _) = env
+            .call(Some(&guest), "DELETE", &uri(&plain, "editors"), None)
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&user), "DELETE", &uri(&plain, "editors"), None).await;
+        let (s, _) = env
+            .call(Some(&user), "DELETE", &uri(&plain, "editors"), None)
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&admin), "DELETE", &uri("usr_nope", "editors"), None).await;
+        let (s, _) = env
+            .call(Some(&admin), "DELETE", &uri("usr_nope", "editors"), None)
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         // Unknown slug: 404 (was 500).
-        let (s, _) = env.call(Some(&admin), "DELETE", &uri(&plain, "nope"), None).await;
+        let (s, _) = env
+            .call(Some(&admin), "DELETE", &uri(&plain, "nope"), None)
+            .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
         // Admin vs admin / owner target: 403; admin cannot remove owner/admin from anyone.
         for target in [&other_admin, &owner_uid] {
-            let (s, _) = env.call(Some(&admin), "DELETE", &uri(target, "editors"), None).await;
+            let (s, _) = env
+                .call(Some(&admin), "DELETE", &uri(target, "editors"), None)
+                .await;
             assert_eq!(s, StatusCode::FORBIDDEN);
         }
-        let (s, _) = env.call(Some(&admin), "DELETE", &uri(&plain, "admin"), None).await;
+        let (s, _) = env
+            .call(Some(&admin), "DELETE", &uri(&plain, "admin"), None)
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let (s, _) = env.call(Some(&admin), "DELETE", &uri(&plain, "owner"), None).await;
+        let (s, _) = env
+            .call(Some(&admin), "DELETE", &uri(&plain, "owner"), None)
+            .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
 
         // Admin removes a custom role from a plain user.
-        let (s, _) = env.call(Some(&admin), "DELETE", &uri(&plain, "editors"), None).await;
+        let (s, _) = env
+            .call(Some(&admin), "DELETE", &uri(&plain, "editors"), None)
+            .await;
         assert_eq!(s, StatusCode::NO_CONTENT);
         // Owner removes admin from an admin.
-        let (s, _) = env.call(Some(&owner), "DELETE", &uri(&other_admin, "admin"), None).await;
+        let (s, _) = env
+            .call(Some(&owner), "DELETE", &uri(&other_admin, "admin"), None)
+            .await;
         assert_eq!(s, StatusCode::NO_CONTENT);
 
         // Owner removing owner from the last owner: 409 (was 500).
-        let (s, b) = env.call(Some(&owner), "DELETE", &uri(&owner_uid, "owner"), None).await;
+        let (s, b) = env
+            .call(Some(&owner), "DELETE", &uri(&owner_uid, "owner"), None)
+            .await;
         assert_eq!(s, StatusCode::CONFLICT, "{b}");
         // Removing owner from a non-owner is a harmless no-op, not a 500.
-        let (s, _) = env.call(Some(&owner), "DELETE", &uri(&plain, "owner"), None).await;
+        let (s, _) = env
+            .call(Some(&owner), "DELETE", &uri(&plain, "owner"), None)
+            .await;
         assert_eq!(s, StatusCode::NO_CONTENT);
 
         // With a second owner, removal is allowed; and a *disabled* second owner does not count.
         let second = env.user_uid("owner2", &["owner"]);
         let (s, _) = env
-            .call(Some(&owner), "PATCH", &format!("/api/admin/users/{second}/status"), Some(json!({"status": "disabled"})))
+            .call(
+                Some(&owner),
+                "PATCH",
+                &format!("/api/admin/users/{second}/status"),
+                Some(json!({"status": "disabled"})),
+            )
             .await;
         assert_eq!(s, StatusCode::OK);
-        let (s, _) = env.call(Some(&owner), "DELETE", &uri(&owner_uid, "owner"), None).await;
+        let (s, _) = env
+            .call(Some(&owner), "DELETE", &uri(&owner_uid, "owner"), None)
+            .await;
         assert_eq!(s, StatusCode::CONFLICT);
         let (s, _) = env
-            .call(Some(&owner), "PATCH", &format!("/api/admin/users/{second}/status"), Some(json!({"status": "active"})))
+            .call(
+                Some(&owner),
+                "PATCH",
+                &format!("/api/admin/users/{second}/status"),
+                Some(json!({"status": "active"})),
+            )
             .await;
         assert_eq!(s, StatusCode::OK);
-        let (s, _) = env.call(Some(&owner), "DELETE", &uri(&second, "owner"), None).await;
+        let (s, _) = env
+            .call(Some(&owner), "DELETE", &uri(&second, "owner"), None)
+            .await;
         assert_eq!(s, StatusCode::NO_CONTENT);
     }
 
@@ -615,11 +849,21 @@ mod tests {
         let owner = owner_session(&env.auth_path);
         let second = env.user_uid("owner2", &["owner"]);
         let (s, _) = env
-            .call(Some(&owner), "PATCH", &format!("/api/admin/users/{second}/status"), Some(json!({"status": "disabled"})))
+            .call(
+                Some(&owner),
+                "PATCH",
+                &format!("/api/admin/users/{second}/status"),
+                Some(json!({"status": "disabled"})),
+            )
             .await;
         assert_eq!(s, StatusCode::OK);
         let (s, b) = env
-            .call(Some(&owner), "DELETE", &format!("/api/admin/users/{second}/roles/owner"), None)
+            .call(
+                Some(&owner),
+                "DELETE",
+                &format!("/api/admin/users/{second}/roles/owner"),
+                None,
+            )
             .await;
         assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     }

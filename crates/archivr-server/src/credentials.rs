@@ -23,7 +23,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/auth/sessions/:handle", delete(revoke_session))
         .route("/api/admin/users/:uid/password", post(admin_reset_password))
-        .route("/api/admin/users/:uid/sessions", delete(admin_revoke_sessions))
+        .route(
+            "/api/admin/users/:uid/sessions",
+            delete(admin_revoke_sessions),
+        )
         .route("/api/admin/users/:uid/tokens", get(admin_list_tokens))
         .route(
             "/api/admin/users/:uid/tokens/:token_uid",
@@ -199,7 +202,11 @@ mod tests {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let (registry, _, auth) = make_test_registry(&dir);
-            Env { _dir: dir, registry, auth }
+            Env {
+                _dir: dir,
+                registry,
+                auth,
+            }
         }
 
         /// `who`: a `session=...` cookie string, or `Bearer:<raw>` for a token.
@@ -218,7 +225,9 @@ mod tests {
                 };
             }
             let req = match body {
-                Some(v) => b.header("content-type", "application/json").body(json_body(&v)),
+                Some(v) => b
+                    .header("content-type", "application/json")
+                    .body(json_body(&v)),
                 None => b.body(Body::empty()),
             }
             .unwrap();
@@ -227,7 +236,9 @@ mod tests {
                 .await
                 .unwrap();
             let status = resp.status();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
             let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             (status, value)
         }
@@ -238,12 +249,18 @@ mod tests {
 
         fn user_id(&self, username: &str) -> i64 {
             self.conn()
-                .query_row("SELECT id FROM users WHERE username = ?1", [username], |r| r.get(0))
+                .query_row(
+                    "SELECT id FROM users WHERE username = ?1",
+                    [username],
+                    |r| r.get(0),
+                )
                 .unwrap()
         }
 
         fn user_uid(&self, username: &str) -> String {
-            database::get_user_uid(&self.conn(), self.user_id(username)).unwrap().unwrap()
+            database::get_user_uid(&self.conn(), self.user_id(username))
+                .unwrap()
+                .unwrap()
         }
 
         /// A user with a real argon2 password hash; returns their user_uid.
@@ -277,7 +294,9 @@ mod tests {
 
     fn token_uid_of(env: &Env, username: &str) -> String {
         let id = env.user_id(username);
-        database::list_user_tokens(&env.conn(), id).unwrap()[0].token_uid.clone()
+        database::list_user_tokens(&env.conn(), id).unwrap()[0]
+            .token_uid
+            .clone()
     }
 
     fn handle_of(cookie: &str) -> String {
@@ -294,7 +313,9 @@ mod tests {
         let (st, _) = env.call("GET", "/api/auth/sessions", None, None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-        let (st, body) = env.call("GET", "/api/auth/sessions", Some(&owner), None).await;
+        let (st, body) = env
+            .call("GET", "/api/auth/sessions", Some(&owner), None)
+            .await;
         assert_eq!(st, StatusCode::OK);
         let rows = body.as_array().unwrap();
         assert_eq!(rows.len(), 2);
@@ -331,12 +352,26 @@ mod tests {
         // Bearer request: no row is "current".
         let tok = make_api_token(&env.auth, "testowner", None, "full");
         let (st, body) = env
-            .call("GET", "/api/auth/sessions", Some(&format!("Bearer:{tok}")), None)
+            .call(
+                "GET",
+                "/api/auth/sessions",
+                Some(&format!("Bearer:{tok}")),
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::OK);
-        assert!(body.as_array().unwrap().iter().all(|r| r["current"] == false));
+        assert!(
+            body.as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["current"] == false)
+        );
         for cookie in [&owner, &second] {
-            assert!(!body.to_string().contains(cookie.strip_prefix("session=").unwrap()));
+            assert!(
+                !body
+                    .to_string()
+                    .contains(cookie.strip_prefix("session=").unwrap())
+            );
         }
     }
 
@@ -345,7 +380,9 @@ mod tests {
         let env = Env::new();
         let owner = owner_session(&env.auth);
         let user = user_session(&env.auth);
-        let (_, body) = env.call("GET", "/api/auth/sessions", Some(&user), None).await;
+        let (_, body) = env
+            .call("GET", "/api/auth/sessions", Some(&user), None)
+            .await;
         assert_eq!(body.as_array().unwrap().len(), 1);
         assert_eq!(body[0]["session_handle"], handle_of(&user));
         assert!(!body.to_string().contains(&handle_of(&owner)));
@@ -362,7 +399,10 @@ mod tests {
         let (st, _) = env.call("DELETE", &uri(&other), None, None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         // Another user's handle, and an unknown one: 404, nothing deleted.
-        for u in [uri(&user), "/api/auth/sessions/0000000000000000".to_string()] {
+        for u in [
+            uri(&user),
+            "/api/auth/sessions/0000000000000000".to_string(),
+        ] {
             let (st, _) = env.call("DELETE", &u, Some(&owner), None).await;
             assert_eq!(st, StatusCode::NOT_FOUND);
         }
@@ -391,7 +431,9 @@ mod tests {
 
         let (st, _) = env.call("DELETE", "/api/auth/sessions", None, None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
-        let (st, body) = env.call("DELETE", "/api/auth/sessions", Some(&owner), None).await;
+        let (st, body) = env
+            .call("DELETE", "/api/auth/sessions", Some(&owner), None)
+            .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(body, json!({"revoked": 2}));
         assert!(env.session_alive(&owner) && !env.session_alive(&a) && !env.session_alive(&b));
@@ -399,7 +441,12 @@ mod tests {
 
         let tok = make_api_token(&env.auth, "testowner", None, "full");
         let (st, body) = env
-            .call("DELETE", "/api/auth/sessions", Some(&format!("Bearer:{tok}")), None)
+            .call(
+                "DELETE",
+                "/api/auth/sessions",
+                Some(&format!("Bearer:{tok}")),
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(body, json!({"revoked": 1}));
@@ -424,10 +471,14 @@ mod tests {
         let (st, _) = env.call(method, &uri(&target), None, body.clone()).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED, "guest");
         for (who, name) in [(&user, "user"), (&guest, "guest-role")] {
-            let (st, _) = env.call(method, &uri(&target), Some(who), body.clone()).await;
+            let (st, _) = env
+                .call(method, &uri(&target), Some(who), body.clone())
+                .await;
             assert_eq!(st, StatusCode::FORBIDDEN, "{name}");
         }
-        let (st, _) = env.call(method, &uri("usr_nope"), Some(&admin), body.clone()).await;
+        let (st, _) = env
+            .call(method, &uri("usr_nope"), Some(&admin), body.clone())
+            .await;
         assert_eq!(st, StatusCode::NOT_FOUND, "unknown target");
         // Admin vs owner and admin vs another admin: 403.
         for t in ["testowner", "admin2"] {
@@ -455,7 +506,10 @@ mod tests {
         let admin = env.new_session("test-admin");
         let target = env.user_uid("test-user");
         let uri = format!("/api/admin/users/{target}/password");
-        for bad in [json!({"new_password": "short"}), json!({"new_password": "        "})] {
+        for bad in [
+            json!({"new_password": "short"}),
+            json!({"new_password": "        "}),
+        ] {
             let (st, _) = env.call("POST", &uri, Some(&admin), Some(bad)).await;
             assert_eq!(st, StatusCode::BAD_REQUEST);
         }
@@ -484,12 +538,22 @@ mod tests {
 
         // Without revoke_tokens: sessions die, tokens survive.
         let (st, v) = env
-            .call("POST", &pw_uri, Some(&admin), Some(json!({"new_password": "brand-new-pw"})))
+            .call(
+                "POST",
+                &pw_uri,
+                Some(&admin),
+                Some(json!({"new_password": "brand-new-pw"})),
+            )
             .await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(v, json!({"user_uid": uid, "sessions_revoked": 1, "tokens_revoked": 0}));
+        assert_eq!(
+            v,
+            json!({"user_uid": uid, "sessions_revoked": 1, "tokens_revoked": 0})
+        );
         assert!(!env.session_alive(&old_session));
-        let (st, _) = env.call("GET", "/api/auth/me", Some(&old_session), None).await;
+        let (st, _) = env
+            .call("GET", "/api/auth/me", Some(&old_session), None)
+            .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         let bearer = format!("Bearer:{tok}");
         let (st, _) = env.call("GET", "/api/auth/me", Some(&bearer), None).await;
@@ -528,7 +592,12 @@ mod tests {
         let target = env.user_uid("test-user");
         let s1 = env.new_session("test-user");
         let (st, v) = env
-            .call("DELETE", &format!("/api/admin/users/{target}/sessions"), Some(&admin), None)
+            .call(
+                "DELETE",
+                &format!("/api/admin/users/{target}/sessions"),
+                Some(&admin),
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::OK);
         assert!(v["revoked"].as_u64().unwrap() >= 2, "{v}");
@@ -542,18 +611,34 @@ mod tests {
         make_api_token(&env.auth, "test-user", None, "read");
         let target = env.user_uid("test-user");
         let (st, v) = env
-            .call("GET", &format!("/api/admin/users/{target}/tokens"), Some(&admin), None)
+            .call(
+                "GET",
+                &format!("/api/admin/users/{target}/tokens"),
+                Some(&admin),
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::OK);
         let rows = v.as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        let keys: std::collections::BTreeSet<_> =
-            rows[0].as_object().unwrap().keys().map(String::as_str).collect();
+        let keys: std::collections::BTreeSet<_> = rows[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert_eq!(
             keys,
-            ["created_at", "expires_at", "last_used_at", "name", "scope", "token_uid"]
-                .into_iter()
-                .collect()
+            [
+                "created_at",
+                "expires_at",
+                "last_used_at",
+                "name",
+                "scope",
+                "token_uid"
+            ]
+            .into_iter()
+            .collect()
         );
         assert_eq!(rows[0]["scope"], "read");
         assert!(!v.to_string().contains("token_hash"));
@@ -561,7 +646,12 @@ mod tests {
         let owner = owner_session(&env.auth);
         let me = env.user_uid("testowner");
         let (st, _) = env
-            .call("GET", &format!("/api/admin/users/{me}/tokens"), Some(&owner), None)
+            .call(
+                "GET",
+                &format!("/api/admin/users/{me}/tokens"),
+                Some(&owner),
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::OK);
     }
@@ -579,27 +669,44 @@ mod tests {
         let other_tok = token_uid_of(&env, "other");
         let uri = |u: &str, t: &str| format!("/api/admin/users/{u}/tokens/{t}");
 
-        let (st, _) = env.call("DELETE", &uri(&target, &tok_uid), None, None).await;
+        let (st, _) = env
+            .call("DELETE", &uri(&target, &tok_uid), None, None)
+            .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
-        let (st, _) = env.call("DELETE", &uri(&target, &tok_uid), Some(&user), None).await;
+        let (st, _) = env
+            .call("DELETE", &uri(&target, &tok_uid), Some(&user), None)
+            .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        let (st, _) = env.call("DELETE", &uri("usr_nope", &tok_uid), Some(&admin), None).await;
+        let (st, _) = env
+            .call("DELETE", &uri("usr_nope", &tok_uid), Some(&admin), None)
+            .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         // Admin vs owner target: 403.
         let owner_uid = env.user_uid("testowner");
-        let (st, _) = env.call("DELETE", &uri(&owner_uid, &tok_uid), Some(&admin), None).await;
+        let (st, _) = env
+            .call("DELETE", &uri(&owner_uid, &tok_uid), Some(&admin), None)
+            .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
         // A token owned by someone else, or unknown: 404, and it survives.
         for t in [other_tok.as_str(), "tok_nope"] {
-            let (st, _) = env.call("DELETE", &uri(&target, t), Some(&admin), None).await;
+            let (st, _) = env
+                .call("DELETE", &uri(&target, t), Some(&admin), None)
+                .await;
             assert_eq!(st, StatusCode::NOT_FOUND);
         }
-        assert_eq!(database::list_user_tokens(&env.conn(), env.user_id("other")).unwrap().len(), 1);
+        assert_eq!(
+            database::list_user_tokens(&env.conn(), env.user_id("other"))
+                .unwrap()
+                .len(),
+            1
+        );
 
         let bearer = format!("Bearer:{raw}");
         let (st, _) = env.call("GET", "/api/auth/me", Some(&bearer), None).await;
         assert_eq!(st, StatusCode::OK);
-        let (st, _) = env.call("DELETE", &uri(&target, &tok_uid), Some(&admin), None).await;
+        let (st, _) = env
+            .call("DELETE", &uri(&target, &tok_uid), Some(&admin), None)
+            .await;
         assert_eq!(st, StatusCode::NO_CONTENT);
         let (st, _) = env.call("GET", "/api/auth/me", Some(&bearer), None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
@@ -618,7 +725,12 @@ mod tests {
 
         // Omitted options keep the old behaviour (full, never expires).
         let (st, v) = env
-            .call("POST", "/api/auth/tokens", Some(&owner), Some(json!({"name": "plain"})))
+            .call(
+                "POST",
+                "/api/auth/tokens",
+                Some(&owner),
+                Some(json!({"name": "plain"})),
+            )
             .await;
         assert_eq!(st, StatusCode::CREATED);
         assert_eq!(v["scope"], "full");
@@ -658,12 +770,21 @@ mod tests {
             .await;
         assert_eq!(st, StatusCode::OK);
 
-        let (st, list) = env.call("GET", "/api/auth/tokens", Some(&owner), None).await;
+        let (st, list) = env
+            .call("GET", "/api/auth/tokens", Some(&owner), None)
+            .await;
         assert_eq!(st, StatusCode::OK);
         let rows = list.as_array().unwrap();
         assert_eq!(rows.len(), 2);
         for r in rows {
-            for k in ["token_uid", "name", "created_at", "last_used_at", "expires_at", "scope"] {
+            for k in [
+                "token_uid",
+                "name",
+                "created_at",
+                "last_used_at",
+                "expires_at",
+                "scope",
+            ] {
                 assert!(r.get(k).is_some(), "missing {k}");
             }
         }
@@ -676,7 +797,12 @@ mod tests {
         let past = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
         let expired = make_api_token(&env.auth, "testowner", Some(&past), "full");
         let (st, _) = env
-            .call("GET", "/api/auth/me", Some(&format!("Bearer:{expired}")), None)
+            .call(
+                "GET",
+                "/api/auth/me",
+                Some(&format!("Bearer:{expired}")),
+                None,
+            )
             .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         let future = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
@@ -706,7 +832,11 @@ mod tests {
         env.call("GET", "/api/auth/me", Some(&bearer), None).await;
         let first = last_used(&env).expect("last_used_at set after a Bearer call");
         env.call("GET", "/api/auth/me", Some(&bearer), None).await;
-        assert_eq!(last_used(&env).unwrap(), first, "second call within 60s is throttled");
+        assert_eq!(
+            last_used(&env).unwrap(),
+            first,
+            "second call within 60s is throttled"
+        );
         // After 60s it is refreshed.
         let old = (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339();
         env.conn()
@@ -716,7 +846,9 @@ mod tests {
         assert_ne!(last_used(&env).unwrap(), old);
         // Visible via T2.
         let owner = owner_session(&env.auth);
-        let (_, list) = env.call("GET", "/api/auth/tokens", Some(&owner), None).await;
+        let (_, list) = env
+            .call("GET", "/api/auth/tokens", Some(&owner), None)
+            .await;
         assert!(list[0]["last_used_at"].is_string());
     }
 
@@ -724,8 +856,14 @@ mod tests {
     async fn read_scope_token_cannot_mutate_but_can_read() {
         let env = Env::new();
         let owner = owner_session(&env.auth);
-        let ro = format!("Bearer:{}", make_api_token(&env.auth, "testowner", None, "read"));
-        let full = format!("Bearer:{}", make_api_token(&env.auth, "testowner", None, "full"));
+        let ro = format!(
+            "Bearer:{}",
+            make_api_token(&env.auth, "testowner", None, "read")
+        );
+        let full = format!(
+            "Bearer:{}",
+            make_api_token(&env.auth, "testowner", None, "full")
+        );
 
         let (st, _) = env.call("GET", "/api/auth/me", Some(&ro), None).await;
         assert_eq!(st, StatusCode::OK);
@@ -733,7 +871,11 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
 
         let attempts = [
-            ("POST", "/api/auth/tokens", Some(json!({"name": "escalate"}))),
+            (
+                "POST",
+                "/api/auth/tokens",
+                Some(json!({"name": "escalate"})),
+            ),
             ("DELETE", "/api/auth/tokens/tok_x", None),
             ("PATCH", "/api/auth/me", Some(json!({"display_name": "x"}))),
             ("DELETE", "/api/auth/sessions", None),
@@ -748,16 +890,28 @@ mod tests {
             assert_eq!(st, StatusCode::FORBIDDEN, "{m} {uri}");
             assert_eq!(v["error"], "read-only token");
         }
-        let (_, list) = env.call("GET", "/api/auth/tokens", Some(&owner), None).await;
+        let (_, list) = env
+            .call("GET", "/api/auth/tokens", Some(&owner), None)
+            .await;
         assert_eq!(list.as_array().unwrap().len(), 2, "no token was created");
 
         // Full tokens and cookie sessions are unaffected.
         let (st, _) = env
-            .call("POST", "/api/auth/tokens", Some(&full), Some(json!({"name": "ok"})))
+            .call(
+                "POST",
+                "/api/auth/tokens",
+                Some(&full),
+                Some(json!({"name": "ok"})),
+            )
             .await;
         assert_eq!(st, StatusCode::CREATED);
         let (st, _) = env
-            .call("POST", "/api/auth/tokens", Some(&owner), Some(json!({"name": "ok2"})))
+            .call(
+                "POST",
+                "/api/auth/tokens",
+                Some(&owner),
+                Some(json!({"name": "ok2"})),
+            )
             .await;
         assert_eq!(st, StatusCode::CREATED);
         // An unauthenticated mutation is still 401, not 403.
@@ -797,13 +951,26 @@ mod tests {
         let patch = |new: &str| json!({"current_password": "old-password", "new_password": new});
 
         let (st, _) = env
-            .call("PATCH", "/api/auth/me", Some(&current), Some(patch("short")))
+            .call(
+                "PATCH",
+                "/api/auth/me",
+                Some(&current),
+                Some(patch("short")),
+            )
             .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
-        assert!(env.session_alive(&other), "rejected change must not touch sessions");
+        assert!(
+            env.session_alive(&other),
+            "rejected change must not touch sessions"
+        );
 
         let (st, _) = env
-            .call("PATCH", "/api/auth/me", Some(&current), Some(patch("new-password-1")))
+            .call(
+                "PATCH",
+                "/api/auth/me",
+                Some(&current),
+                Some(patch("new-password-1")),
+            )
             .await;
         assert_eq!(st, StatusCode::NO_CONTENT);
         assert!(env.session_alive(&current));

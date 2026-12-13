@@ -124,7 +124,10 @@ fn run_scraper_staged(
     let credentials_file: PathBuf;
     let has_twitter_cookies = cookies.contains_key("ct0") && cookies.contains_key("auth_token");
     if has_twitter_cookies {
-        let cf = store_path.join("temp").join(timestamp).join("twitter-creds.txt");
+        let cf = store_path
+            .join("temp")
+            .join(timestamp)
+            .join("twitter-creds.txt");
         let creds_str = cookies
             .iter()
             .map(|(k, v)| format!("{k}={v}"))
@@ -136,13 +139,16 @@ fn run_scraper_staged(
             let mut f = {
                 use std::os::unix::fs::OpenOptionsExt;
                 std::fs::OpenOptions::new()
-                    .write(true).create(true).truncate(true).mode(0o600)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
                     .open(&cf)
                     .context("failed to write twitter credentials file")?
             };
             #[cfg(not(unix))]
-            let mut f = std::fs::File::create(&cf)
-                .context("failed to write twitter credentials file")?;
+            let mut f =
+                std::fs::File::create(&cf).context("failed to write twitter credentials file")?;
             f.write_all(creds_str.as_bytes())
                 .context("failed to write twitter credentials file")?
         }
@@ -168,12 +174,21 @@ fn run_scraper_staged(
     cmd.env("PYTHONDONTWRITEBYTECODE", "1");
     // Run the scraper from staging_dir so relative paths in JSON resolve correctly.
     cmd.current_dir(&staging_dir).arg(&scraper_path);
-    for arg in build_scraper_args(tweet_id, thread, &staging_tweets_dir, &staging_dir, &credentials_file) {
+    for arg in build_scraper_args(
+        tweet_id,
+        thread,
+        &staging_tweets_dir,
+        &staging_dir,
+        &credentials_file,
+    ) {
         cmd.arg(arg);
     }
 
     let spawn_result = cmd.output().with_context(|| {
-        format!("Failed to spawn tweet scraper at {}", scraper_path.display())
+        format!(
+            "Failed to spawn tweet scraper at {}",
+            scraper_path.display()
+        )
     });
     if let Some(cf) = &temp_creds_path {
         let _ = fs::remove_file(cf);
@@ -222,7 +237,9 @@ fn run_scraper_staged(
     let mut relpaths = Vec::with_capacity(staged_jsons.len());
     let mut archived_assets = HashMap::new();
     for staged_path in &staged_jsons {
-        let filename = staged_path.file_name().context("tweet JSON path has no filename")?;
+        let filename = staged_path
+            .file_name()
+            .context("tweet JSON path has no filename")?;
         let dest = output_dir.join(filename);
         let contents = fs::read_to_string(staged_path)?;
         let rewritten = rewrite_json_asset_paths(
@@ -234,8 +251,9 @@ fn run_scraper_staged(
         )?;
 
         if rewritten != contents {
-            fs::write(&dest, rewritten)
-                .with_context(|| format!("failed to write rewritten tweet JSON to {}", dest.display()))?;
+            fs::write(&dest, rewritten).with_context(|| {
+                format!("failed to write rewritten tweet JSON to {}", dest.display())
+            })?;
             let _ = fs::remove_file(staged_path);
         } else {
             fs::rename(staged_path, &dest)
@@ -243,7 +261,9 @@ fn run_scraper_staged(
                     fs::copy(staged_path, &dest).map(|_| ())?;
                     fs::remove_file(staged_path)
                 })
-                .with_context(|| format!("failed to move staged tweet JSON to {}", dest.display()))?;
+                .with_context(|| {
+                    format!("failed to move staged tweet JSON to {}", dest.display())
+                })?;
         }
 
         let filename_str = filename.to_string_lossy();
@@ -269,7 +289,9 @@ pub fn archive(
     cookies: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
-    let root_json = store_path.join("raw_tweets").join(format!("tweet-{tweet_id}.json"));
+    let root_json = store_path
+        .join("raw_tweets")
+        .join(format!("tweet-{tweet_id}.json"));
     if !thread && root_json.exists() {
         // Already present; skip re-download, return the existing file for artifact registration.
         return Ok(vec![format!("raw_tweets/tweet-{tweet_id}.json")]);
@@ -300,7 +322,6 @@ fn cleanup_summary(output_dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-
 
 /// Returns a lazily-compiled regex matching `"avatar_local_path": "..."` in JSON.
 fn avatar_regex() -> &'static Regex {
@@ -338,8 +359,13 @@ fn rewrite_json_asset_paths(
     if has_avatar {
         for captures in avatar_regex().captures_iter(contents) {
             let old_path = &captures[1];
-            let new_path =
-                archive_asset_reference(old_path, output_dir, store_path, "avatar", archived_assets)?;
+            let new_path = archive_asset_reference(
+                old_path,
+                output_dir,
+                store_path,
+                "avatar",
+                archived_assets,
+            )?;
             if old_path != new_path {
                 rewritten = rewritten.replace(
                     &format!(r#""avatar_local_path": "{old_path}""#),
@@ -695,7 +721,13 @@ EOF
         assert!(!output_dir.join("scraping_summary.json").exists());
         assert!(contents.contains(r#""avatar_local_path": "raw/"#));
         assert!(contents.contains(r#""local_path": "raw/"#));
-        assert!(!store_path.join("temp").join("ts").join("tweet_stage").exists());
+        assert!(
+            !store_path
+                .join("temp")
+                .join("ts")
+                .join("tweet_stage")
+                .exists()
+        );
 
         remove_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE");
         remove_test_env("ARCHIVR_TWEET_SCRAPER");

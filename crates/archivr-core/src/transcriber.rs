@@ -268,7 +268,10 @@ pub fn enabled_engine_kinds() -> Vec<&'static str> {
 
 /// Builds an engine configuration for `kind` purely from the environment.
 pub fn transcriber_from_env(kind: &str) -> Result<TranscriberConfig> {
-    let timeout_secs = env_timeout("ARCHIVR_TRANSCRIBE_TIMEOUT", DEFAULT_TRANSCRIBE_TIMEOUT_SECS);
+    let timeout_secs = env_timeout(
+        "ARCHIVR_TRANSCRIBE_TIMEOUT",
+        DEFAULT_TRANSCRIBE_TIMEOUT_SECS,
+    );
     match kind {
         "whisper" => {
             let backend = match env_or("ARCHIVR_WHISPER_BACKEND", "whisper_cpp").trim() {
@@ -286,7 +289,10 @@ pub fn transcriber_from_env(kind: &str) -> Result<TranscriberConfig> {
                 }
                 WhisperBackend::WhisperCpp => resolve_cli(
                     "ARCHIVR_WHISPER_CLI",
-                    &["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"],
+                    &[
+                        "/opt/homebrew/bin/whisper-cli",
+                        "/usr/local/bin/whisper-cli",
+                    ],
                     "whisper-cli",
                 ),
             };
@@ -295,7 +301,9 @@ pub fn transcriber_from_env(kind: &str) -> Result<TranscriberConfig> {
                 executable,
                 model: required_env("ARCHIVR_WHISPER_MODEL")?.trim().to_string(),
                 whisper_backend: backend,
-                languages: parse_language_list(optional_env("ARCHIVR_WHISPER_LANGUAGES").as_deref()),
+                languages: parse_language_list(
+                    optional_env("ARCHIVR_WHISPER_LANGUAGES").as_deref(),
+                ),
                 timeout_secs,
             })
         }
@@ -316,7 +324,9 @@ pub fn transcriber_from_env(kind: &str) -> Result<TranscriberConfig> {
                 &["/opt/homebrew/bin/fermion", "/usr/local/bin/fermion"],
                 "fermion",
             ),
-            model: env_or("ARCHIVR_PHONON2_MODEL", "phonon-2").trim().to_string(),
+            model: env_or("ARCHIVR_PHONON2_MODEL", "phonon-2")
+                .trim()
+                .to_string(),
             whisper_backend: WhisperBackend::Script,
             // English only, regardless of env.
             languages: Some(vec!["en".to_string()]),
@@ -355,7 +365,9 @@ pub fn available_transcribers() -> Vec<TranscriberInfo> {
                 languages: cfg.languages,
             }),
             Err(e) => {
-                eprintln!("warn: transcription engine '{kind}' is enabled but not configured: {e:#}");
+                eprintln!(
+                    "warn: transcription engine '{kind}' is enabled but not configured: {e:#}"
+                );
                 None
             }
         })
@@ -370,7 +382,9 @@ pub fn request_from_env(kind: &str) -> Result<TranscriptionRequest> {
         return Err(unknown_engine_error(&kind));
     }
     if !enabled_engine_kinds().contains(&kind.as_str()) {
-        bail!("transcription engine '{kind}' is not enabled (add it to ARCHIVR_TRANSCRIBE_ENGINES)");
+        bail!(
+            "transcription engine '{kind}' is not enabled (add it to ARCHIVR_TRANSCRIBE_ENGINES)"
+        );
     }
     let cfg = transcriber_from_env(&kind)?;
     Ok(TranscriptionRequest {
@@ -393,8 +407,10 @@ fn language_supported(languages: Option<&[String]>, original_language: Option<&s
 fn remaining_budget(deadline: Instant) -> Result<Duration> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return Err(anyhow::Error::new(crate::process::ProcessTimedOut { secs: 0 })
-            .context("transcription budget exhausted"));
+        return Err(
+            anyhow::Error::new(crate::process::ProcessTimedOut { secs: 0 })
+                .context("transcription budget exhausted"),
+        );
     }
     Ok(left)
 }
@@ -441,8 +457,18 @@ impl Transcriber for WhisperCppTranscriber {
         deadline: Instant,
     ) -> Result<TranscriptOutput> {
         let hint = whisper_language_hint(lang_hint);
-        let args = whisper_cpp_args(&self.0.model, audio_wav, hint.as_deref(), &out_dir.join("transcript"));
-        crate::process::run_with_timeout(&self.0.executable, &args, None, remaining_budget(deadline)?)?;
+        let args = whisper_cpp_args(
+            &self.0.model,
+            audio_wav,
+            hint.as_deref(),
+            &out_dir.join("transcript"),
+        );
+        crate::process::run_with_timeout(
+            &self.0.executable,
+            &args,
+            None,
+            remaining_budget(deadline)?,
+        )?;
         // `-oj` JSON carries the detected language at `result.language`.
         let detected = fs::read_to_string(out_dir.join("transcript.json"))
             .ok()
@@ -471,7 +497,12 @@ impl Transcriber for ScriptTranscriber {
         let vtt_path = out_dir.join("transcript.vtt");
         let hint = whisper_language_hint(lang_hint);
         let args = script_args(audio_wav, &vtt_path, &self.0.model, hint.as_deref());
-        crate::process::run_with_timeout(&self.0.executable, &args, None, remaining_budget(deadline)?)?;
+        crate::process::run_with_timeout(
+            &self.0.executable,
+            &args,
+            None,
+            remaining_budget(deadline)?,
+        )?;
         let detected = fs::read_to_string(out_dir.join("transcript.vtt.lang"))
             .ok()
             .and_then(|raw| safe_language(&raw));
@@ -562,7 +593,12 @@ fn script_args(wav: &Path, out_vtt: &Path, model: &str, lang_hint: Option<&str>)
 }
 
 fn phonon2_args(model: &str, wav: &Path) -> Vec<OsString> {
-    vec!["transcribe".into(), model.into(), wav.into(), "--json".into()]
+    vec![
+        "transcribe".into(),
+        model.into(),
+        wav.into(),
+        "--json".into(),
+    ]
 }
 
 fn ffmpeg_resample_args(input: &Path, out_wav: &Path) -> Vec<OsString> {
@@ -573,7 +609,17 @@ fn ffmpeg_resample_args(input: &Path, out_wav: &Path) -> Vec<OsString> {
     args.push(input.into());
     args.extend(
         [
-            "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
         ]
         .into_iter()
         .map(OsString::from),
@@ -591,7 +637,11 @@ fn whisper_language_hint(original_language: Option<&str>) -> Option<String> {
 
 /// `HH:MM:SS.mmm`; negative or non-finite input clamps to zero.
 fn format_vtt_timestamp(seconds: f64) -> String {
-    let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
     let total_ms = (seconds * 1000.0).round() as u64;
     let (h, rest) = (total_ms / 3_600_000, total_ms % 3_600_000);
     let (m, rest) = (rest / 60_000, rest % 60_000);
@@ -652,10 +702,12 @@ fn phonon_json_to_vtt(json: &str, wav_duration_secs: f64) -> Result<String> {
         .as_object()
         .ok_or_else(|| anyhow!("phonon2 output is not a JSON object"))?;
 
-    let segment_arrays = object
-        .get("segments")
-        .into_iter()
-        .chain(object.iter().filter(|(k, _)| *k != "segments" && *k != "words").map(|(_, v)| v));
+    let segment_arrays = object.get("segments").into_iter().chain(
+        object
+            .iter()
+            .filter(|(k, _)| *k != "segments" && *k != "words")
+            .map(|(_, v)| v),
+    );
     let segments = segment_arrays
         .filter_map(|v| v.as_array())
         .find_map(|items| timed_items(items, &["text", "segment", "transcript"]));
@@ -723,7 +775,11 @@ fn select_audio_source(store_path: &Path, primary: &[database::RoleArtifact]) ->
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
-        let mime = artifact.mime_type.as_deref().unwrap_or("").to_ascii_lowercase();
+        let mime = artifact
+            .mime_type
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let media = AUDIO_EXTENSIONS.contains(&ext.as_str())
             || mime.starts_with("audio/")
             || mime.starts_with("video/");
@@ -826,7 +882,9 @@ fn transcribe_entry_inner(
     }
     let store_path = &paths.store_path;
     if subtitles::usable_subtitle_count(&conn, store_path, info.entry_id)? > 0 {
-        eprintln!("info: transcription {entry_uid}: a usable subtitle track already exists; skipping");
+        eprintln!(
+            "info: transcription {entry_uid}: a usable subtitle track already exists; skipping"
+        );
         return Ok(0);
     }
 
@@ -843,7 +901,9 @@ fn transcribe_entry_inner(
         ));
     }
     if original_language.is_none() && transcriber.supported_languages().is_some() {
-        eprintln!("warn: {kind}: original language unknown for {entry_uid}; assuming it is supported");
+        eprintln!(
+            "warn: {kind}: original language unknown for {entry_uid}; assuming it is supported"
+        );
     }
 
     // 4. Job dir.
@@ -867,7 +927,8 @@ fn transcribe_entry_inner(
                     no_audio_message(label),
                 ));
             };
-            let budget = remaining_budget(deadline).map_err(|e| with_user_message(e, timed_out()))?;
+            let budget =
+                remaining_budget(deadline).map_err(|e| with_user_message(e, timed_out()))?;
             let cookies = capture::resolve_cookies_for_url(cookie_rules, url);
             ytdlp::download_audio_for_transcription(url, store_path, &job_name, &cookies, budget)
                 .map_err(|e| {
@@ -920,7 +981,10 @@ fn transcribe_entry_inner(
         .filter(|raw| !raw.trim().is_empty())
         .ok_or_else(|| {
             with_user_message(
-                anyhow!("{kind} wrote no transcript at {}", output.vtt_path.display()),
+                anyhow!(
+                    "{kind} wrote no transcript at {}",
+                    output.vtt_path.display()
+                ),
                 no_transcript_file_message(label),
             )
         })?;
@@ -1033,7 +1097,9 @@ mod tests {
     }
 
     fn env_guard() -> EnvGuard {
-        let guard = TRANSCRIBE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = TRANSCRIBE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for k in ENV_VARS {
             unsafe { std::env::remove_var(k) };
         }
@@ -1068,7 +1134,9 @@ mod tests {
         let args = whisper_cpp_args("M", Path::new("W"), Some("de"), Path::new("P"));
         assert_eq!(
             args,
-            os(&["-m", "M", "-f", "W", "-l", "de", "-ovtt", "-oj", "-of", "P", "-np"])
+            os(&[
+                "-m", "M", "-f", "W", "-l", "de", "-ovtt", "-oj", "-of", "P", "-np"
+            ])
         );
     }
 
@@ -1080,20 +1148,40 @@ mod tests {
 
     #[test]
     fn whisper_language_hint_only_for_two_letter_bases() {
-        assert_eq!(whisper_language_hint(Some("de-orig")).as_deref(), Some("de"));
+        assert_eq!(
+            whisper_language_hint(Some("de-orig")).as_deref(),
+            Some("de")
+        );
         assert_eq!(whisper_language_hint(Some("en-GB")).as_deref(), Some("en"));
         assert_eq!(whisper_language_hint(Some("yue")), None);
-        assert_eq!(whisper_language_hint(Some("zh-Hans")).as_deref(), Some("zh"));
+        assert_eq!(
+            whisper_language_hint(Some("zh-Hans")).as_deref(),
+            Some("zh")
+        );
         assert_eq!(whisper_language_hint(None), None);
         assert_eq!(whisper_language_hint(Some("x;rm")), None);
     }
 
     #[test]
     fn script_args_follow_contract() {
-        let args = script_args(Path::new("a.wav"), Path::new("t.vtt"), "large-v3", Some("de"));
+        let args = script_args(
+            Path::new("a.wav"),
+            Path::new("t.vtt"),
+            "large-v3",
+            Some("de"),
+        );
         assert_eq!(
             args,
-            os(&["--input", "a.wav", "--output", "t.vtt", "--model", "large-v3", "--language", "de"])
+            os(&[
+                "--input",
+                "a.wav",
+                "--output",
+                "t.vtt",
+                "--model",
+                "large-v3",
+                "--language",
+                "de"
+            ])
         );
         let args = script_args(Path::new("a.wav"), Path::new("t.vtt"), "m", None);
         assert!(!args.contains(&OsString::from("--language")));
@@ -1110,9 +1198,19 @@ mod tests {
     #[test]
     fn ffmpeg_resample_args_are_16k_mono_pcm() {
         let args = ffmpeg_resample_args(Path::new("in.mp4"), Path::new("out.wav"));
-        let joined: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         let joined = joined.join(" ");
-        for needle in ["-map 0:a:0", "-ac 1", "-ar 16000", "-c:a pcm_s16le", "-nostdin", "-i in.mp4"] {
+        for needle in [
+            "-map 0:a:0",
+            "-ac 1",
+            "-ar 16000",
+            "-c:a pcm_s16le",
+            "-nostdin",
+            "-i in.mp4",
+        ] {
             assert!(joined.contains(needle), "{needle} missing in {joined}");
         }
         assert_eq!(args.last().unwrap(), &OsString::from("out.wav"));
@@ -1160,7 +1258,10 @@ mod tests {
     fn enabled_engine_kinds_ignores_unknown_and_duplicates() {
         let _g = env_guard();
         assert!(enabled_engine_kinds().is_empty());
-        set("ARCHIVR_TRANSCRIBE_ENGINES", "Phonon2, bogus, whisper, phonon2");
+        set(
+            "ARCHIVR_TRANSCRIBE_ENGINES",
+            "Phonon2, bogus, whisper, phonon2",
+        );
         assert_eq!(enabled_engine_kinds(), vec!["phonon2", "whisper"]);
     }
 
@@ -1296,7 +1397,10 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_str(PHONON2_SAMPLE_JSON).unwrap();
         value.as_object_mut().unwrap().remove("segments");
         let vtt = phonon_json_to_vtt(&value.to_string(), 6.545).unwrap();
-        assert!(vtt.contains("00:00:00.000 --> 00:00:01.200\nHello World. This\n"), "{vtt}");
+        assert!(
+            vtt.contains("00:00:00.000 --> 00:00:01.200\nHello World. This\n"),
+            "{vtt}"
+        );
     }
 
     #[test]
@@ -1305,7 +1409,10 @@ mod tests {
             "segments":[{"start":0.0,"end":1.5,"text":" Hello world."},{"start":1.5,"end":3.25,"text":"Second & last."}],
             "words":[{"word":"Hello","start":0.0,"end":0.4}]}"#;
         let vtt = phonon_json_to_vtt(json, 3.25).unwrap();
-        assert!(vtt.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHello world.\n"), "{vtt}");
+        assert!(
+            vtt.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHello world.\n"),
+            "{vtt}"
+        );
         assert!(vtt.contains("Second &amp; last."));
         assert_eq!(
             subtitles::subtitle_to_transcript(&vtt),
@@ -1316,19 +1423,31 @@ mod tests {
     #[test]
     fn phonon_json_to_vtt_groups_words_when_no_segments() {
         let words: Vec<String> = (0..20)
-            .map(|i| format!(r#"{{"word":"w{i}","start":{},"end":{}}}"#, i as f64, i as f64 + 0.5))
+            .map(|i| {
+                format!(
+                    r#"{{"word":"w{i}","start":{},"end":{}}}"#,
+                    i as f64,
+                    i as f64 + 0.5
+                )
+            })
             .collect();
         let json = format!(r#"{{"text":"ignored","words":[{}]}}"#, words.join(","));
         let vtt = phonon_json_to_vtt(&json, 20.0).unwrap();
         let cues = vtt.matches(" --> ").count();
         assert_eq!(cues, 3, "{vtt}");
-        assert!(vtt.contains("00:00:00.000 --> 00:00:06.500\nw0 w1 w2 w3 w4 w5 w6\n"), "{vtt}");
+        assert!(
+            vtt.contains("00:00:00.000 --> 00:00:06.500\nw0 w1 w2 w3 w4 w5 w6\n"),
+            "{vtt}"
+        );
     }
 
     #[test]
     fn phonon_json_to_vtt_falls_back_to_single_cue_from_text() {
         let vtt = phonon_json_to_vtt(r#"{"text":"just <text>","model":"phonon-2"}"#, 2.5).unwrap();
-        assert_eq!(vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:02.500\njust &lt;text&gt;\n\n");
+        assert_eq!(
+            vtt,
+            "WEBVTT\n\n00:00:00.000 --> 00:00:02.500\njust &lt;text&gt;\n\n"
+        );
     }
 
     #[test]
@@ -1343,9 +1462,14 @@ mod tests {
         let err = with_user_message(anyhow!("diagnostic /secret/path"), "copy".to_string());
         assert_eq!(transcription_user_message(&err).as_deref(), Some("copy"));
         let wrapped = err.context("outer layer").context("outermost");
-        assert_eq!(transcription_user_message(&wrapped).as_deref(), Some("copy"));
+        assert_eq!(
+            transcription_user_message(&wrapped).as_deref(),
+            Some("copy")
+        );
         assert_eq!(transcription_user_message(&anyhow!("plain")), None);
-        assert!(is_no_transcript_output(&anyhow!("x").context(NoTranscriptOutput).context("y")));
+        assert!(is_no_transcript_output(
+            &anyhow!("x").context(NoTranscriptOutput).context("y")
+        ));
     }
 
     #[test]
@@ -1491,13 +1615,19 @@ mod tests {
             None
         );
         assert_eq!(
-            select_audio_source(store.path(), &[artifact(1, "raw/p.html", Some("text/html"))]),
+            select_audio_source(
+                store.path(),
+                &[artifact(1, "raw/p.html", Some("text/html"))]
+            ),
             None
         );
         assert_eq!(
             select_audio_source(
                 store.path(),
-                &[artifact(1, "raw/missing.m4a", None), artifact(2, "raw/a.mp4", None)]
+                &[
+                    artifact(1, "raw/missing.m4a", None),
+                    artifact(2, "raw/a.mp4", None)
+                ]
             ),
             Some(store.path().join("raw/a.mp4"))
         );
@@ -1510,7 +1640,10 @@ mod tests {
         let (temp, paths, uid, entry_id) = youtube_entry("youtube-test:offline", true);
         let request = stub_request(temp.path(), STUB_WHISPER, 30);
 
-        assert_eq!(transcribe_entry(&paths, &uid, &request, Some("en"), &[]).unwrap(), 1);
+        assert_eq!(
+            transcribe_entry(&paths, &uid, &request, Some("en"), &[]).unwrap(),
+            1
+        );
 
         let rows = subtitle_rows(&paths, entry_id);
         assert_eq!(rows.len(), 1);
@@ -1593,7 +1726,11 @@ mod tests {
         let _g = env_guard();
         let (temp, paths, uid, entry_id) = youtube_entry("youtube-test:offline", true);
         let staged_path = temp.path().join("existing.en.vtt");
-        fs::write(&staged_path, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nexisting words\n").unwrap();
+        fs::write(
+            &staged_path,
+            "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nexisting words\n",
+        )
+        .unwrap();
         let archived = subtitles::archive_staged_subtitles(
             &paths.store_path,
             vec![StagedSubtitle {
@@ -1624,7 +1761,10 @@ mod tests {
                 ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
             },
         };
-        assert_eq!(transcribe_entry(&paths, &uid, &request, None, &[]).unwrap(), 0);
+        assert_eq!(
+            transcribe_entry(&paths, &uid, &request, None, &[]).unwrap(),
+            0
+        );
         assert_eq!(subtitle_rows(&paths, entry_id).len(), 1);
     }
 
@@ -1643,7 +1783,10 @@ mod tests {
             },
         };
         let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
-        assert_eq!(transcription_user_message(&err), Some(no_audio_message("Whisper")));
+        assert_eq!(
+            transcription_user_message(&err),
+            Some(no_audio_message("Whisper"))
+        );
         assert!(no_transcribe_dirs_left(&paths));
     }
 
@@ -1653,8 +1796,11 @@ mod tests {
         let _g = env_guard();
         let (temp, paths, uid, _) = youtube_entry("youtube-test:offline", true);
         let mut request = stub_request(temp.path(), STUB_WHISPER, 30);
-        request.settings.ffmpeg =
-            write_stub_script(temp.path(), "bad-ffmpeg", "#!/bin/sh\necho 'no audio stream' >&2\nexit 1\n");
+        request.settings.ffmpeg = write_stub_script(
+            temp.path(),
+            "bad-ffmpeg",
+            "#!/bin/sh\necho 'no audio stream' >&2\nexit 1\n",
+        );
         let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
@@ -1667,14 +1813,21 @@ mod tests {
         let _g = env_guard();
         let (_temp, paths, uid, _) = youtube_entry("youtube-test:offline", false);
         let request = TranscriptionRequest {
-            transcriber: transcriber_from_config(config("phonon2", Path::new("/nonexistent/fermion"), &["en"])),
+            transcriber: transcriber_from_config(config(
+                "phonon2",
+                Path::new("/nonexistent/fermion"),
+                &["en"],
+            )),
             settings: TranscriptionSettings {
                 ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
             },
         };
         let err = transcribe_entry(&paths, &uid, &request, Some("de-orig"), &[]).unwrap_err();
         let msg = transcription_user_message(&err).unwrap();
-        assert!(msg.contains("Phonon-2") && msg.contains("English") && msg.contains("de-orig"), "{msg}");
+        assert!(
+            msg.contains("Phonon-2") && msg.contains("English") && msg.contains("de-orig"),
+            "{msg}"
+        );
     }
 
     /// In-process engine that records how many jobs ran at once.
@@ -1702,14 +1855,26 @@ mod tests {
         fn supported_languages(&self) -> Option<&[String]> {
             None
         }
-        fn transcribe(&self, _: &Path, _: Option<&str>, out_dir: &Path, _: Instant) -> Result<TranscriptOutput> {
+        fn transcribe(
+            &self,
+            _: &Path,
+            _: Option<&str>,
+            out_dir: &Path,
+            _: Instant,
+        ) -> Result<TranscriptOutput> {
             let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_seen.fetch_max(now, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(200));
             self.active.fetch_sub(1, Ordering::SeqCst);
             let vtt_path = out_dir.join("transcript.vtt");
-            fs::write(&vtt_path, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nprobe words\n")?;
-            Ok(TranscriptOutput { vtt_path, language: None })
+            fs::write(
+                &vtt_path,
+                "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nprobe words\n",
+            )?;
+            Ok(TranscriptOutput {
+                vtt_path,
+                language: None,
+            })
         }
     }
 

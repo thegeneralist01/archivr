@@ -1174,7 +1174,10 @@ pub fn backfill_x_article_titles(paths: &archive::ArchivePaths) -> Result<usize>
         let json = match fs::read_to_string(&json_path) {
             Ok(json) => json,
             Err(e) => {
-                eprintln!("warn: X Article title backfill: skipping entry {}: {e}", c.id);
+                eprintln!(
+                    "warn: X Article title backfill: skipping entry {}: {e}",
+                    c.id
+                );
                 continue;
             }
         };
@@ -2132,8 +2135,10 @@ pub fn perform_capture(
         Ok(meta) => meta.len() as i64,
         Err(e) => {
             let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-            return Err(anyhow::Error::new(e)
-                .context(format!("failed to stat staged file {}", temp_file.display())));
+            return Err(anyhow::Error::new(e).context(format!(
+                "failed to stat staged file {}",
+                temp_file.display()
+            )));
         }
     };
 
@@ -3187,7 +3192,11 @@ mod tests {
         archive::initialize_store_directories(&store_path).unwrap();
         fs::create_dir_all(&archive_path).unwrap();
         fs::write(archive_path.join("name"), "test-archive").unwrap();
-        fs::write(archive_path.join("store_path"), store_path.to_str().unwrap()).unwrap();
+        fs::write(
+            archive_path.join("store_path"),
+            store_path.to_str().unwrap(),
+        )
+        .unwrap();
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
             store_path,
@@ -3199,7 +3208,12 @@ mod tests {
         let unlinked = database::create_capture_job_as(&conn, "test", Some("user_x")).unwrap();
 
         let result = perform_text_capture_for_job(
-            &archive_paths, "Linked", "body", "text/plain", None, Some(&linked),
+            &archive_paths,
+            "Linked",
+            "body",
+            "text/plain",
+            None,
+            Some(&linked),
         )
         .unwrap();
         // The job row was never moved out of `pending` (that is the server's job at the end of
@@ -3210,7 +3224,13 @@ mod tests {
 
         // The plain entry point and an unrelated job are untouched.
         perform_text_capture(&archive_paths, "Plain", "body", "text/plain", None).unwrap();
-        assert_eq!(database::get_capture_job(&conn, &unlinked).unwrap().unwrap().run_uid, None);
+        assert_eq!(
+            database::get_capture_job(&conn, &unlinked)
+                .unwrap()
+                .unwrap()
+                .run_uid,
+            None
+        );
 
         // Linking is once-only: a later run never overwrites the first one.
         database::link_capture_job_run(&conn, &linked, "run_other").unwrap();
@@ -3283,7 +3303,11 @@ mod tests {
         archive::initialize_store_directories(&store_path).unwrap();
         fs::create_dir_all(&archive_path).unwrap();
         fs::write(archive_path.join("name"), "test-archive").unwrap();
-        fs::write(archive_path.join("store_path"), store_path.to_str().unwrap()).unwrap();
+        fs::write(
+            archive_path.join("store_path"),
+            store_path.to_str().unwrap(),
+        )
+        .unwrap();
 
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
@@ -3312,7 +3336,10 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(fs::read(store_path.join(raw_relpath)).unwrap(), body.as_bytes());
+        assert_eq!(
+            fs::read(store_path.join(raw_relpath)).unwrap(),
+            body.as_bytes()
+        );
 
         let _ = fs::remove_dir_all(&base_path);
     }
@@ -3331,7 +3358,11 @@ mod tests {
         archive::initialize_store_directories(&store_path).unwrap();
         fs::create_dir_all(&archive_path).unwrap();
         fs::write(archive_path.join("name"), "test-archive").unwrap();
-        fs::write(archive_path.join("store_path"), store_path.to_str().unwrap()).unwrap();
+        fs::write(
+            archive_path.join("store_path"),
+            store_path.to_str().unwrap(),
+        )
+        .unwrap();
 
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
@@ -3345,7 +3376,8 @@ mod tests {
 
         let conn = database::open_or_initialize(&archive_path).unwrap();
         let default_coll_id = database::ensure_default_collection(&conn).unwrap();
-        let entries = archive::list_entries_for_collection(&conn, default_coll_id, 0xFFFFFFFF).unwrap();
+        let entries =
+            archive::list_entries_for_collection(&conn, default_coll_id, 0xFFFFFFFF).unwrap();
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|entry| entry.original_url.is_none()));
 
@@ -3402,10 +3434,12 @@ mod tests {
 
         let result = perform_text_capture(&archive_paths, "", "Some body", "text/plain", None);
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("title must not be empty"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("title must not be empty")
+        );
 
         // Clean up
         let _ = fs::remove_dir_all(&base_path);
@@ -3422,7 +3456,11 @@ mod tests {
         archive::initialize_store_directories(&store_path).unwrap();
         fs::create_dir_all(&archive_path).unwrap();
         fs::write(archive_path.join("name"), "test-archive").unwrap();
-        fs::write(archive_path.join("store_path"), store_path.to_str().unwrap()).unwrap();
+        fs::write(
+            archive_path.join("store_path"),
+            store_path.to_str().unwrap(),
+        )
+        .unwrap();
         let archive_paths = ArchivePaths {
             archive_path,
             store_path,
@@ -3441,7 +3479,10 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("title must not exceed 500 characters"));
+        assert!(
+            err.to_string()
+                .contains("title must not exceed 500 characters")
+        );
 
         let _ = fs::remove_dir_all(&base_path);
     }
@@ -3474,10 +3515,12 @@ mod tests {
 
         let result = perform_text_capture(&archive_paths, "Some Title", "", "text/plain", None);
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("body must not be empty"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("body must not be empty")
+        );
 
         // Clean up
         let _ = fs::remove_dir_all(&base_path);
@@ -3511,10 +3554,12 @@ mod tests {
 
         let result = perform_text_capture(&archive_paths, "Title", "Body", "text/html", None);
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("unsupported MIME type"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported MIME type")
+        );
 
         // Clean up
         let _ = fs::remove_dir_all(&base_path);
@@ -3925,7 +3970,14 @@ mod tests {
             let user_id = database::ensure_default_user(&conn).unwrap();
             let run = database::create_archive_run(&conn, user_id, 1).unwrap();
             let item = database::create_archive_run_item(
-                &conn, run.id, None, 0, "tweet:555", None, "x", "tweet",
+                &conn,
+                run.id,
+                None,
+                0,
+                "tweet:555",
+                None,
+                "x",
+                "tweet",
             )
             .unwrap();
             let entry = record_tweet_entry(
@@ -4004,8 +4056,7 @@ mod tests {
         #[test]
         fn backfill_skips_missing_raw_json() {
             let f = fixture(ARTICLE_JSON);
-            fs::remove_file(f.paths.store_path.join("raw_tweets").join("tweet-555.json"))
-                .unwrap();
+            fs::remove_file(f.paths.store_path.join("raw_tweets").join("tweet-555.json")).unwrap();
             f.set_title(LEGACY);
             assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 0);
             assert_eq!(f.title(), LEGACY);
@@ -4182,7 +4233,8 @@ mod tests {
 
     #[test]
     fn subtitle_request_only_for_youtube_video_when_enabled() {
-        let meta = r#"{"language":"en","subtitles":{"en":[{"ext":"vtt"}]},"automatic_captions":{}}"#;
+        let meta =
+            r#"{"language":"en","subtitles":{"en":[{"ext":"vtt"}]},"automatic_captions":{}}"#;
         let enabled = CaptureConfig::default();
         let disabled = CaptureConfig {
             download_subtitles: false,

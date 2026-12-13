@@ -1,15 +1,15 @@
 pub mod cookies;
+pub mod deno_install;
+pub mod font_extractor;
+pub mod http;
+pub mod js_runtime;
 pub mod local;
+pub mod metadata;
+pub mod singlefile;
 pub mod store;
+pub mod text;
 pub mod tweets;
 pub mod ytdlp;
-pub mod metadata;
-pub mod http;
-pub mod singlefile;
-pub mod font_extractor;
-pub mod text;
-pub mod js_runtime;
-pub mod deno_install;
 pub mod ytdlp_tools;
 
 /// Env vars are process-global; every core test that sets resolver env vars takes this lock.

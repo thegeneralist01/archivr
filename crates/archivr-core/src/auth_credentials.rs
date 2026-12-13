@@ -232,7 +232,9 @@ mod tests {
         let (s, t) = reset_user_password(&conn, bob, "newhash", false).unwrap();
         assert_eq!((s, t), (1, 0));
         assert_eq!(
-            database::get_user_password_hash(&conn, bob).unwrap().as_deref(),
+            database::get_user_password_hash(&conn, bob)
+                .unwrap()
+                .as_deref(),
             Some("newhash")
         );
         database::create_session(&conn, bob, 2, None).unwrap();
@@ -263,7 +265,10 @@ mod tests {
         database::create_api_token(&conn, bob, "hr", "t", None, "read").unwrap();
         let past = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
         database::create_api_token(&conn, bob, "hx", "t", Some(&past), "read").unwrap();
-        assert_eq!(token_scope_for_hash(&conn, "hr").unwrap().as_deref(), Some("read"));
+        assert_eq!(
+            token_scope_for_hash(&conn, "hr").unwrap().as_deref(),
+            Some("read")
+        );
         assert_eq!(token_scope_for_hash(&conn, "hx").unwrap(), None);
         assert_eq!(token_scope_for_hash(&conn, "nope").unwrap(), None);
     }
@@ -271,9 +276,13 @@ mod tests {
     #[test]
     fn role_slugs_follow_bit_order() {
         let (conn, owner, bob) = setup();
-        assert_eq!(list_user_role_slugs(&conn, owner).unwrap(), ["user", "admin", "owner"]);
+        assert_eq!(
+            list_user_role_slugs(&conn, owner).unwrap(),
+            ["user", "admin", "owner"]
+        );
         assert_eq!(list_user_role_slugs(&conn, bob).unwrap(), ["user"]);
-        conn.execute("DELETE FROM user_roles WHERE user_id = ?1", [bob]).unwrap();
+        conn.execute("DELETE FROM user_roles WHERE user_id = ?1", [bob])
+            .unwrap();
         assert_eq!(list_user_role_slugs(&conn, bob).unwrap(), ["guest"]);
     }
 }

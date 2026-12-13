@@ -1,6 +1,6 @@
 use anyhow::Result;
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use regex::Regex;
 use std::{fs, path::Path};
 
@@ -32,9 +32,8 @@ pub fn extract_and_rewrite(
     // Matches: url(data:font/MIME;base64,DATA) or url("data:font/MIME;base64,DATA")
     // Also matches data:application/font-... for older MIME types.
     // Group 2 captures the full MIME type (e.g. "font/woff2"), group 3 the base64 payload.
-    let re = Regex::new(
-        r#"url\("?(data:((?:font|application)/[^;]+);base64,([A-Za-z0-9+/=]+))"?\)"#,
-    )?;
+    let re =
+        Regex::new(r#"url\("?(data:((?:font|application)/[^;]+);base64,([A-Za-z0-9+/=]+))"?\)"#)?;
 
     let mut fonts = Vec::new();
     let rewritten = re.replace_all(html, |caps: &regex::Captures| {
@@ -87,9 +86,9 @@ fn font_raw_relpath(sha256: &str, ext: &str) -> String {
 fn mime_to_ext(mime: &str) -> Option<&'static str> {
     match mime {
         "font/woff2" | "application/font-woff2" => Some(".woff2"),
-        "font/woff"  | "application/font-woff"  => Some(".woff"),
-        "font/ttf"   | "font/truetype" | "application/x-font-truetype" => Some(".ttf"),
-        "font/otf"   | "font/opentype" | "application/x-font-opentype" => Some(".otf"),
+        "font/woff" | "application/font-woff" => Some(".woff"),
+        "font/ttf" | "font/truetype" | "application/x-font-truetype" => Some(".ttf"),
+        "font/otf" | "font/opentype" | "application/x-font-opentype" => Some(".otf"),
         _ => None,
     }
 }
@@ -120,7 +119,10 @@ mod tests {
         assert_eq!(font.ext, ".woff2");
         assert_eq!(font.byte_size, b"WOFF2FAKEDATA".len() as i64);
         assert!(!font.sha256.is_empty());
-        assert!(!rewritten.contains("data:font"), "data URL must be gone from HTML");
+        assert!(
+            !rewritten.contains("data:font"),
+            "data URL must be gone from HTML"
+        );
         assert!(
             rewritten.contains(&format!("/api/archives/myarchive/blobs/{}", font.sha256)),
             "rewritten HTML must contain the local API URL"
@@ -178,9 +180,7 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("raw")).unwrap();
 
         let font_b64 = B64.encode(b"TTFDATA");
-        let html = format!(
-            "<style>@font-face{{src:url(data:font/ttf;base64,{font_b64})}}</style>"
-        );
+        let html = format!("<style>@font-face{{src:url(data:font/ttf;base64,{font_b64})}}</style>");
         let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
         assert_eq!(fonts[0].ext, ".ttf");
     }

@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use archivr_core::database;
 use axum::body::Body;
-use axum::{Router, http::{Request, StatusCode}};
+use axum::{
+    Router,
+    http::{Request, StatusCode},
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -14,9 +17,7 @@ use crate::registry::{MountedArchive, ServerRegistry};
 
 /// One archive ("test") + auth DB seeded with owner `testowner`.
 /// Returns `(registry, archive_path, auth_db_path)`.
-pub(crate) fn make_test_registry(
-    dir: &tempfile::TempDir,
-) -> (ServerRegistry, PathBuf, PathBuf) {
+pub(crate) fn make_test_registry(dir: &tempfile::TempDir) -> (ServerRegistry, PathBuf, PathBuf) {
     let paths = archivr_core::archive::initialize_archive(
         dir.path(),
         &dir.path().join("store"),
@@ -111,7 +112,11 @@ pub(crate) fn guest_session(auth_path: &Path) -> String {
     // invalidates the user's sessions, so the session is created afterwards.
     database::remove_role(&conn, user_id, "user").unwrap();
     let bits = database::compute_role_bits(&conn, user_id).unwrap();
-    assert_eq!(bits, auth::ROLE_GUEST, "guest_session must hold only the guest role");
+    assert_eq!(
+        bits,
+        auth::ROLE_GUEST,
+        "guest_session must hold only the guest role"
+    );
     format!(
         "session={}",
         database::create_session(&conn, user_id, bits, None).unwrap()
@@ -159,7 +164,6 @@ pub(crate) async fn body_json(response: axum::response::Response) -> serde_json:
 pub(crate) fn json_body(payload: &serde_json::Value) -> Body {
     Body::from(serde_json::to_vec(payload).unwrap())
 }
-
 
 // ---- HTTP fixture shared by router-level tests ----
 
@@ -259,7 +263,6 @@ pub(crate) async fn text_capture(f: &Fixture, cookie: &str, title: &str) -> Stri
     job_uid
 }
 
-
 /// Sends `method uri` with an optional session cookie and optional JSON body; returns the
 /// status and the raw response bytes (artifacts and blobs are not JSON).
 pub(crate) async fn send(
@@ -280,9 +283,15 @@ pub(crate) async fn send(
         }
         None => Body::empty(),
     };
-    let resp = router.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let resp = router
+        .clone()
+        .oneshot(req.body(body).unwrap())
+        .await
+        .unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     (status, bytes.to_vec())
 }
 
@@ -295,7 +304,10 @@ pub(crate) async fn send_json(
     payload: Option<&Value>,
 ) -> (StatusCode, Value) {
     let (status, bytes) = send(router, method, uri, cookie, payload).await;
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 #[cfg(test)]
@@ -337,7 +349,10 @@ mod tests {
         for (cookie, role_bit) in [(owner, 8u64), (admin, 4), (user, 2), (guest, 1)] {
             let (status, body) = me(Some(cookie), None).await;
             assert_eq!(status, StatusCode::OK);
-            assert!(body["role_bits"].as_u64().unwrap() & role_bit != 0, "{body}");
+            assert!(
+                body["role_bits"].as_u64().unwrap() & role_bit != 0,
+                "{body}"
+            );
         }
         let (status, body) = me(None, Some(token)).await;
         assert_eq!(status, StatusCode::OK);
@@ -368,14 +383,30 @@ mod tests {
     #[tokio::test]
     async fn merge_adds_new_methods_to_an_existing_path() {
         use axum::routing::{delete, get, post};
-        let base = axum::Router::new().route("/api/auth/tokens", get(|| async { "list" }).post(|| async { "create" }));
+        let base = axum::Router::new().route(
+            "/api/auth/tokens",
+            get(|| async { "list" }).post(|| async { "create" }),
+        );
         // A merged router adding DELETE (a new method) on the same path: fine.
-        let extra = axum::Router::new().route("/api/auth/tokens", delete(|| async { "revoke-all" }));
+        let extra =
+            axum::Router::new().route("/api/auth/tokens", delete(|| async { "revoke-all" }));
         let merged = base.merge(extra);
-        assert_eq!(status_of(merged.clone(), "GET", "/api/auth/tokens").await, StatusCode::OK);
-        assert_eq!(status_of(merged.clone(), "POST", "/api/auth/tokens").await, StatusCode::OK);
-        assert_eq!(status_of(merged.clone(), "DELETE", "/api/auth/tokens").await, StatusCode::OK);
-        assert_eq!(status_of(merged, "PUT", "/api/auth/tokens").await, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            status_of(merged.clone(), "GET", "/api/auth/tokens").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status_of(merged.clone(), "POST", "/api/auth/tokens").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status_of(merged.clone(), "DELETE", "/api/auth/tokens").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status_of(merged, "PUT", "/api/auth/tokens").await,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
         // Same for routes registered by two merged routers on one new path.
         let a = axum::Router::new().route("/x", get(|| async { "a" }));
         let b = axum::Router::new().route("/x", post(|| async { "b" }));

@@ -154,7 +154,11 @@ mod tests {
         assert!(delete_user(&mut conn, grantor).unwrap());
         assert!(database::get_user_uid(&conn, grantor).unwrap().is_none());
         let sessions: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sessions WHERE user_id = ?1", [grantor], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
+                [grantor],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(sessions, 0);
         // The grantee keeps the role; only the attribution is cleared.
@@ -175,12 +179,17 @@ mod tests {
     fn rename_role_only_touches_custom_roles() {
         let conn = auth_conn();
         database::create_custom_role(&conn, "editors", "Editors").unwrap();
-        let renamed = rename_role(&conn, "editors", "Chief Editors").unwrap().unwrap();
+        let renamed = rename_role(&conn, "editors", "Chief Editors")
+            .unwrap()
+            .unwrap();
         assert_eq!(renamed.slug, "editors");
         assert_eq!(renamed.name, "Chief Editors");
         assert!(rename_role(&conn, "admin", "Boss").unwrap().is_none());
         assert!(rename_role(&conn, "nope", "x").unwrap().is_none());
-        assert_eq!(get_role_by_slug(&conn, "admin").unwrap().unwrap().name, "Admin");
+        assert_eq!(
+            get_role_by_slug(&conn, "admin").unwrap().unwrap().name,
+            "Admin"
+        );
     }
 
     #[test]
@@ -197,14 +206,26 @@ mod tests {
         database::update_instance_settings(&conn, &settings).unwrap();
 
         let out = delete_custom_role(&mut conn, "editors").unwrap().unwrap();
-        assert_eq!(out, RoleDeletion { users_affected: 1, reorder_mask_cleared: true });
+        assert_eq!(
+            out,
+            RoleDeletion {
+                users_affected: 1,
+                reorder_mask_cleared: true
+            }
+        );
         assert!(get_role_by_slug(&conn, "editors").unwrap().is_none());
         assert_eq!(database::compute_role_bits(&conn, holder).unwrap() & bit, 0);
         let sessions: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sessions WHERE user_id = ?1", [holder], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
+                [holder],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(sessions, 0);
-        let mask = database::get_instance_settings(&conn).unwrap().reorder_children_role_bits;
+        let mask = database::get_instance_settings(&conn)
+            .unwrap()
+            .reorder_children_role_bits;
         assert_eq!(mask & bit, 0);
         assert_eq!(mask, database::DEFAULT_REORDER_CHILDREN_ROLE_BITS);
 

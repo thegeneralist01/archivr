@@ -47,4 +47,3 @@ h2.ax-title{font-size:30px}h3.ax-title{font-size:23px}
 /// `include_credit` is set; omitted entirely otherwise (no Archivr mention).
 pub(crate) const CREDIT_HTML: &str = r#"<footer class="ax-colophon"><a class="ax-credit" href="https://github.com/thegeneralist01/archivr" rel="noopener">
 <span class="ax-mark" aria-hidden="true">A</span><span>Preserved with <span class="ax-wordmark">archivr</span></span></a></footer>"#;
-

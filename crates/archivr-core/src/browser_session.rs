@@ -72,7 +72,9 @@ impl BrowserSession {
         for (name, value) in &self.cookies {
             if name.is_empty()
                 || name.len() > MAX_COOKIE_NAME_BYTES
-                || name.bytes().any(|b| b < 0x20 || b == 0x7f || b == b' ' || b == b';' || b == b'=')
+                || name
+                    .bytes()
+                    .any(|b| b < 0x20 || b == 0x7f || b == b' ' || b == b';' || b == b'=')
             {
                 let display = truncate_debug(name, 64);
                 return Err(format!(
@@ -124,7 +126,7 @@ impl BrowserSession {
     ///   the session URL.
     pub fn applies_to(&self, locator: &str) -> bool {
         use crate::{
-            capture::{determine_source, expand_shorthand_to_url, Source},
+            capture::{Source, determine_source, expand_shorthand_to_url},
             downloader::cookies::domain_from_url,
         };
 
@@ -310,7 +312,8 @@ mod tests {
     #[test]
     fn validate_accepts_realistic_map() {
         let mut s = make_session("https://example.com/");
-        s.cookies.insert("session_id".to_string(), "abc123xyz".to_string());
+        s.cookies
+            .insert("session_id".to_string(), "abc123xyz".to_string());
         s.cookies.insert("theme".to_string(), "dark".to_string());
         s.local_storage.insert("pref".to_string(), "1".to_string());
         assert!(s.validate().is_ok());
@@ -325,7 +328,8 @@ mod tests {
         base.insert("other".to_string(), "kept".to_string());
 
         let mut s = make_session("https://example.com/");
-        s.cookies.insert("session".to_string(), "new_value".to_string());
+        s.cookies
+            .insert("session".to_string(), "new_value".to_string());
 
         let merged = merge_cookies(base, Some(&s));
         assert_eq!(merged["session"], "new_value");
@@ -350,7 +354,13 @@ mod tests {
         s.local_storage
             .insert("key".to_string(), "stored_secret".to_string());
         let repr = format!("{s:?}");
-        assert!(!repr.contains("super_secret_token"), "value leaked in Debug: {repr}");
-        assert!(!repr.contains("stored_secret"), "value leaked in Debug: {repr}");
+        assert!(
+            !repr.contains("super_secret_token"),
+            "value leaked in Debug: {repr}"
+        );
+        assert!(
+            !repr.contains("stored_secret"),
+            "value leaked in Debug: {repr}"
+        );
     }
 }

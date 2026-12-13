@@ -31,7 +31,11 @@ struct Fixture {
 /// (a child forked by a parallel test may still hold our write fd, rust-lang/rust#114554).
 fn write_stub(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}")).unwrap();
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}"),
+    )
+    .unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     for _ in 0..200 {
         match Command::new(path).arg("--version").output() {
@@ -61,11 +65,23 @@ impl Fixture {
         let codex = dir.path().join("fake-codex");
         write_stub(
             &codex,
-            &format!("cat >/dev/null\necho codex >> '{}'\necho 'codex down' >&2\nexit 1\n", calls.display()),
+            &format!(
+                "cat >/dev/null\necho codex >> '{}'\necho 'codex down' >&2\nexit 1\n",
+                calls.display()
+            ),
         );
-        let fixture = Self { dir, calls, claude, codex };
+        let fixture = Self {
+            dir,
+            calls,
+            claude,
+            codex,
+        };
         let init = fixture.archivr(&["init", "--name", "cli-test", "."], &[]);
-        assert!(init.status.success(), "init: {}", String::from_utf8_lossy(&init.stderr));
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
         fixture
     }
 
@@ -106,7 +122,8 @@ impl Fixture {
     }
 
     fn thread_title(&self, id: &str) -> Option<String> {
-        let conn = rusqlite::Connection::open(self.dir.path().join(".archivr/archivr.sqlite")).unwrap();
+        let conn =
+            rusqlite::Connection::open(self.dir.path().join(".archivr/archivr.sqlite")).unwrap();
         conn.query_row(
             "SELECT title FROM archived_entries WHERE entity_kind = 'tweet_thread' AND json_extract(source_metadata_json, '$.tweet_id') = ?1",
             [id],
@@ -137,8 +154,16 @@ fn archive_keeps_generic_thread_title_by_default() {
     let (out, title) = f.capture("1001", &[], &[]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(title.as_deref(), Some("Thread by @alice"));
-    assert!(!text(&out.stdout).contains("Titled:"), "{}", text(&out.stdout));
-    assert!(f.calls().is_empty(), "providers must not run when off: {:?}", f.calls());
+    assert!(
+        !text(&out.stdout).contains("Titled:"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        f.calls().is_empty(),
+        "providers must not run when off: {:?}",
+        f.calls()
+    );
 
     // An empty flag overrides an enabling env var.
     let (out, title) = f.capture(
@@ -158,13 +183,23 @@ fn archive_titles_threads_with_first_working_provider_in_order() {
     assert!(first.status.success());
 
     // Env var: codex fails, anthropic has no key (skipped without a call), claude succeeds.
-    let (out, title) =
-        f.capture("2002", &[], &[("ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS", "codex_cli,anthropic_http,claude_cli")]);
+    let (out, title) = f.capture(
+        "2002",
+        &[],
+        &[(
+            "ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS",
+            "codex_cli,anthropic_http,claude_cli",
+        )],
+    );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let expected = "Thread about Migrating a home server to NixOS — @alice";
     assert_eq!(title.as_deref(), Some(expected));
     assert_eq!(f.calls(), ["codex", "claude"]);
-    assert!(text(&out.stdout).contains(&format!("Titled: {expected} (claude_cli)")), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stdout).contains(&format!("Titled: {expected} (claude_cli)")),
+        "{}",
+        text(&out.stdout)
+    );
 
     // The flag wins over the env var and its order is respected: claude first, codex never runs.
     let (out, title) = f.capture(
@@ -183,12 +218,23 @@ fn archive_titles_threads_with_first_working_provider_in_order() {
 #[test]
 fn archive_keeps_generic_title_when_every_provider_fails() {
     let f = Fixture::new();
-    let (out, title) = f.capture("3001", &["--auto-title-providers", "codex_cli,anthropic_http"], &[]);
-    assert!(out.status.success(), "capture must still succeed: {}", text(&out.stderr));
+    let (out, title) = f.capture(
+        "3001",
+        &["--auto-title-providers", "codex_cli,anthropic_http"],
+        &[],
+    );
+    assert!(
+        out.status.success(),
+        "capture must still succeed: {}",
+        text(&out.stderr)
+    );
     assert_eq!(title.as_deref(), Some("Thread by @alice"));
     assert_eq!(f.calls(), ["codex"]);
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("kept capture title: every title provider failed"), "{stderr}");
+    assert!(
+        stderr.contains("kept capture title: every title provider failed"),
+        "{stderr}"
+    );
     assert!(stderr.contains("anthropic_http: unavailable"), "{stderr}");
 }
 
@@ -196,8 +242,19 @@ fn archive_keeps_generic_title_when_every_provider_fails() {
 fn archive_rejects_invalid_provider_lists_before_capturing() {
     let f = Fixture::new();
     for (args, env, needle) in [
-        (vec!["--auto-title-providers", "claude_cli,gemini"], vec![], "unknown summary provider \"gemini\""),
-        (vec![], vec![("ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS", "claude_cli,claude_cli")], "more than once"),
+        (
+            vec!["--auto-title-providers", "claude_cli,gemini"],
+            vec![],
+            "unknown summary provider \"gemini\"",
+        ),
+        (
+            vec![],
+            vec![(
+                "ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS",
+                "claude_cli,claude_cli",
+            )],
+            "more than once",
+        ),
     ] {
         let (out, title) = f.capture("4001", &args, &env);
         assert!(!out.status.success());
@@ -212,13 +269,21 @@ fn archive_leaves_non_thread_captures_alone() {
     let f = Fixture::new();
     // A single tweet (not a thread) keeps its normal capture title and calls no provider.
     std::fs::remove_file(&f.calls).ok();
-    let out = f.archivr(&["archive", "x:5001", "--auto-title-providers", "claude_cli"], &[]);
+    let out = f.archivr(
+        &["archive", "x:5001", "--auto-title-providers", "claude_cli"],
+        &[],
+    );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(f.calls().is_empty());
     let conn = rusqlite::Connection::open(f.dir.path().join(".archivr/archivr.sqlite")).unwrap();
     let (kind, title): (String, String) = conn
-        .query_row("SELECT entity_kind, title FROM archived_entries", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT entity_kind, title FROM archived_entries", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
     assert_eq!(kind, "tweet");
-    assert!(title.ends_with("— @alice") && !title.starts_with("Thread about"), "{title}");
+    assert!(
+        title.ends_with("— @alice") && !title.starts_with("Thread about"),
+        "{title}"
+    );
 }

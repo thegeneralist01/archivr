@@ -130,16 +130,16 @@ pub(crate) fn write_zip_multi_with_extra(
     Ok(())
 }
 
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 fn text_options(_ext: &str) -> SimpleFileOptions {
-    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
-    // Deflated for text content
-    // (ext check is implicit for index.html / index.md)
-    .compression_level(Some(6))
+    SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        // Deflated for text content
+        // (ext check is implicit for index.html / index.md)
+        .compression_level(Some(6))
 }
 
 fn asset_options(name: &str, byte_size: u64) -> SimpleFileOptions {

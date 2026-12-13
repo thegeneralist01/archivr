@@ -1,6 +1,6 @@
 use anyhow::Result;
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::password_hash::{SaltString, rand_core::OsRng};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
 use axum_extra::extract::CookieJar;
 use rand::RngCore;
@@ -12,10 +12,10 @@ use archivr_core::{auth_credentials, database};
 const TOKEN_TOUCH_INTERVAL_SECS: i64 = 60;
 
 // Role bit constants
-pub const ROLE_GUEST: u32 = 1;  // bit 0
-pub const ROLE_USER:  u32 = 2;  // bit 1
-pub const ROLE_ADMIN: u32 = 4;  // bit 2
-pub const ROLE_OWNER: u32 = 8;  // bit 3
+pub const ROLE_GUEST: u32 = 1; // bit 0
+pub const ROLE_USER: u32 = 2; // bit 1
+pub const ROLE_ADMIN: u32 = 4; // bit 2
+pub const ROLE_OWNER: u32 = 8; // bit 3
 
 #[derive(Clone, Debug)]
 pub enum AuthUser {
@@ -118,8 +118,8 @@ pub fn hash_password(password: &str) -> Result<String> {
 }
 
 pub fn verify_password(password: &str, hash: &str) -> Result<bool> {
-    let parsed = PasswordHash::new(hash)
-        .map_err(|e| anyhow::anyhow!("invalid password hash: {e}"))?;
+    let parsed =
+        PasswordHash::new(hash).map_err(|e| anyhow::anyhow!("invalid password hash: {e}"))?;
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok())

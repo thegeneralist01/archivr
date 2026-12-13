@@ -624,7 +624,11 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
             }
             Ok(())
         })();
-        conn.execute_batch(if migrated.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        conn.execute_batch(if migrated.is_ok() {
+            "COMMIT"
+        } else {
+            "ROLLBACK"
+        })?;
         migrated?;
     }
     // Sibling-order lookups: list_child_entries ORDER BY and the MAX(position)
@@ -811,7 +815,6 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
     // Add summary_provider column to users if not present (idempotent migration)
     let _ = conn.execute("ALTER TABLE users ADD COLUMN summary_provider TEXT", []);
 
-
     // Add scope column to api_tokens if not present ('full' | 'read'; idempotent migration)
     let _ = conn.execute(
         "ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'",
@@ -851,11 +854,7 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
         );
     }
     // Add OpenAI-compatible configuration to instance_settings if not present (idempotent migration)
-    for column in [
-        "openai_base_url",
-        "openai_api_key",
-        "openai_model",
-    ] {
+    for column in ["openai_base_url", "openai_api_key", "openai_model"] {
         let _ = conn.execute(
             &format!("ALTER TABLE instance_settings ADD COLUMN {column} TEXT"),
             [],
@@ -870,7 +869,6 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE instance_settings ADD COLUMN auto_thread_title_providers TEXT NOT NULL DEFAULT '[]'",
         [],
     );
-
 
     // Backfill allocations for custom roles created before role_bit_allocations existed.
     // Roles deleted before this migration left no record here, so their bits cannot be
@@ -1067,10 +1065,7 @@ pub fn create_api_token(
 
 /// Returns `(user_id, token_uid)` for a given token hash, if the token is valid
 /// (unexpired) and its user is active.
-pub fn get_user_for_token(
-    conn: &Connection,
-    token_hash: &str,
-) -> Result<Option<(i64, String)>> {
+pub fn get_user_for_token(conn: &Connection, token_hash: &str) -> Result<Option<(i64, String)>> {
     let now = now_timestamp();
     conn.query_row(
         "SELECT t.user_id, t.token_uid FROM api_tokens t
@@ -1369,7 +1364,10 @@ pub fn update_entry_title_if_unchanged(
 }
 
 /// `(entry_uid, title)` of the root X-thread entries created by run `run_uid`, in insertion order.
-pub fn list_run_thread_entries(conn: &Connection, run_uid: &str) -> Result<Vec<(String, Option<String>)>> {
+pub fn list_run_thread_entries(
+    conn: &Connection,
+    run_uid: &str,
+) -> Result<Vec<(String, Option<String>)>> {
     let mut stmt = conn.prepare(
         "SELECT e.entry_uid, e.title FROM archived_entries e
          JOIN archive_runs r ON r.id = e.archive_run_id
@@ -1510,11 +1508,9 @@ pub fn invalidate_user_sessions(conn: &Connection, user_id: i64) -> Result<usize
 
 /// Returns the `user_uid` for an integer user id, or None if not found.
 pub fn get_user_uid(conn: &Connection, user_id: i64) -> Result<Option<String>> {
-    conn.query_row(
-        "SELECT user_uid FROM users WHERE id = ?1",
-        [user_id],
-        |r| r.get(0),
-    )
+    conn.query_row("SELECT user_uid FROM users WHERE id = ?1", [user_id], |r| {
+        r.get(0)
+    })
     .optional()
     .map_err(Into::into)
 }
@@ -2207,7 +2203,6 @@ pub fn insert_completed_entry_summary(
     )?;
     Ok(summary_uid)
 }
-
 
 /// Moves a summary row through `running` → `completed` / `failed`.
 /// `completed_at` is stamped only on the terminal `completed` transition.
@@ -3663,12 +3658,20 @@ pub(crate) fn entry_visible_to_caller_sql(entry_alias: &str, bits_param: &str) -
 /// to gate every by-uid entry endpoint so an entry hidden from a role in the lists cannot be
 /// fetched directly either. False for an unknown entry. Guests are gated separately by
 /// [`is_entry_publicly_accessible`].
-pub fn caller_can_access_entry(conn: &Connection, entry_uid: &str, caller_bits: u32) -> Result<bool> {
+pub fn caller_can_access_entry(
+    conn: &Connection,
+    entry_uid: &str,
+    caller_bits: u32,
+) -> Result<bool> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM archived_entries e WHERE e.entry_uid = ?1 AND {})",
         entry_visible_to_caller_sql("e", "?2")
     );
-    Ok(conn.query_row(&sql, params![entry_uid, caller_bits as i64], |row| row.get(0))?)
+    Ok(
+        conn.query_row(&sql, params![entry_uid, caller_bits as i64], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 /// True when a logged-in caller with `caller_bits` may read the blob `sha256`: ADMIN/OWNER can
@@ -4667,9 +4670,11 @@ mod tests {
             ("failed".to_string(), Some("worker panicked".to_string()), 1)
         );
         let item_status = |id: i64| -> String {
-            conn.query_row("SELECT status FROM archive_run_items WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })
+            conn.query_row(
+                "SELECT status FROM archive_run_items WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
             .unwrap()
         };
         assert_eq!(item_status(stuck.id), "failed");
@@ -4689,7 +4694,10 @@ mod tests {
         // A job whose worker failed before creating a run only fails the job.
         let unlinked = create_capture_job(&conn, "test").unwrap();
         fail_capture_job_and_run(&conn, &unlinked, "db open failed").unwrap();
-        assert_eq!(get_capture_job(&conn, &unlinked).unwrap().unwrap().status, "failed");
+        assert_eq!(
+            get_capture_job(&conn, &unlinked).unwrap().unwrap().status,
+            "failed"
+        );
     }
 
     fn make_auth_conn_for_mgmt() -> Connection {
@@ -4723,8 +4731,12 @@ mod tests {
         assert!(!user_is_active(&conn, dave_id).unwrap());
         set_user_status(&conn, &uid, "active").unwrap();
         assert!(user_is_active(&conn, dave_id).unwrap());
-        conn.execute("DELETE FROM users WHERE id = ?1", [dave_id]).unwrap();
-        assert!(!user_is_active(&conn, dave_id).unwrap(), "a deleted user is not active");
+        conn.execute("DELETE FROM users WHERE id = ?1", [dave_id])
+            .unwrap();
+        assert!(
+            !user_is_active(&conn, dave_id).unwrap(),
+            "a deleted user is not active"
+        );
     }
 
     #[test]
@@ -4842,13 +4854,16 @@ mod tests {
         create_custom_role(&conn, "a", "A").unwrap();
         create_custom_role(&conn, "b", "B").unwrap();
         // Simulate a database created before role_bit_allocations existed.
-        conn.execute("DELETE FROM role_bit_allocations", []).unwrap();
+        conn.execute("DELETE FROM role_bit_allocations", [])
+            .unwrap();
 
         // Re-running the schema init backfills the surviving roles, idempotently.
         initialize_auth_schema(&conn).unwrap();
         initialize_auth_schema(&conn).unwrap();
         let recorded: i64 = conn
-            .query_row("SELECT COUNT(*) FROM role_bit_allocations", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM role_bit_allocations", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(recorded, 2);
 
@@ -4869,7 +4884,8 @@ mod tests {
         }
         let err = create_custom_role(&conn, "overflow", "O").unwrap_err();
         assert!(
-            err.to_string().contains("maximum number of custom roles reached"),
+            err.to_string()
+                .contains("maximum number of custom roles reached"),
             "{err}"
         );
 
@@ -4878,7 +4894,10 @@ mod tests {
             .unwrap()
             .unwrap();
         let err = create_custom_role(&conn, "overflow", "O").unwrap_err();
-        assert!(err.to_string().contains("maximum number of custom roles reached"));
+        assert!(
+            err.to_string()
+                .contains("maximum number of custom roles reached")
+        );
     }
 
     #[test]
@@ -4886,7 +4905,10 @@ mod tests {
         let conn = make_auth_conn_for_mgmt();
         let s = get_instance_settings(&conn).unwrap();
         assert_eq!(s.reorder_children_role_bits, 12);
-        assert_eq!(s.reorder_children_role_bits, DEFAULT_REORDER_CHILDREN_ROLE_BITS);
+        assert_eq!(
+            s.reorder_children_role_bits,
+            DEFAULT_REORDER_CHILDREN_ROLE_BITS
+        );
     }
 
     #[test]
@@ -4947,13 +4969,20 @@ mod tests {
         assert!(s.auto_thread_title_providers.is_empty());
 
         s.auto_thread_title_enabled = true;
-        s.auto_thread_title_providers = vec!["codex_cli".into(), "anthropic_http".into(), "claude_cli".into()];
+        s.auto_thread_title_providers = vec![
+            "codex_cli".into(),
+            "anthropic_http".into(),
+            "claude_cli".into(),
+        ];
         update_instance_settings(&conn, &s).unwrap();
         initialize_auth_schema(&conn).unwrap(); // re-running migrations keeps the values
 
         let s = get_instance_settings(&conn).unwrap();
         assert!(s.auto_thread_title_enabled);
-        assert_eq!(s.auto_thread_title_providers, ["codex_cli", "anthropic_http", "claude_cli"]);
+        assert_eq!(
+            s.auto_thread_title_providers,
+            ["codex_cli", "anthropic_http", "claude_cli"]
+        );
     }
 
     #[test]
@@ -4977,14 +5006,23 @@ mod tests {
         update_instance_settings(&conn, &s).unwrap();
 
         let s2 = get_instance_settings(&conn).unwrap();
-        assert!(!s2.auto_thread_title_enabled, "auto thread titles default off");
+        assert!(
+            !s2.auto_thread_title_enabled,
+            "auto thread titles default off"
+        );
         assert!(s2.auto_thread_title_providers.is_empty());
-        assert_eq!(s2.openai_base_url.as_deref(), Some("http://localhost:8318/v1"));
+        assert_eq!(
+            s2.openai_base_url.as_deref(),
+            Some("http://localhost:8318/v1")
+        );
         assert_eq!(s2.openai_api_key.as_deref(), Some("test-key"));
         assert_eq!(s2.openai_model.as_deref(), Some("llama3.2"));
 
         let overrides = s2.openai_compatible_overrides();
-        assert_eq!(overrides.base_url.as_deref(), Some("http://localhost:8318/v1"));
+        assert_eq!(
+            overrides.base_url.as_deref(),
+            Some("http://localhost:8318/v1")
+        );
         assert_eq!(overrides.api_key.as_deref(), Some("test-key"));
         assert_eq!(overrides.model.as_deref(), Some("llama3.2"));
     }
@@ -4998,7 +5036,9 @@ mod tests {
 
         update_user_summary_provider(&conn, user_id, Some("openai_compatible")).unwrap();
         assert_eq!(
-            get_user_summary_provider(&conn, user_id).unwrap().as_deref(),
+            get_user_summary_provider(&conn, user_id)
+                .unwrap()
+                .as_deref(),
             Some("openai_compatible")
         );
 
@@ -6017,8 +6057,8 @@ mod tests {
         let placeholder = crate::summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256;
         upsert_pending_entry_summary(&c, entry.id, "codex_cli", None, "v1", "real").unwrap();
         assert!(!has_pending_subtitle_fetches(&c).unwrap());
-        let uid =
-            upsert_pending_entry_summary(&c, entry.id, "codex_cli", None, "v1", placeholder).unwrap();
+        let uid = upsert_pending_entry_summary(&c, entry.id, "codex_cli", None, "v1", placeholder)
+            .unwrap();
         assert!(has_pending_subtitle_fetches(&c).unwrap());
         update_entry_summary_status(&c, &uid, "running", None, None).unwrap();
         assert!(has_pending_subtitle_fetches(&c).unwrap());
@@ -6071,21 +6111,34 @@ mod tests {
             upsert_pending_entry_summary(&c, entry.id, "claude_cli", None, "v1", "new").unwrap();
 
         assert_eq!(
-            latest_completed_entry_summary(&c, entry.id).unwrap().unwrap().summary_uid,
+            latest_completed_entry_summary(&c, entry.id)
+                .unwrap()
+                .unwrap()
+                .summary_uid,
             completed
         );
         assert_eq!(
-            latest_entry_summary_attempt(&c, entry.id).unwrap().unwrap().summary_uid,
+            latest_entry_summary_attempt(&c, entry.id)
+                .unwrap()
+                .unwrap()
+                .summary_uid,
             pending
         );
 
         update_entry_summary_status(&c, &pending, "failed", None, Some("boom")).unwrap();
         assert_eq!(
-            latest_completed_entry_summary(&c, entry.id).unwrap().unwrap().summary_text.as_deref(),
+            latest_completed_entry_summary(&c, entry.id)
+                .unwrap()
+                .unwrap()
+                .summary_text
+                .as_deref(),
             Some("previous")
         );
         assert_eq!(
-            latest_entry_summary_attempt(&c, entry.id).unwrap().unwrap().status,
+            latest_entry_summary_attempt(&c, entry.id)
+                .unwrap()
+                .unwrap()
+                .status,
             "failed"
         );
 
@@ -6107,7 +6160,9 @@ mod tests {
             successful_replacement
         );
         assert!(
-            latest_entry_summary_attempt(&c, entry.id).unwrap().is_none(),
+            latest_entry_summary_attempt(&c, entry.id)
+                .unwrap()
+                .is_none(),
             "a failed attempt predating a successful replacement must not remain visible"
         );
     }
@@ -6289,7 +6344,11 @@ mod tests {
         let a = child(&c, &r);
         let b = child(&c, &r);
         let c3 = child(&c, &r);
-        let order = vec![c3.entry_uid.clone(), a.entry_uid.clone(), b.entry_uid.clone()];
+        let order = vec![
+            c3.entry_uid.clone(),
+            a.entry_uid.clone(),
+            b.entry_uid.clone(),
+        ];
         assert_eq!(
             reorder_child_entries(&c, &r.entry_uid, &order).unwrap(),
             ReorderChildrenOutcome::Reordered
@@ -6366,7 +6425,11 @@ mod tests {
         assert_eq!(position_of(&c, c3.id), Some(2));
         assert_eq!(position_of(&c, r.id), None);
 
-        let order = vec![a.entry_uid.clone(), b.entry_uid.clone(), c3.entry_uid.clone()];
+        let order = vec![
+            a.entry_uid.clone(),
+            b.entry_uid.clone(),
+            c3.entry_uid.clone(),
+        ];
         reorder_child_entries(&c, &r.entry_uid, &order).unwrap();
         initialize_schema(&c).unwrap();
         assert_eq!(position_of(&c, a.id), Some(0));
@@ -6388,7 +6451,13 @@ mod tests {
         .unwrap()
     }
 
-    fn test_artifact(conn: &Connection, entry_id: i64, role: &str, blob_id: Option<i64>, relpath: &str) -> i64 {
+    fn test_artifact(
+        conn: &Connection,
+        entry_id: i64,
+        role: &str,
+        blob_id: Option<i64>,
+        relpath: &str,
+    ) -> i64 {
         add_entry_artifact(
             conn,
             &NewArtifact {
@@ -6448,7 +6517,11 @@ mod tests {
                 },
             ]
         );
-        assert!(list_entry_artifacts_by_role(&conn, entry.id, "favicon").unwrap().is_empty());
+        assert!(
+            list_entry_artifacts_by_role(&conn, entry.id, "favicon")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

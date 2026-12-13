@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::test_support::{
-    Fixture, admin_session, fixture, guest_session, make_role_session, owner_session, send, send_json,
-    text_capture, user_uid, wait_job,
+    Fixture, admin_session, fixture, guest_session, make_role_session, owner_session, send,
+    send_json, text_capture, user_uid, wait_job,
 };
 
 const EDITORS_BIT: u32 = 16;
@@ -77,7 +77,16 @@ async fn world() -> World {
     }
     let open_sha = blob_sha_of(&f, &open);
     let hidden_sha = blob_sha_of(&f, &hidden);
-    World { f, admin, alice, carol, open, hidden, open_sha, hidden_sha }
+    World {
+        f,
+        admin,
+        alice,
+        carol,
+        open,
+        hidden,
+        open_sha,
+        hidden_sha,
+    }
 }
 
 fn entry_path(uid: &str, suffix: &str) -> String {
@@ -121,9 +130,19 @@ async fn hidden_entry_is_not_found_on_every_by_uid_endpoint() {
     let mut cases = safe_cases();
     cases.extend([
         ("GET", "/favicon", None, StatusCode::NOT_FOUND),
-        ("PATCH", "", Some(json!({"title": "pwned"})), StatusCode::NO_CONTENT),
+        (
+            "PATCH",
+            "",
+            Some(json!({"title": "pwned"})),
+            StatusCode::NO_CONTENT,
+        ),
         ("DELETE", "", None, StatusCode::NO_CONTENT),
-        ("POST", "/tags", Some(json!({"tag_path": "/secret"})), StatusCode::CREATED),
+        (
+            "POST",
+            "/tags",
+            Some(json!({"tag_path": "/secret"})),
+            StatusCode::CREATED,
+        ),
         ("POST", "/rearchive", None, StatusCode::ACCEPTED),
         (
             "PUT",
@@ -134,7 +153,8 @@ async fn hidden_entry_is_not_found_on_every_by_uid_endpoint() {
     ]);
     for (method, suffix, body, _) in &cases {
         let uri = entry_path(hidden, suffix);
-        let (status, json) = send_json(&w.f.router, method, &uri, Some(&w.alice), body.as_ref()).await;
+        let (status, json) =
+            send_json(&w.f.router, method, &uri, Some(&w.alice), body.as_ref()).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "alice {method} {uri}");
         assert_eq!(json["error"], "entry not found", "alice {method} {uri}");
     }
@@ -158,7 +178,10 @@ async fn hidden_entry_is_not_found_on_every_by_uid_endpoint() {
     let summaries: i64 = conn
         .query_row("SELECT COUNT(*) FROM entry_summaries", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(summaries, 0, "PUT summary on hidden entry must not create a row");
+    assert_eq!(
+        summaries, 0,
+        "PUT summary on hidden entry must not create a row"
+    );
 
     // The tag-removal route is gated too (the tag need not exist for the gate to answer).
     let (status, json) = send_json(
@@ -169,7 +192,10 @@ async fn hidden_entry_is_not_found_on_every_by_uid_endpoint() {
         None,
     )
     .await;
-    assert_eq!((status, json["error"].as_str()), (StatusCode::NOT_FOUND, Some("entry not found")));
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("entry not found"))
+    );
 }
 
 #[tokio::test]
@@ -184,7 +210,8 @@ async fn visible_entry_passes_the_gate() {
     ] {
         for (method, suffix, body, expected) in safe_cases() {
             let uri = entry_path(uid, suffix);
-            let (status, json) = send_json(&w.f.router, method, &uri, Some(cookie), body.as_ref()).await;
+            let (status, json) =
+                send_json(&w.f.router, method, &uri, Some(cookie), body.as_ref()).await;
             assert_eq!(status, expected, "{who} {method} {uri}: {json}");
         }
     }
@@ -194,7 +221,10 @@ async fn visible_entry_passes_the_gate() {
 async fn visible_entry_can_be_written_by_whoever_sees_it() {
     let w = world().await;
     // carol (editors) may rename and tag the hidden entry; alice may do the same to the open one.
-    for (cookie, uid, title) in [(&w.carol, &w.hidden, "Renamed by carol"), (&w.alice, &w.open, "Renamed by alice")] {
+    for (cookie, uid, title) in [
+        (&w.carol, &w.hidden, "Renamed by carol"),
+        (&w.alice, &w.open, "Renamed by alice"),
+    ] {
         let (status, _) = send_json(
             &w.f.router,
             "PATCH",
@@ -215,8 +245,14 @@ async fn visible_entry_can_be_written_by_whoever_sees_it() {
         assert_eq!(status, StatusCode::CREATED);
     }
     // Rearchive passes the gate for the editor (the background job then fails: not a tweet).
-    let (status, body) =
-        send_json(&w.f.router, "POST", &entry_path(&w.hidden, "/rearchive"), Some(&w.carol), None).await;
+    let (status, body) = send_json(
+        &w.f.router,
+        "POST",
+        &entry_path(&w.hidden, "/rearchive"),
+        Some(&w.carol),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::ACCEPTED);
     wait_job(&w.f.archive_path, body["job_uid"].as_str().unwrap()).await;
 }
@@ -224,11 +260,32 @@ async fn visible_entry_can_be_written_by_whoever_sees_it() {
 #[tokio::test]
 async fn hidden_entry_cannot_be_deleted_by_a_plain_user_but_can_by_the_editor() {
     let w = world().await;
-    let (status, _) = send(&w.f.router, "DELETE", &entry_path(&w.hidden, ""), Some(&w.alice), None).await;
+    let (status, _) = send(
+        &w.f.router,
+        "DELETE",
+        &entry_path(&w.hidden, ""),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = send(&w.f.router, "DELETE", &entry_path(&w.hidden, ""), Some(&w.carol), None).await;
+    let (status, _) = send(
+        &w.f.router,
+        "DELETE",
+        &entry_path(&w.hidden, ""),
+        Some(&w.carol),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = send(&w.f.router, "GET", &entry_path(&w.hidden, ""), Some(&w.admin), None).await;
+    let (status, _) = send(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.hidden, ""),
+        Some(&w.admin),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the entry is really gone");
 }
 
@@ -241,11 +298,22 @@ async fn blobs_follow_the_entries_that_use_them() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(String::from_utf8_lossy(&body), "body of Open note");
 
-    let (status, body) = send_json(&w.f.router, "GET", &blob(&w.hidden_sha), Some(&w.alice), None).await;
-    assert_eq!((status, body["error"].as_str()), (StatusCode::NOT_FOUND, Some("blob not found")));
+    let (status, body) = send_json(
+        &w.f.router,
+        "GET",
+        &blob(&w.hidden_sha),
+        Some(&w.alice),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("blob not found"))
+    );
 
     for cookie in [&w.carol, &w.admin] {
-        let (status, body) = send(&w.f.router, "GET", &blob(&w.hidden_sha), Some(cookie), None).await;
+        let (status, body) =
+            send(&w.f.router, "GET", &blob(&w.hidden_sha), Some(cookie), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(String::from_utf8_lossy(&body), "body of Hidden note");
     }
@@ -261,7 +329,14 @@ async fn blobs_follow_the_entries_that_use_them() {
         )
         .unwrap();
     }
-    let (status, _) = send(&w.f.router, "GET", &blob(&w.hidden_sha), Some(&w.alice), None).await;
+    let (status, _) = send(
+        &w.f.router,
+        "GET",
+        &blob(&w.hidden_sha),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 
     // A blob no entry references is admin-only; unknown blobs are 404 for everyone.
@@ -269,7 +344,14 @@ async fn blobs_follow_the_entries_that_use_them() {
         let conn = database::open_or_initialize(&w.f.archive_path).unwrap();
         conn.execute("DELETE FROM entry_artifacts", []).unwrap();
     }
-    let (status, _) = send(&w.f.router, "GET", &blob(&w.hidden_sha), Some(&w.alice), None).await;
+    let (status, _) = send(
+        &w.f.router,
+        "GET",
+        &blob(&w.hidden_sha),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(&w.f.router, "GET", &blob("nope"), Some(&w.admin), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -405,14 +487,22 @@ async fn media_token_does_not_pass_to_a_new_user_that_reuses_the_issuers_row_id(
 
     let zed_uid = user_uid(&w.f.auth_path, "zed");
     let (status, _) = send(
-        &w.f.router, "DELETE", &format!("/api/admin/users/{zed_uid}"), Some(&w.admin), None,
+        &w.f.router,
+        "DELETE",
+        &format!("/api/admin/users/{zed_uid}"),
+        Some(&w.admin),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let _yan = make_role_session(&w.f.auth_path, "yan", &["user"]);
 
     let (status, _) = send(&w.f.router, "GET", &url, None, None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "the token belonged to a deleted account");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the token belonged to a deleted account"
+    );
 }
 
 #[tokio::test]
@@ -420,7 +510,14 @@ async fn an_admin_issued_media_token_for_a_hidden_entry_keeps_working() {
     let w = world().await;
     let url = issue_media_token(&w, &w.admin, &w.hidden).await;
     // Alice cannot see the entry at all, but the admin issuer still can.
-    let (status, _) = send(&w.f.router, "GET", &entry_path(&w.hidden, ""), Some(&w.alice), None).await;
+    let (status, _) = send(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.hidden, ""),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, body) = send(&w.f.router, "GET", &url, None, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -445,7 +542,11 @@ async fn a_guest_role_account_sees_only_entries_shared_with_the_guest_bit() {
     let guest = guest_session(&w.f.auth_path);
     for uid in [&w.open, &w.hidden] {
         let (status, _) = send(&w.f.router, "GET", &entry_path(uid, ""), Some(&guest), None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "bits 2 / 16 do not overlap the guest bit");
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "bits 2 / 16 do not overlap the guest bit"
+        );
     }
     {
         let conn = database::open_or_initialize(&w.f.archive_path).unwrap();
@@ -456,15 +557,33 @@ async fn a_guest_role_account_sees_only_entries_shared_with_the_guest_bit() {
         )
         .unwrap();
     }
-    let (status, _) = send(&w.f.router, "GET", &entry_path(&w.open, ""), Some(&guest), None).await;
-    assert_eq!(status, StatusCode::OK, "an entry shared with bit 1 is readable by guest accounts");
+    let (status, _) = send(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.open, ""),
+        Some(&guest),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an entry shared with bit 1 is readable by guest accounts"
+    );
 }
 
 #[tokio::test]
 async fn hidden_parent_lists_no_children_and_tag_counts_hide_it() {
     let w = world().await;
     // Children listing already filters per child; a hidden parent simply has none for alice.
-    let (status, list) = send_json(&w.f.router, "GET", &entry_path(&w.hidden, "/children"), Some(&w.alice), None).await;
+    let (status, list) = send_json(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.hidden, "/children"),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!((status, list), (StatusCode::OK, json!([])));
 
     // Tag both entries; the tag tree counts only what the caller can see.
@@ -482,7 +601,14 @@ async fn hidden_parent_lists_no_children_and_tag_counts_hide_it() {
     let count_for = |cookie: String| {
         let router = w.f.router.clone();
         async move {
-            let (status, tree) = send_json(&router, "GET", "/api/archives/test/tags", Some(&cookie), None).await;
+            let (status, tree) = send_json(
+                &router,
+                "GET",
+                "/api/archives/test/tags",
+                Some(&cookie),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             let node = tree
                 .as_array()
@@ -491,7 +617,10 @@ async fn hidden_parent_lists_no_children_and_tag_counts_hide_it() {
                 .find(|n| n["tag"]["slug"] == "shared")
                 .expect("tag is listed for every logged-in user")
                 .clone();
-            (node["entry_count"].as_i64().unwrap(), node["subtree_count"].as_i64().unwrap())
+            (
+                node["entry_count"].as_i64().unwrap(),
+                node["subtree_count"].as_i64().unwrap(),
+            )
         }
     };
     assert_eq!(count_for(w.alice.clone()).await, (1, 1));
@@ -516,18 +645,30 @@ async fn collection_membership_endpoints_are_gated_by_entry_visibility() {
 
     // alice: the open entry works, the hidden one is not found.
     let (status, _) = send_json(
-        &w.f.router, "POST", &members, Some(&w.alice),
+        &w.f.router,
+        "POST",
+        &members,
+        Some(&w.alice),
         Some(&json!({"entry_uid": w.open, "visibility_bits": 2})),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = send_json(
-        &w.f.router, "POST", &members, Some(&w.alice),
+        &w.f.router,
+        "POST",
+        &members,
+        Some(&w.alice),
         Some(&json!({"entry_uid": w.hidden, "visibility_bits": 2})),
     )
     .await;
-    assert_eq!((status, body["error"].as_str()), (StatusCode::NOT_FOUND, Some("entry not found")));
-    for (method, body) in [("PATCH", Some(json!({"visibility_bits": 3}))), ("DELETE", None)] {
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("entry not found"))
+    );
+    for (method, body) in [
+        ("PATCH", Some(json!({"visibility_bits": 3}))),
+        ("DELETE", None),
+    ] {
         let uri = format!("{members}/{}", w.hidden);
         let (status, _) = send_json(&w.f.router, method, &uri, Some(&w.alice), body.as_ref()).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "alice {method} {uri}");
@@ -535,7 +676,10 @@ async fn collection_membership_endpoints_are_gated_by_entry_visibility() {
 
     // carol can manage the hidden entry's membership.
     let (status, _) = send_json(
-        &w.f.router, "POST", &members, Some(&w.carol),
+        &w.f.router,
+        "POST",
+        &members,
+        Some(&w.carol),
         Some(&json!({"entry_uid": w.hidden, "visibility_bits": EDITORS_BIT})),
     )
     .await;
@@ -550,27 +694,65 @@ async fn a_plain_user_cannot_hide_an_entry_from_all_of_their_own_roles() {
     let w = world().await;
     let default_coll = {
         let conn = database::open_or_initialize(&w.f.archive_path).unwrap();
-        database::get_collection_by_slug(&conn, "_default_").unwrap().unwrap().collection_uid
+        database::get_collection_by_slug(&conn, "_default_")
+            .unwrap()
+            .unwrap()
+            .collection_uid
     };
-    let uri = format!("/api/archives/test/collections/{default_coll}/entries/{}", w.open);
+    let uri = format!(
+        "/api/archives/test/collections/{default_coll}/entries/{}",
+        w.open
+    );
 
     // alice may keep the entry for herself, but not narrow it to admins only (she could never undo it).
-    let (status, body) =
-        send_json(&w.f.router, "PATCH", &uri, Some(&w.alice), Some(&json!({"visibility_bits": 4}))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body["error"].as_str().unwrap().contains("hide the entry from all of your own roles"), "{body}");
-    let (status, _) = send_json(
-        &w.f.router, "GET", &format!("/api/archives/test/entries/{}", w.open), Some(&w.alice), None,
+    let (status, body) = send_json(
+        &w.f.router,
+        "PATCH",
+        &uri,
+        Some(&w.alice),
+        Some(&json!({"visibility_bits": 4})),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "the rejected change must be rolled back");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("hide the entry from all of your own roles"),
+        "{body}"
+    );
+    let (status, _) = send_json(
+        &w.f.router,
+        "GET",
+        &format!("/api/archives/test/entries/{}", w.open),
+        Some(&w.alice),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the rejected change must be rolled back"
+    );
 
     // A change that still includes one of her roles is fine, and so is the same change by an admin.
-    let (status, _) =
-        send_json(&w.f.router, "PATCH", &uri, Some(&w.alice), Some(&json!({"visibility_bits": 6}))).await;
+    let (status, _) = send_json(
+        &w.f.router,
+        "PATCH",
+        &uri,
+        Some(&w.alice),
+        Some(&json!({"visibility_bits": 6})),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) =
-        send_json(&w.f.router, "PATCH", &uri, Some(&w.admin), Some(&json!({"visibility_bits": 4}))).await;
+    let (status, _) = send_json(
+        &w.f.router,
+        "PATCH",
+        &uri,
+        Some(&w.admin),
+        Some(&json!({"visibility_bits": 4})),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
@@ -615,21 +797,60 @@ async fn a_plain_user_cannot_delete_the_collection_that_is_their_only_access_to_
     let w = world().await;
     let coll_uid = alice_collection_is_only_access(&w).await;
     let coll_uri = format!("/api/archives/test/collections/{coll_uid}");
-    let (status, _) = send_json(&w.f.router, "GET", &entry_path(&w.open, ""), Some(&w.alice), None).await;
-    assert_eq!(status, StatusCode::OK, "alice can see the entry before the delete");
+    let (status, _) = send_json(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.open, ""),
+        Some(&w.alice),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "alice can see the entry before the delete"
+    );
 
     let (status, body) = send_json(&w.f.router, "DELETE", &coll_uri, Some(&w.alice), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("hide the entry from all of your own roles"), "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("hide the entry from all of your own roles"),
+        "{body}"
+    );
     let (status, _) = send_json(&w.f.router, "GET", &coll_uri, Some(&w.admin), None).await;
-    assert_eq!(status, StatusCode::OK, "the rejected delete must be rolled back");
-    let (status, _) = send_json(&w.f.router, "GET", &entry_path(&w.open, ""), Some(&w.alice), None).await;
-    assert_eq!(status, StatusCode::OK, "the entry must stay visible to alice");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the rejected delete must be rolled back"
+    );
+    let (status, _) = send_json(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.open, ""),
+        Some(&w.alice),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the entry must stay visible to alice"
+    );
 
     // An admin may still delete it, and then the entry really is gone from alice's view.
     let (status, _) = send_json(&w.f.router, "DELETE", &coll_uri, Some(&w.admin), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = send_json(&w.f.router, "GET", &entry_path(&w.open, ""), Some(&w.alice), None).await;
+    let (status, _) = send_json(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.open, ""),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -645,7 +866,10 @@ async fn a_plain_user_can_delete_a_collection_whose_entries_stay_visible_elsewhe
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{coll}");
-    let coll_uri = format!("/api/archives/test/collections/{}", coll["collection_uid"].as_str().unwrap());
+    let coll_uri = format!(
+        "/api/archives/test/collections/{}",
+        coll["collection_uid"].as_str().unwrap()
+    );
     // `open` stays in the default collection at bits 2 (alice's role), so nothing is lost.
     let (status, _) = send_json(
         &w.f.router,
@@ -659,7 +883,14 @@ async fn a_plain_user_can_delete_a_collection_whose_entries_stay_visible_elsewhe
 
     let (status, body) = send_json(&w.f.router, "DELETE", &coll_uri, Some(&w.alice), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let (status, _) = send_json(&w.f.router, "GET", &entry_path(&w.open, ""), Some(&w.alice), None).await;
+    let (status, _) = send_json(
+        &w.f.router,
+        "GET",
+        &entry_path(&w.open, ""),
+        Some(&w.alice),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 
     let (status, _) = send_json(
@@ -679,8 +910,14 @@ async fn a_role_created_after_deleting_one_never_inherits_its_hidden_entries() {
     let owner = owner_session(&w.f.auth_path);
 
     // Delete `editors` (bit 16). Its bit stays on `Hidden note` in the archive DB.
-    let (status, body) =
-        send_json(&w.f.router, "DELETE", "/api/admin/roles/editors", Some(&owner), None).await;
+    let (status, body) = send_json(
+        &w.f.router,
+        "DELETE",
+        "/api/admin/roles/editors",
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // A new custom role must get a fresh bit, not the retired 16.
@@ -698,12 +935,24 @@ async fn a_role_created_after_deleting_one_never_inherits_its_hidden_entries() {
 
     let dave = make_role_session(&w.f.auth_path, "dave", &["user", "reviewers"]);
     let (status, _) = send_json(
-        &w.f.router, "GET", &entry_path(&w.hidden, ""), Some(&dave), None,
+        &w.f.router,
+        "GET",
+        &entry_path(&w.hidden, ""),
+        Some(&dave),
+        None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "retired bit must not grant access");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "retired bit must not grant access"
+    );
     let (status, _) = send_json(
-        &w.f.router, "GET", &entry_path(&w.open, ""), Some(&dave), None,
+        &w.f.router,
+        "GET",
+        &entry_path(&w.open, ""),
+        Some(&dave),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -726,14 +975,26 @@ async fn a_role_created_on_an_upgraded_instance_skips_bits_still_in_archive_mask
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{role}");
-    assert_ne!(role["bit_position"].as_u64(), Some(5), "stale archive bit reissued");
+    assert_ne!(
+        role["bit_position"].as_u64(),
+        Some(5),
+        "stale archive bit reissued"
+    );
 
     let dave = make_role_session(&w.f.auth_path, "dave", &["user", "reviewers"]);
     let (status, _) = send_json(
-        &w.f.router, "GET", &entry_path(&w.hidden, ""), Some(&dave), None,
+        &w.f.router,
+        "GET",
+        &entry_path(&w.hidden, ""),
+        Some(&dave),
+        None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "stale archive bit must not grant access");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "stale archive bit must not grant access"
+    );
 }
 
 /// No role owns this bit, so every mask-accepting endpoint must refuse it.
@@ -742,12 +1003,18 @@ const UNOWNED_ERROR: &str = "visibility_bits contains bits that do not belong to
 
 fn default_collection_uid(f: &Fixture) -> String {
     let conn = database::open_or_initialize(&f.archive_path).unwrap();
-    database::get_collection_by_slug(&conn, "_default_").unwrap().unwrap().collection_uid
+    database::get_collection_by_slug(&conn, "_default_")
+        .unwrap()
+        .unwrap()
+        .collection_uid
 }
 
 fn collection_uid_by_slug(f: &Fixture, slug: &str) -> String {
     let conn = database::open_or_initialize(&f.archive_path).unwrap();
-    database::get_collection_by_slug(&conn, slug).unwrap().unwrap().collection_uid
+    database::get_collection_by_slug(&conn, slug)
+        .unwrap()
+        .unwrap()
+        .collection_uid
 }
 
 fn membership_bits(f: &Fixture, coll_uid: &str, entry_uid: &str) -> u32 {
@@ -767,7 +1034,9 @@ fn membership_bits(f: &Fixture, coll_uid: &str, entry_uid: &str) -> u32 {
 
 fn instance_default_visibility(f: &Fixture) -> u32 {
     let conn = database::open_auth_db(&f.auth_path).unwrap();
-    database::get_instance_settings(&conn).unwrap().default_entry_visibility
+    database::get_instance_settings(&conn)
+        .unwrap()
+        .default_entry_visibility
 }
 
 /// Every collection default, membership mask and the instance default, in a fixed order.
@@ -789,7 +1058,11 @@ fn mask_state(f: &Fixture) -> MaskState {
         )
         .unwrap()
         .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -809,7 +1082,10 @@ async fn a_visibility_mask_with_a_bit_no_role_owns_is_rejected_before_anything_c
     // Each plain user and admin gets a collection of their own to attack.
     for (name, session) in [("alice-shelf", &w.alice), ("admin-shelf", &w.admin)] {
         let (status, body) = send_json(
-            &w.f.router, "POST", "/api/archives/test/collections", Some(session),
+            &w.f.router,
+            "POST",
+            "/api/archives/test/collections",
+            Some(session),
             Some(&json!({"name": name, "slug": name})),
         )
         .await;
@@ -827,23 +1103,39 @@ async fn a_visibility_mask_with_a_bit_no_role_owns_is_rejected_before_anything_c
         .await;
         assert_unowned_bits_rejected(status, &body, &format!("{who} create collection"));
 
-        let own_shelf = if who == "alice" { &alice_shelf } else { &admin_shelf };
+        let own_shelf = if who == "alice" {
+            &alice_shelf
+        } else {
+            &admin_shelf
+        };
         let (status, body) = send_json(
-            &w.f.router, "PATCH", &format!("/api/archives/test/collections/{own_shelf}"), Some(session),
+            &w.f.router,
+            "PATCH",
+            &format!("/api/archives/test/collections/{own_shelf}"),
+            Some(session),
             Some(&json!({"default_visibility_bits": UNOWNED_BITS})),
         )
         .await;
         assert_unowned_bits_rejected(status, &body, &format!("{who} patch collection"));
 
         let (status, body) = send_json(
-            &w.f.router, "PATCH", &format!("/api/archives/test/collections/{default_coll}/entries/{}", w.open),
-            Some(session), Some(&json!({"visibility_bits": UNOWNED_BITS})),
+            &w.f.router,
+            "PATCH",
+            &format!(
+                "/api/archives/test/collections/{default_coll}/entries/{}",
+                w.open
+            ),
+            Some(session),
+            Some(&json!({"visibility_bits": UNOWNED_BITS})),
         )
         .await;
         assert_unowned_bits_rejected(status, &body, &format!("{who} patch entry visibility"));
 
         let (status, body) = send_json(
-            &w.f.router, "POST", &format!("/api/archives/test/collections/{own_shelf}/entries"), Some(session),
+            &w.f.router,
+            "POST",
+            &format!("/api/archives/test/collections/{own_shelf}/entries"),
+            Some(session),
             Some(&json!({"entry_uid": w.open, "visibility_bits": UNOWNED_BITS})),
         )
         .await;
@@ -851,13 +1143,20 @@ async fn a_visibility_mask_with_a_bit_no_role_owns_is_rejected_before_anything_c
     }
 
     let (status, body) = send_json(
-        &w.f.router, "PATCH", "/api/admin/instance-settings", Some(&w.admin),
+        &w.f.router,
+        "PATCH",
+        "/api/admin/instance-settings",
+        Some(&w.admin),
         Some(&json!({"default_entry_visibility": UNOWNED_BITS})),
     )
     .await;
     assert_unowned_bits_rejected(status, &body, "admin instance settings");
 
-    assert_eq!(mask_state(&w.f), before, "a rejected request changed stored state");
+    assert_eq!(
+        mask_state(&w.f),
+        before,
+        "a rejected request changed stored state"
+    );
 }
 
 #[tokio::test]
@@ -867,14 +1166,20 @@ async fn visibility_masks_built_from_real_role_bits_are_still_accepted() {
 
     // alice: a collection with her USER bit, and the open entry added to it with 6 (user|admin).
     let (status, created) = send_json(
-        &w.f.router, "POST", "/api/archives/test/collections", Some(&w.alice),
+        &w.f.router,
+        "POST",
+        "/api/archives/test/collections",
+        Some(&w.alice),
         Some(&json!({"name": "Mine", "slug": "mine", "default_visibility_bits": 6})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let mine = created["collection_uid"].as_str().unwrap().to_string();
     let (status, _) = send_json(
-        &w.f.router, "POST", &format!("/api/archives/test/collections/{mine}/entries"), Some(&w.alice),
+        &w.f.router,
+        "POST",
+        &format!("/api/archives/test/collections/{mine}/entries"),
+        Some(&w.alice),
         Some(&json!({"entry_uid": w.open, "visibility_bits": 6})),
     )
     .await;
@@ -890,7 +1195,10 @@ async fn visibility_masks_built_from_real_role_bits_are_still_accepted() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let editors = created["collection_uid"].as_str().unwrap().to_string();
     let (status, _) = send_json(
-        &w.f.router, "POST", &format!("/api/archives/test/collections/{editors}/entries"), Some(&w.admin),
+        &w.f.router,
+        "POST",
+        &format!("/api/archives/test/collections/{editors}/entries"),
+        Some(&w.admin),
         Some(&json!({"entry_uid": w.hidden, "visibility_bits": EDITORS_BIT})),
     )
     .await;
@@ -899,8 +1207,14 @@ async fn visibility_masks_built_from_real_role_bits_are_still_accepted() {
 
     // alice narrows her default-collection membership to 2 (her USER bit); still allowed.
     let (status, _) = send_json(
-        &w.f.router, "PATCH", &format!("/api/archives/test/collections/{default_coll}/entries/{}", w.open),
-        Some(&w.alice), Some(&json!({"visibility_bits": 2})),
+        &w.f.router,
+        "PATCH",
+        &format!(
+            "/api/archives/test/collections/{default_coll}/entries/{}",
+            w.open
+        ),
+        Some(&w.alice),
+        Some(&json!({"visibility_bits": 2})),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -908,7 +1222,10 @@ async fn visibility_masks_built_from_real_role_bits_are_still_accepted() {
 
     // The instance default accepts a real mask (6), and it is stored.
     let (status, _) = send_json(
-        &w.f.router, "PATCH", "/api/admin/instance-settings", Some(&w.admin),
+        &w.f.router,
+        "PATCH",
+        "/api/admin/instance-settings",
+        Some(&w.admin),
         Some(&json!({"default_entry_visibility": 6})),
     )
     .await;

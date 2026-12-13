@@ -24,7 +24,6 @@ use crate::database;
 use crate::env_config::env_or;
 use crate::process;
 
-
 // ---------------------------------------------------------------------------
 // Public API types
 // ---------------------------------------------------------------------------
@@ -203,8 +202,7 @@ pub fn export_entries(
     };
 
     // 7. Dispatch.
-    let (out_path, filename, content_type) =
-        assemble(&entries, options, &wpath, &posters)?;
+    let (out_path, filename, content_type) = assemble(&entries, options, &wpath, &posters)?;
 
     Ok(ExportFile {
         path: out_path,
@@ -340,12 +338,7 @@ fn generate_posters(entries: &[model::ExportEntry], work_dir: &Path) -> HashMap<
 }
 
 /// Attempt to generate a poster for one video. Returns `Some(path)` on success.
-fn try_poster(
-    ffmpeg: &Path,
-    src: &Path,
-    out: &Path,
-    ffmpeg_missing: &mut bool,
-) -> Option<PathBuf> {
+fn try_poster(ffmpeg: &Path, src: &Path, out: &Path, ffmpeg_missing: &mut bool) -> Option<PathBuf> {
     let args: Vec<std::ffi::OsString> = vec![
         "-nostdin".into(),
         "-hide_banner".into(),
@@ -402,7 +395,10 @@ fn try_poster(
             Some(out.to_path_buf())
         }
         Err(e) => {
-            let src_name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let src_name = src
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             eprintln!("warn: export: poster for {src_name}: {e:#}");
             None
         }
@@ -411,11 +407,10 @@ fn try_poster(
 }
 
 fn is_not_found(err: &anyhow::Error) -> bool {
-    err.chain()
-        .any(|e| {
-            e.downcast_ref::<std::io::Error>()
-                .map_or(false, |io| io.kind() == std::io::ErrorKind::NotFound)
-        })
+    err.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .map_or(false, |io| io.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -434,9 +429,7 @@ fn assemble(
 
     match options.format {
         ExportFormat::Html => assemble_html(entries, options, work_dir, posters, &date, n),
-        ExportFormat::Markdown => {
-            assemble_markdown(entries, options, work_dir, posters, &date, n)
-        }
+        ExportFormat::Markdown => assemble_markdown(entries, options, work_dir, posters, &date, n),
     }
 }
 
@@ -466,7 +459,12 @@ fn assemble_html(
         } else {
             format!("export-{n}-entries-{date}.zip")
         };
-        let html = html::render_document(entries, html::AssetMode::Bundle, posters, options.include_credit);
+        let html = html::render_document(
+            entries,
+            html::AssetMode::Bundle,
+            posters,
+            options.include_credit,
+        );
         let zip_path = work_dir.join(&filename);
         bundle::write_zip_single(&zip_path, &slug, &html, "html", &all_assets, &[])?;
         Ok((zip_path, filename, "application/zip"))
@@ -554,7 +552,6 @@ fn assemble_markdown(
         Ok((zip_path, filename, "application/zip"))
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Asset collection
@@ -711,7 +708,11 @@ pub fn entry_slug(title: &str) -> String {
         end -= 1;
     }
     slug.truncate(end);
-    if slug.is_empty() { "entry".to_string() } else { slug }
+    if slug.is_empty() {
+        "entry".to_string()
+    } else {
+        slug
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -772,7 +773,13 @@ mod tests {
             let conn = database::open_or_initialize(&paths.archive_path).unwrap();
             let user_id = database::ensure_default_user(&conn).unwrap();
             let run = database::create_archive_run(&conn, user_id, 10).unwrap();
-            TestCtx { _tmp: tmp, paths, user_id, run_id: run.id, si_counter: std::cell::Cell::new(0) }
+            TestCtx {
+                _tmp: tmp,
+                paths,
+                user_id,
+                run_id: run.id,
+                si_counter: std::cell::Cell::new(0),
+            }
         }
 
         fn conn(&self) -> rusqlite::Connection {
@@ -794,8 +801,14 @@ mod tests {
             let n = self.si_counter.get();
             self.si_counter.set(n + 1);
             let si_id = database::upsert_source_identity(
-                &conn, "text", "document", Some(&format!("t-{n}")), None, &format!("text:{n}"),
-            ).unwrap();
+                &conn,
+                "text",
+                "document",
+                Some(&format!("t-{n}")),
+                None,
+                &format!("text:{n}"),
+            )
+            .unwrap();
             let entry = database::create_archived_entry(
                 &conn,
                 &database::NewEntry {
@@ -813,7 +826,8 @@ mod tests {
                     source_metadata_json: "{}".to_string(),
                     display_metadata_json: None,
                 },
-            ).unwrap();
+            )
+            .unwrap();
             // Write the file on disk.
             let hash = format!("{n:064x}");
             let sub1 = &hash[0..1];
@@ -833,7 +847,8 @@ mod tests {
                     logical_path: None,
                     metadata_json: None,
                 },
-            ).unwrap();
+            )
+            .unwrap();
             entry.entry_uid
         }
 
@@ -842,9 +857,14 @@ mod tests {
             let n = self.si_counter.get();
             self.si_counter.set(n + 1);
             let si_id = database::upsert_source_identity(
-                &conn, "web", "page", Some(&format!("page-{n}")), None,
+                &conn,
+                "web",
+                "page",
+                Some(&format!("page-{n}")),
+                None,
                 &format!("https://example.com/{n}"),
-            ).unwrap();
+            )
+            .unwrap();
             let entry = database::create_archived_entry(
                 &conn,
                 &database::NewEntry {
@@ -862,11 +882,15 @@ mod tests {
                     source_metadata_json: "{}".to_string(),
                     display_metadata_json: None,
                 },
-            ).unwrap();
+            )
+            .unwrap();
             let html = "<style>@font-face{src:url(data:font/woff2;base64,V09GRjJGQUtFREFUQQ==)}</style><p>Page</p>";
             let (captured, fonts) = crate::downloader::font_extractor::extract_and_rewrite(
-                html, &self.paths.store_path, "test-archive",
-            ).unwrap();
+                html,
+                &self.paths.store_path,
+                "test-archive",
+            )
+            .unwrap();
             let page_name = format!("{}.html", crate::hash::hash_bytes(captured.as_bytes()));
             let page_path = self.paths.store_path.join("raw").join(&page_name);
             std::fs::write(&page_path, &captured).unwrap();
@@ -881,7 +905,8 @@ mod tests {
                     logical_path: None,
                     metadata_json: None,
                 },
-            ).unwrap();
+            )
+            .unwrap();
             let font = &fonts[0];
             database::add_entry_artifact(
                 &conn,
@@ -894,8 +919,14 @@ mod tests {
                     logical_path: None,
                     metadata_json: None,
                 },
-            ).unwrap();
-            (entry.entry_uid, page_name, format!("{}{}", font.sha256, font.ext), captured)
+            )
+            .unwrap();
+            (
+                entry.entry_uid,
+                page_name,
+                format!("{}{}", font.sha256, font.ext),
+                captured,
+            )
         }
 
         /// Create a parent + child entry pair. Returns (parent_uid, child_uid).
@@ -904,8 +935,14 @@ mod tests {
             let n = self.si_counter.get();
             self.si_counter.set(n + 2);
             let si_parent = database::upsert_source_identity(
-                &conn, "youtube", "playlist", Some(&format!("p-{n}")), None, &format!("yt:p:{n}"),
-            ).unwrap();
+                &conn,
+                "youtube",
+                "playlist",
+                Some(&format!("p-{n}")),
+                None,
+                &format!("yt:p:{n}"),
+            )
+            .unwrap();
             let parent = database::create_archived_entry(
                 &conn,
                 &database::NewEntry {
@@ -923,10 +960,17 @@ mod tests {
                     source_metadata_json: "{}".to_string(),
                     display_metadata_json: None,
                 },
-            ).unwrap();
+            )
+            .unwrap();
             let si_child = database::upsert_source_identity(
-                &conn, "youtube", "video", Some(&format!("c-{n}")), None, &format!("yt:c:{n}"),
-            ).unwrap();
+                &conn,
+                "youtube",
+                "video",
+                Some(&format!("c-{n}")),
+                None,
+                &format!("yt:c:{n}"),
+            )
+            .unwrap();
             let child = database::create_archived_entry(
                 &conn,
                 &database::NewEntry {
@@ -944,7 +988,8 @@ mod tests {
                     source_metadata_json: "{}".to_string(),
                     display_metadata_json: None,
                 },
-            ).unwrap();
+            )
+            .unwrap();
             (parent.entry_uid, child.entry_uid)
         }
     }
@@ -977,7 +1022,10 @@ mod tests {
         let (file, _, filename, _) = export.open().unwrap();
         assert!(filename.ends_with(".zip"), "filename: {filename}");
         let html = read_zip_entry(file, "index.html");
-        assert!(html.contains("&lt;b&gt;&amp;test"), "title should be HTML-escaped");
+        assert!(
+            html.contains("&lt;b&gt;&amp;test"),
+            "title should be HTML-escaped"
+        );
         assert!(html.contains("Preserved with"), "credit present");
         assert!(html.contains("github.com/thegeneralist01/archivr"));
         assert!(!html.contains("/api/"), "no /api/ paths");
@@ -997,7 +1045,10 @@ mod tests {
         let export = export_entries(&ctx.paths, &[uid], &opts).unwrap();
         let (file, _, _, _) = export.open().unwrap();
         let html = read_zip_entry(file, "index.html");
-        assert!(!html.to_lowercase().contains("archivr"), "no archivr mention when credit off");
+        assert!(
+            !html.to_lowercase().contains("archivr"),
+            "no archivr mention when credit off"
+        );
     }
 
     #[test]
@@ -1016,8 +1067,18 @@ mod tests {
         assert!(filename.ends_with(".zip"));
         let archive = zip::ZipArchive::new(file).unwrap();
         let names: Vec<String> = archive.file_names().map(str::to_string).collect();
-        assert!(names.iter().any(|n| n.contains("01-") && n.ends_with("index.html")), "01 missing; {names:?}");
-        assert!(names.iter().any(|n| n.contains("02-") && n.ends_with("index.html")), "02 missing; {names:?}");
+        assert!(
+            names
+                .iter()
+                .any(|n| n.contains("01-") && n.ends_with("index.html")),
+            "01 missing; {names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .any(|n| n.contains("02-") && n.ends_with("index.html")),
+            "02 missing; {names:?}"
+        );
     }
 
     #[test]
@@ -1040,7 +1101,8 @@ mod tests {
     #[test]
     fn markdown_export_fences_plain_text_but_keeps_markdown_source_raw() {
         let ctx = TestCtx::new();
-        let source = "# heading\n[link](https://example.com)\n<script>alert(1)</script>\n```\ninner\n```";
+        let source =
+            "# heading\n[link](https://example.com)\n<script>alert(1)</script>\n```\ninner\n```";
         let plain_uid = ctx.add_text_entry("Plain text", source);
         let markdown_uid = ctx.add_text_entry_with_extension("Markdown", source, "md");
         let opts = ExportOptions {
@@ -1126,7 +1188,10 @@ mod tests {
         let other_uid = ctx.add_text_entry("Other", "text");
         assert!(captured.contains("/api/archives/test-archive/blobs/"));
         let localized = captured.replace(
-            &format!("/api/archives/test-archive/blobs/{}", font_name.trim_end_matches(".woff2")),
+            &format!(
+                "/api/archives/test-archive/blobs/{}",
+                font_name.trim_end_matches(".woff2")
+            ),
             &format!("./{font_name}"),
         );
         let localized_name = format!("{}.html", crate::hash::hash_bytes(localized.as_bytes()));
@@ -1146,7 +1211,10 @@ mod tests {
                 };
                 let export = export_entries(&ctx.paths, &uids, &opts).unwrap();
                 let (file, _, _, _) = export.open().unwrap();
-                let page = read_zip_entry(file.try_clone().unwrap(), &format!("assets/{localized_name}"));
+                let page = read_zip_entry(
+                    file.try_clone().unwrap(),
+                    &format!("assets/{localized_name}"),
+                );
                 assert!(page.contains(&format!("url(./{font_name})")));
                 assert!(!page.contains("/api/archives/test-archive/blobs/"));
                 assert_eq!(
@@ -1156,7 +1224,8 @@ mod tests {
             }
         }
 
-        let archived_page = std::fs::read_to_string(ctx.paths.store_path.join("raw").join(page_name)).unwrap();
+        let archived_page =
+            std::fs::read_to_string(ctx.paths.store_path.join("raw").join(page_name)).unwrap();
         assert_eq!(archived_page, captured);
     }
 
@@ -1194,5 +1263,4 @@ mod tests {
         assert_eq!(entry_slug("日本語"), "entry");
         assert_eq!(entry_slug("my-entry"), "my-entry");
     }
-
 }

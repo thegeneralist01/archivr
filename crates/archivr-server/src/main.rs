@@ -4,9 +4,9 @@ mod credentials;
 mod effective_config;
 #[cfg(test)]
 mod entry_access;
+mod exports;
 mod guards;
 mod jobs;
-mod exports;
 mod registry;
 mod routes;
 #[cfg(test)]

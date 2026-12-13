@@ -282,10 +282,7 @@ pub fn list_root_entries(
 
 /// Fetches one `EntrySummary` for any entry (root or child) by uid.
 /// Returns `None` if not found.
-fn get_entry_summary(
-    conn: &rusqlite::Connection,
-    entry_uid: &str,
-) -> Result<Option<EntrySummary>> {
+fn get_entry_summary(conn: &rusqlite::Connection, entry_uid: &str) -> Result<Option<EntrySummary>> {
     let sql = format!(
         "{} {} WHERE e.entry_uid = ?1 GROUP BY e.id",
         ENTRY_SELECT_COLS, ENTRY_FROM_JOINS,
@@ -338,8 +335,8 @@ pub fn get_entry_detail(
         return Ok(None);
     };
 
-    let summary = get_entry_summary(conn, entry_uid)?
-        .context("entry disappeared while loading detail")?;
+    let summary =
+        get_entry_summary(conn, entry_uid)?.context("entry disappeared while loading detail")?;
 
     let mut stmt = conn.prepare(
         "SELECT ea.artifact_role, ea.storage_area, ea.relpath, b.byte_size
@@ -446,7 +443,12 @@ pub fn list_runs_for_caller(
     )?;
     let runs = stmt
         .query_map(
-            rusqlite::params![caller_bits as i64, caller_user_uid, limit.unwrap_or(-1), offset],
+            rusqlite::params![
+                caller_bits as i64,
+                caller_user_uid,
+                limit.unwrap_or(-1),
+                offset
+            ],
             run_summary_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1606,11 +1608,7 @@ mod tests {
         uid
     }
 
-    fn set_summary_timestamps(
-        conn: &rusqlite::Connection,
-        summary_uid: &str,
-        timestamp: &str,
-    ) {
+    fn set_summary_timestamps(conn: &rusqlite::Connection, summary_uid: &str, timestamp: &str) {
         conn.execute(
             "UPDATE entry_summaries SET completed_at = ?1, updated_at = ?1 WHERE summary_uid = ?2",
             rusqlite::params![timestamp, summary_uid],
@@ -1707,7 +1705,8 @@ mod tests {
             "failed",
         )
         .unwrap();
-        database::update_entry_summary_status(&conn, &failed, "failed", None, Some("boom")).unwrap();
+        database::update_entry_summary_status(&conn, &failed, "failed", None, Some("boom"))
+            .unwrap();
         set_summary_timestamps(&conn, &failed, "2026-04-01T00:00:00Z");
 
         let matches = search_entries(
@@ -1730,11 +1729,14 @@ mod tests {
         database::assign_entry_to_tag(
             &conn,
             entry_id,
-            database::get_tag_by_uid(&conn, &tag.tag_uid).unwrap().unwrap().id,
+            database::get_tag_by_uid(&conn, &tag.tag_uid)
+                .unwrap()
+                .unwrap()
+                .id,
         )
         .unwrap();
-        let collection = database::create_collection(&conn, "Summary scope", "summary-scope", 2, false)
-            .unwrap();
+        let collection =
+            database::create_collection(&conn, "Summary scope", "summary-scope", 2, false).unwrap();
         database::add_entry_to_collection(&conn, collection.id, entry_id, 2).unwrap();
 
         let query = SearchEntriesQuery {
@@ -1929,29 +1931,70 @@ mod tests {
     #[test]
     fn caller_can_access_entry_follows_the_list_visibility_rule() {
         let (conn, user_id, run_id) = make_tag_test_db();
-        let open = make_entry_in_db(&conn, user_id, run_id, None, None, "Open", "https://e.test/open");
-        let hidden = make_entry_in_db(&conn, user_id, run_id, None, None, "Hidden", "https://e.test/hidden");
+        let open = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Open",
+            "https://e.test/open",
+        );
+        let hidden = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Hidden",
+            "https://e.test/hidden",
+        );
         // Hidden from plain users; visible only to the custom role.
         set_entry_visibility(&conn, &hidden.entry_uid, CUSTOM_ROLE);
 
-        let can = |uid: &str, bits: u32| database::caller_can_access_entry(&conn, uid, bits).unwrap();
+        let can =
+            |uid: &str, bits: u32| database::caller_can_access_entry(&conn, uid, bits).unwrap();
         assert!(can(&open.entry_uid, USER));
-        assert!(!can(&hidden.entry_uid, USER), "plain user must not reach a hidden entry");
-        assert!(can(&hidden.entry_uid, USER | CUSTOM_ROLE), "overlapping role bit grants access");
+        assert!(
+            !can(&hidden.entry_uid, USER),
+            "plain user must not reach a hidden entry"
+        );
+        assert!(
+            can(&hidden.entry_uid, USER | CUSTOM_ROLE),
+            "overlapping role bit grants access"
+        );
         assert!(can(&hidden.entry_uid, ADMIN), "admins see everything");
         assert!(can(&hidden.entry_uid, OWNER), "owners see everything");
-        assert!(!can("no-such-uid", ADMIN), "unknown entries are never accessible");
+        assert!(
+            !can("no-such-uid", ADMIN),
+            "unknown entries are never accessible"
+        );
         assert!(!can(&open.entry_uid, 0), "no role bits, no access");
     }
 
     #[test]
     fn caller_can_access_child_entries_through_their_parent() {
         let (conn, user_id, run_id) = make_tag_test_db();
-        let parent = make_entry_in_db(&conn, user_id, run_id, None, None, "Playlist", "https://e.test/pl");
-        let child = make_entry_in_db(
-            &conn, user_id, run_id, Some(parent.id), Some(parent.id), "Video", "https://e.test/pl/v1",
+        let parent = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Playlist",
+            "https://e.test/pl",
         );
-        let can = |uid: &str, bits: u32| database::caller_can_access_entry(&conn, uid, bits).unwrap();
+        let child = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(parent.id),
+            Some(parent.id),
+            "Video",
+            "https://e.test/pl/v1",
+        );
+        let can =
+            |uid: &str, bits: u32| database::caller_can_access_entry(&conn, uid, bits).unwrap();
 
         // The child inherits the parent's membership...
         assert!(can(&child.entry_uid, USER));
@@ -1964,7 +2007,10 @@ mod tests {
         // reachable even when the parent is hidden.
         set_entry_visibility(&conn, &child.entry_uid, USER);
         assert!(can(&child.entry_uid, USER));
-        assert!(!can(&parent.entry_uid, USER), "sharing the child does not expose the parent");
+        assert!(
+            !can(&parent.entry_uid, USER),
+            "sharing the child does not expose the parent"
+        );
     }
 
     #[test]
@@ -1999,9 +2045,16 @@ mod tests {
         }
         set_entry_visibility(&conn, &b.entry_uid, CUSTOM_ROLE);
 
-        let can = |sha: &str, bits: u32| database::caller_can_access_blob(&conn, sha, bits).unwrap();
-        assert!(can("aa", USER), "a blob shared with a visible entry stays readable");
-        assert!(!can("bb", USER), "a blob only a hidden entry uses is not readable");
+        let can =
+            |sha: &str, bits: u32| database::caller_can_access_blob(&conn, sha, bits).unwrap();
+        assert!(
+            can("aa", USER),
+            "a blob shared with a visible entry stays readable"
+        );
+        assert!(
+            !can("bb", USER),
+            "a blob only a hidden entry uses is not readable"
+        );
         assert!(can("bb", USER | CUSTOM_ROLE));
         assert!(!can("orphan", USER), "unreferenced blobs are admin-only");
         assert!(can("orphan", ADMIN));
@@ -2012,8 +2065,24 @@ mod tests {
     #[test]
     fn tag_tree_counts_only_entries_visible_to_the_caller() {
         let (conn, user_id, run_id) = make_tag_test_db();
-        let open = make_entry_in_db(&conn, user_id, run_id, None, None, "Open", "https://e.test/o");
-        let hidden = make_entry_in_db(&conn, user_id, run_id, None, None, "Hidden", "https://e.test/h");
+        let open = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Open",
+            "https://e.test/o",
+        );
+        let hidden = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Hidden",
+            "https://e.test/h",
+        );
         assign_entry_tag(&conn, &open.entry_uid, "/topic/sub").unwrap();
         assign_entry_tag(&conn, &hidden.entry_uid, "/topic/sub").unwrap();
         assign_entry_tag(&conn, &hidden.entry_uid, "/topic").unwrap();
@@ -2022,10 +2091,18 @@ mod tests {
         let counts = |bits: u32| {
             let tree = list_tag_tree(&conn, bits).unwrap();
             let topic = tree.iter().find(|n| n.tag.slug == "topic").unwrap();
-            (topic.entry_count, topic.subtree_count, topic.children[0].entry_count)
+            (
+                topic.entry_count,
+                topic.subtree_count,
+                topic.children[0].entry_count,
+            )
         };
         assert_eq!(counts(ADMIN), (1, 2, 2), "admins count everything");
-        assert_eq!(counts(USER), (0, 1, 1), "hidden entries are not counted for plain users");
+        assert_eq!(
+            counts(USER),
+            (0, 1, 1),
+            "hidden entries are not counted for plain users"
+        );
         assert_eq!(counts(USER | CUSTOM_ROLE), (1, 2, 2));
     }
 
@@ -2212,7 +2289,15 @@ mod tests {
     fn find_container_entry_id_returns_root_entry() {
         let (conn, user_id, run_id) = make_tag_test_db();
         let playlist_url = "https://www.youtube.com/playlist?list=PLtest";
-        let container = make_entry_in_db(&conn, user_id, run_id, None, None, "My Playlist", playlist_url);
+        let container = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "My Playlist",
+            playlist_url,
+        );
         let result = find_container_entry_id_by_canonical_url(&conn, playlist_url)
             .unwrap()
             .expect("should find the container");
@@ -2225,20 +2310,37 @@ mod tests {
         let child_url = "https://www.youtube.com/watch?v=abc123";
         // Create a parent container and a child whose canonical URL happens to be
         // what we're querying — should NOT be returned since it has parent_entry_id set.
-        let parent = make_entry_in_db(&conn, user_id, run_id, None, None, "PL", "https://example.com/pl");
-        let _child = make_entry_in_db(&conn, user_id, run_id, Some(parent.id), Some(parent.id), "Vid", child_url);
+        let parent = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "PL",
+            "https://example.com/pl",
+        );
+        let _child = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(parent.id),
+            Some(parent.id),
+            "Vid",
+            child_url,
+        );
         let result = find_container_entry_id_by_canonical_url(&conn, child_url).unwrap();
-        assert!(result.is_none(), "child entry should not be returned as a container");
+        assert!(
+            result.is_none(),
+            "child entry should not be returned as a container"
+        );
     }
 
     #[test]
     fn get_archived_playlist_child_urls_empty_when_no_playlist() {
         let (conn, _, _) = make_tag_test_db();
-        let urls = get_archived_playlist_child_urls(
-            &conn,
-            "https://www.youtube.com/playlist?list=PLnone",
-        )
-        .unwrap();
+        let urls =
+            get_archived_playlist_child_urls(&conn, "https://www.youtube.com/playlist?list=PLnone")
+                .unwrap();
         assert!(urls.is_empty());
     }
 
@@ -2246,12 +2348,29 @@ mod tests {
     fn get_archived_playlist_child_urls_returns_children() {
         let (conn, user_id, run_id) = make_tag_test_db();
         let playlist_url = "https://www.youtube.com/playlist?list=PLchildren";
-        let container = make_entry_in_db(&conn, user_id, run_id, None, None, "Playlist", playlist_url);
+        let container =
+            make_entry_in_db(&conn, user_id, run_id, None, None, "Playlist", playlist_url);
 
         let child1_url = "https://www.youtube.com/watch?v=vid1";
         let child2_url = "https://www.youtube.com/watch?v=vid2";
-        make_entry_in_db(&conn, user_id, run_id, Some(container.id), Some(container.id), "Vid 1", child1_url);
-        make_entry_in_db(&conn, user_id, run_id, Some(container.id), Some(container.id), "Vid 2", child2_url);
+        make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(container.id),
+            Some(container.id),
+            "Vid 1",
+            child1_url,
+        );
+        make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(container.id),
+            Some(container.id),
+            "Vid 2",
+            child2_url,
+        );
 
         let urls = get_archived_playlist_child_urls(&conn, playlist_url).unwrap();
         assert_eq!(urls.len(), 2);
@@ -2269,13 +2388,32 @@ mod tests {
 
         let vid_a = "https://www.youtube.com/watch?v=forA";
         let vid_b = "https://www.youtube.com/watch?v=forB";
-        make_entry_in_db(&conn, user_id, run_id, Some(container_a.id), Some(container_a.id), "A Vid", vid_a);
-        make_entry_in_db(&conn, user_id, run_id, Some(container_b.id), Some(container_b.id), "B Vid", vid_b);
+        make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(container_a.id),
+            Some(container_a.id),
+            "A Vid",
+            vid_a,
+        );
+        make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(container_b.id),
+            Some(container_b.id),
+            "B Vid",
+            vid_b,
+        );
 
         let urls_a = get_archived_playlist_child_urls(&conn, pl_a).unwrap();
         assert_eq!(urls_a.len(), 1);
         assert!(urls_a.contains(vid_a));
-        assert!(!urls_a.contains(vid_b), "should not include children of other playlists");
+        assert!(
+            !urls_a.contains(vid_b),
+            "should not include children of other playlists"
+        );
     }
 
     #[test]
@@ -2434,11 +2572,24 @@ mod tests {
         // the parent-collection OR arm in list_child_entries.
         let (conn, user_id, run_id) = make_tag_test_db();
 
-        let container = make_entry_in_db(&conn, user_id, run_id, None, None,
-            "Playlist", "https://example.com/pl");
-        let child = make_entry_in_db(&conn, user_id, run_id,
-            Some(container.id), Some(container.id),
-            "Video 1", "https://example.com/pl/v1");
+        let container = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Playlist",
+            "https://example.com/pl",
+        );
+        let child = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            Some(container.id),
+            Some(container.id),
+            "Video 1",
+            "https://example.com/pl/v1",
+        );
 
         // Enroll the container (but NOT the child) in a USER-visible collection (bits=2).
         let coll = database::create_collection(&conn, "My List", "my-list", 2, true).unwrap();
@@ -2446,35 +2597,73 @@ mod tests {
 
         // USER caller (bits=2): child must be visible through parent's collection.
         let children = list_child_entries(&conn, &container.entry_uid, 2).unwrap();
-        assert_eq!(children.len(), 1, "child must be visible via parent collection");
+        assert_eq!(
+            children.len(),
+            1,
+            "child must be visible via parent collection"
+        );
         assert_eq!(children[0].entry_uid, child.entry_uid);
 
         // GUEST caller (bits=1): parent collection has bits=2, so child must NOT be visible.
         let guest_children = list_child_entries(&conn, &container.entry_uid, 1).unwrap();
-        assert!(guest_children.is_empty(), "guest must not see children of a USER-only collection");
+        assert!(
+            guest_children.is_empty(),
+            "guest must not see children of a USER-only collection"
+        );
     }
 
     #[test]
     fn list_child_entries_orders_by_position_not_archived_at() {
         let (conn, user_id, run_id) = make_tag_test_db();
-        let container = make_entry_in_db(&conn, user_id, run_id, None, None,
-            "Playlist", "https://example.com/pl");
-        let mk = |title: &str, url: &str| make_entry_in_db(&conn, user_id, run_id,
-            Some(container.id), Some(container.id), title, url);
+        let container = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Playlist",
+            "https://example.com/pl",
+        );
+        let mk = |title: &str, url: &str| {
+            make_entry_in_db(
+                &conn,
+                user_id,
+                run_id,
+                Some(container.id),
+                Some(container.id),
+                title,
+                url,
+            )
+        };
         let v1 = mk("V1", "https://example.com/pl/v1");
         let v2 = mk("V2", "https://example.com/pl/v2");
         let v3 = mk("V3", "https://example.com/pl/v3");
         conn.execute(
             "UPDATE archived_entries SET archived_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
             [v3.id],
-        ).unwrap();
+        )
+        .unwrap();
         let uids = || -> Vec<String> {
-            list_child_entries(&conn, &container.entry_uid, 12).unwrap()
-                .into_iter().map(|e| e.entry_uid).collect()
+            list_child_entries(&conn, &container.entry_uid, 12)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.entry_uid)
+                .collect()
         };
-        assert_eq!(uids(), vec![v1.entry_uid.clone(), v2.entry_uid.clone(), v3.entry_uid.clone()]);
+        assert_eq!(
+            uids(),
+            vec![
+                v1.entry_uid.clone(),
+                v2.entry_uid.clone(),
+                v3.entry_uid.clone()
+            ]
+        );
 
-        let order = vec![v3.entry_uid.clone(), v1.entry_uid.clone(), v2.entry_uid.clone()];
+        let order = vec![
+            v3.entry_uid.clone(),
+            v1.entry_uid.clone(),
+            v2.entry_uid.clone(),
+        ];
         assert_eq!(
             database::reorder_child_entries(&conn, &container.entry_uid, &order).unwrap(),
             database::ReorderChildrenOutcome::Reordered
@@ -2486,5 +2675,4 @@ mod tests {
         expected.push(v4.entry_uid.clone());
         assert_eq!(uids(), expected);
     }
-
 }

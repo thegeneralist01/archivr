@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
 use crate::hash::hash_bytes;
@@ -97,9 +97,19 @@ mod tests {
         let store_path = temp_dir.path();
         let content = b"test";
 
-        let result = save(content, "text/html", store_path, "2024-01-01T12-00-00.000-abc123");
+        let result = save(
+            content,
+            "text/html",
+            store_path,
+            "2024-01-01T12-00-00.000-abc123",
+        );
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("unsupported MIME type"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported MIME type")
+        );
     }
 
     #[test]
@@ -108,10 +118,22 @@ mod tests {
         let store_path = temp_dir.path();
         let content = b"archivr text";
 
-        let result1 = save(content, "text/plain", store_path, "2024-01-01T12-00-00.000-abc123").unwrap();
+        let result1 = save(
+            content,
+            "text/plain",
+            store_path,
+            "2024-01-01T12-00-00.000-abc123",
+        )
+        .unwrap();
 
         let temp_dir2 = TempDir::new().unwrap();
-        let result2 = save(content, "text/plain", temp_dir2.path(), "2024-01-01T12-00-01.000-def456").unwrap();
+        let result2 = save(
+            content,
+            "text/plain",
+            temp_dir2.path(),
+            "2024-01-01T12-00-01.000-def456",
+        )
+        .unwrap();
 
         assert_eq!(result1.hash, result2.hash);
     }

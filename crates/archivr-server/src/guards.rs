@@ -36,7 +36,11 @@ pub fn ensure_not_last_owner(conn: &Connection, target_id: i64) -> Result<(), Ap
              JOIN roles r ON r.id = ur.role_id
              JOIN users u ON u.id = ur.user_id
              WHERE r.slug = 'owner' AND u.status = 'active'{}",
-            if exclude_target { " AND u.id != ?1" } else { " AND u.id = ?1" }
+            if exclude_target {
+                " AND u.id != ?1"
+            } else {
+                " AND u.id = ?1"
+            }
         );
         Ok(conn.query_row(&sql, [target_id], |row| row.get(0))?)
     };

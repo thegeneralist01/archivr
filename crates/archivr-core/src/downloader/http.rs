@@ -44,7 +44,8 @@ pub(crate) fn probe_url(url: &str, cookies: &HashMap<String, String>) -> Result<
         if !cookie_header.is_empty() {
             req = req.header(reqwest::header::COOKIE, &cookie_header);
         }
-        req.send().with_context(|| format!("failed to probe {url}"))?
+        req.send()
+            .with_context(|| format!("failed to probe {url}"))?
     };
 
     if head.status() != reqwest::StatusCode::METHOD_NOT_ALLOWED && !head.status().is_success() {
@@ -75,7 +76,8 @@ pub(crate) fn probe_url(url: &str, cookies: &HashMap<String, String>) -> Result<
         if !cookie_header.is_empty() {
             req = req.header(reqwest::header::COOKIE, &cookie_header);
         }
-        req.send().with_context(|| format!("failed to probe {url}"))?
+        req.send()
+            .with_context(|| format!("failed to probe {url}"))?
     };
     if !get.status().is_success() {
         bail!("HTTP {} probing {url}", get.status());
@@ -106,7 +108,12 @@ pub(crate) fn probe_url(url: &str, cookies: &HashMap<String, String>) -> Result<
 /// - The request fails or returns a non-2xx status.
 /// - The response Content-Type is `text/html` (caller should use a web-page archiver instead).
 /// - The body cannot be written to disk.
-pub fn download(url: &str, store_path: &Path, timestamp: &str, cookies: &HashMap<String, String>) -> Result<(String, String, Option<String>)> {
+pub fn download(
+    url: &str,
+    store_path: &Path,
+    timestamp: &str,
+    cookies: &HashMap<String, String>,
+) -> Result<(String, String, Option<String>)> {
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 archivr/0.1")
@@ -119,7 +126,8 @@ pub fn download(url: &str, store_path: &Path, timestamp: &str, cookies: &HashMap
         if !cookie_header.is_empty() {
             req = req.header(reqwest::header::COOKIE, &cookie_header);
         }
-        req.send().with_context(|| format!("failed to fetch {url}"))?
+        req.send()
+            .with_context(|| format!("failed to fetch {url}"))?
     };
 
     download_response(response, url, store_path, timestamp)
@@ -269,7 +277,11 @@ fn title_from_url(path: &str) -> Option<String> {
         .rsplit('/')
         .find(|s| !s.is_empty())?;
     let decoded = percent_decode(segment);
-    if decoded.is_empty() { None } else { Some(decoded) }
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
 }
 
 /// Percent-decodes a string. Handles ASCII percent-encoded sequences; multi-byte
@@ -312,12 +324,18 @@ mod tests {
 
     #[test]
     fn extension_from_url_pdf() {
-        assert_eq!(extension_from_url("https://example.com/paper.pdf"), Some(".pdf".to_string()));
+        assert_eq!(
+            extension_from_url("https://example.com/paper.pdf"),
+            Some(".pdf".to_string())
+        );
     }
 
     #[test]
     fn extension_from_url_strips_query() {
-        assert_eq!(extension_from_url("https://example.com/file.zip?token=abc"), Some(".zip".to_string()));
+        assert_eq!(
+            extension_from_url("https://example.com/file.zip?token=abc"),
+            Some(".zip".to_string())
+        );
     }
 
     #[test]
@@ -327,17 +345,26 @@ mod tests {
 
     #[test]
     fn extension_from_url_rejects_long_ext() {
-        assert_eq!(extension_from_url("https://example.com/file.toolongext"), None);
+        assert_eq!(
+            extension_from_url("https://example.com/file.toolongext"),
+            None
+        );
     }
 
     #[test]
     fn extension_from_content_type_pdf() {
-        assert_eq!(extension_from_content_type("application/pdf"), Some(".pdf".to_string()));
+        assert_eq!(
+            extension_from_content_type("application/pdf"),
+            Some(".pdf".to_string())
+        );
     }
 
     #[test]
     fn extension_from_content_type_with_params() {
-        assert_eq!(extension_from_content_type("application/pdf; charset=utf-8"), Some(".pdf".to_string()));
+        assert_eq!(
+            extension_from_content_type("application/pdf; charset=utf-8"),
+            Some(".pdf".to_string())
+        );
     }
 
     #[test]
@@ -474,7 +501,9 @@ mod tests {
                     }
                 };
                 let mut request_line = String::new();
-                BufReader::new(&stream).read_line(&mut request_line).unwrap();
+                BufReader::new(&stream)
+                    .read_line(&mut request_line)
+                    .unwrap();
                 assert!(
                     request_line.starts_with(method),
                     "unexpected request: {request_line}"
@@ -499,7 +528,10 @@ mod tests {
     fn capture_reuses_probe_get_for_single_use_file() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
-        use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
         use std::time::{Duration, Instant};
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -521,14 +553,24 @@ mod tests {
                     Err(e) => panic!("accept failed: {e}"),
                 };
                 let mut request_line = String::new();
-                BufReader::new(&stream).read_line(&mut request_line).unwrap();
+                BufReader::new(&stream)
+                    .read_line(&mut request_line)
+                    .unwrap();
                 if request_line.starts_with("HEAD ") {
-                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
                 } else if request_line.starts_with("GET ") {
                     if server_get_count.fetch_add(1, Ordering::SeqCst) == 0 {
                         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 9\r\nConnection: close\r\n\r\n%PDF-1.7\n").unwrap();
                     } else {
-                        write!(stream, "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        write!(
+                            stream,
+                            "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .unwrap();
                     }
                 } else {
                     panic!("unexpected request: {request_line}");
@@ -542,7 +584,8 @@ mod tests {
             &temp.path().join("store"),
             "single-use-file",
             false,
-        ).unwrap();
+        )
+        .unwrap();
         let result = crate::capture::perform_capture(
             &paths,
             &format!("http://{addr}/one-time.pdf"),
