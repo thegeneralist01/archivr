@@ -4,6 +4,7 @@ use archivr_core::{
     capture::CaptureConfig,
     downloader::ytdlp_tools::{tools_status, update_tools, ToolCandidate},
     export::{self, ExportFormat, ExportLayout, ExportOptions},
+    thread_title,
 };
 use clap::{Parser, Subcommand};
 use std::{env, path::Path, process};
@@ -24,6 +25,11 @@ enum Command {
         /// Skip downloading YouTube subtitles
         #[arg(long)]
         no_subtitles: bool,
+        /// Title newly archived X threads with these summary providers, tried in order
+        /// (comma-separated: anthropic_http, openai_compatible, claude_cli, codex_cli).
+        /// Defaults to ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS; empty = off (the default)
+        #[arg(long, value_name = "PROVIDERS")]
+        auto_title_providers: Option<String>,
     },
     Init {
         /// Path to initialize the archive in
@@ -110,7 +116,9 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     match args.command {
-        Command::Archive { ref path, no_subtitles } => {
+        Command::Archive { ref path, no_subtitles, ref auto_title_providers } => {
+            // Validated before capturing so a typo fails fast instead of after the download.
+            let title_kinds = auto_title_kinds(auto_title_providers.as_deref())?;
             let archive_path = match archive::find_archive_path()? {
                 Some(path) => path,
                 None => {
@@ -125,6 +133,9 @@ fn main() -> Result<()> {
             };
             let result = archivr_core::capture::perform_capture(&archive_paths, path, None, None, &config)?;
             println!("Archived: run {}", result.run_uid);
+            if !title_kinds.is_empty() {
+                auto_title_threads(&archive_paths, &result.run_uid, &title_kinds);
+            }
             Ok(())
         }
 
@@ -185,6 +196,35 @@ fn main() -> Result<()> {
             YtDlpCmd::Update { version } => yt_dlp_update(version.as_deref()),
             YtDlpCmd::Status => yt_dlp_status(),
         },
+    }
+}
+
+/// Ordered auto-title providers: `--auto-title-providers` if given, else
+/// `ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS`; empty (the default) turns the feature off.
+fn auto_title_kinds(flag: Option<&str>) -> Result<Vec<String>> {
+    let (raw, source) = match flag {
+        Some(raw) => (raw.to_string(), "--auto-title-providers"),
+        None => (
+            env::var(thread_title::AUTO_TITLE_PROVIDERS_ENV).unwrap_or_default(),
+            thread_title::AUTO_TITLE_PROVIDERS_ENV,
+        ),
+    };
+    thread_title::parse_title_provider_kinds(&raw).with_context(|| format!("invalid {source}"))
+}
+
+/// Titles the X threads the capture run created (shared core code, same as the server). Every
+/// failure keeps the capture title and only warns: the capture itself already succeeded.
+fn auto_title_threads(paths: &archive::ArchivePaths, run_uid: &str, kinds: &[String]) {
+    let providers = thread_title::title_providers_from_env(kinds, |_| None, None);
+    match thread_title::auto_title_run_threads(paths, run_uid, &providers) {
+        Ok(outcomes) => {
+            for outcome in outcomes {
+                if let thread_title::AutoTitleOutcome::Titled { title, provider, .. } = outcome {
+                    println!("Titled: {title} ({provider})");
+                }
+            }
+        }
+        Err(e) => eprintln!("warn: auto thread title for run {run_uid}: {e:#}"),
     }
 }
 

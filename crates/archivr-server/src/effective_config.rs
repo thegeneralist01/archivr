@@ -97,6 +97,7 @@ pub(crate) static ENV_VARS: &[EnvSpec] = &[
     spec("ARCHIVR_OPENAI_TITLE_MODEL", "titles", Some("gpt-4o-mini"), "OpenAI-compatible model used only for thread-title generation."),
     spec("ARCHIVR_CLAUDE_TITLE_MODEL", "titles", Some("haiku"), "Claude CLI model used only for thread-title generation."),
     spec("ARCHIVR_CODEX_TITLE_MODEL", "titles", Some("gpt-6-luna"), "Codex CLI model used only for thread-title generation."),
+    spec("ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS", "titles", None, "CLI only: comma-separated summary provider kinds tried in order to title X threads captured by `archivr archive` (e.g. `claude_cli,codex_cli`); unset or empty = off. The server uses Settings › Instance instead."),
     // transcription
     spec("ARCHIVR_TRANSCRIBE_ENGINES", "transcription", None, "Comma-separated enabled local transcription engines: whisper, parakeet, phonon2."),
     spec("ARCHIVR_TRANSCRIBE_TIMEOUT", "transcription", Some("3600"), "Seconds for one whole transcription job."),

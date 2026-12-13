@@ -5,9 +5,11 @@
 //! result is saved as `Thread about <topic> — @author` (just `Thread about
 //! <topic>` when the author is unknown).
 //!
-//! Admins can also opt in to automatic titles: after a server capture creates a
-//! thread, [`auto_title_run_threads`] tries an ordered provider list and keeps
-//! the capture's `Thread by @…` title when every provider fails.
+//! Automatic titles are opt-in: after a capture creates a thread,
+//! [`auto_title_run_threads`] tries an ordered provider list and keeps the
+//! capture's `Thread by @…` title when every provider fails. The server takes the
+//! list from its instance settings; `archivr archive` from
+//! `--auto-title-providers` or [`AUTO_TITLE_PROVIDERS_ENV`].
 //!
 //! The title model never inherits the summary model (`ARCHIVR_*_MODEL`). It is
 //! resolved as: the admin's instance setting (passed in by the caller; core
@@ -384,6 +386,38 @@ pub fn format_thread_title(topic: &str, author: &str) -> String {
 
 fn short(s: &str) -> String {
     s.chars().take(200).collect()
+}
+
+/// Env var the CLI reads for automatic thread titles: comma-separated summary provider kinds in
+/// priority order; unset or empty = off. The server uses its instance setting instead.
+pub const AUTO_TITLE_PROVIDERS_ENV: &str = "ARCHIVR_AUTO_THREAD_TITLE_PROVIDERS";
+
+/// Trims and checks an ordered automatic-title provider list: known summary provider kinds
+/// (`summarizer::PROVIDER_KINDS`) only, each at most once.
+pub fn validate_title_provider_kinds<S: AsRef<str>>(
+    kinds: impl IntoIterator<Item = S>,
+) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in kinds {
+        let kind = raw.as_ref().trim();
+        if !summarizer::PROVIDER_KINDS.contains(&kind) {
+            bail!(
+                "unknown summary provider {kind:?}; expected one of: {}",
+                summarizer::PROVIDER_KINDS.join(", ")
+            );
+        }
+        if out.iter().any(|k| k == kind) {
+            bail!("provider {kind:?} is listed more than once");
+        }
+        out.push(kind.to_string());
+    }
+    Ok(out)
+}
+
+/// Parses a comma-separated provider list (`claude_cli,codex_cli`); blank segments are ignored,
+/// so an empty or whitespace-only value is an empty list (feature off).
+pub fn parse_title_provider_kinds(raw: &str) -> Result<Vec<String>> {
+    validate_title_provider_kinds(raw.split(',').map(str::trim).filter(|s| !s.is_empty()))
 }
 
 /// One provider in an automatic-title priority list. `config` is the resolved title config, or
@@ -936,6 +970,20 @@ mod tests {
         let (_t2, page_paths, page) = fixture("page", &[]);
         let out = auto_title(&page_paths, &run_uid_of(&page_paths, &page.entry_uid), &providers);
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn parse_title_provider_kinds_keeps_order_and_rejects_bad_lists() {
+        assert_eq!(
+            parse_title_provider_kinds(" codex_cli , anthropic_http,claude_cli ").unwrap(),
+            ["codex_cli", "anthropic_http", "claude_cli"]
+        );
+        assert!(parse_title_provider_kinds("").unwrap().is_empty());
+        assert!(parse_title_provider_kinds(" , ").unwrap().is_empty());
+        let err = parse_title_provider_kinds("claude_cli,gemini").unwrap_err();
+        assert!(format!("{err}").contains("unknown summary provider \"gemini\""), "{err}");
+        let err = parse_title_provider_kinds("claude_cli, claude_cli").unwrap_err();
+        assert!(format!("{err}").contains("more than once"), "{err}");
     }
 
     #[test]
