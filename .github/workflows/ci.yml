@@ -1,8 +1,8 @@
 name: CI
 
 # One workflow for the whole monorepo. Pull requests run only the jobs whose
-# inputs changed; pushes to master and manual runs run everything. Branch
-# protection should require the single `CI result` check.
+# inputs changed; pushes to master and manual runs run everything. The
+# `CI result` job summarises the run in one check.
 
 on:
   push:
