@@ -1,0 +1,111 @@
+> **Status: Contract.** The authoritative copy is `archivr/docs/superpowers/specs/2026-10-08-mcp-api-extensions.md`
+> (status "Contract", exact JSON field names, status codes and limits). This file is the working copy the MCP tool
+> modules are built against. Where the two disagree, the archivr spec wins; update `src/client/schemas.ts` to match it.
+>
+> Response shapes the client must parse, as implemented in archivr PR #40 (merged as `3b748fb`).
+> Where the implementation differs from the spec, the client parses these shapes:
+>
+> - `DELETE /api/admin/roles/:slug` returns 200 with a body `{"slug","users_affected","reorder_mask_cleared"}`, not an empty body.
+> - Effective config is flat: `env_vars`, `summary_providers`, `title_models`, `transcription_engines`, `extensions`, `server`.
+> - Archive info (`GET /api/archives/:id/info`) also returns `name`, `child_entry_count` and `db_bytes`, beyond the fields listed in the archivr spec.
+> - Read-scope requests that are not GET, HEAD or OPTIONS get 403 with the body text `read-only token`.
+
+# Archivr API extensions (the contract)
+
+Errors `{"error": msg}`; 401 unauth, 403 role/ownership, 404 missing, 409 state conflict, 400 validation.
+
+**Shared guards** (new `archivr-server/src/guards.rs`):
+- `ensure_can_manage`: OWNER bit required if target has OWNER **or ADMIN** (strict rule).
+- `ensure_not_self`.
+- `ensure_not_last_owner`: counts *active* owners.
+
+| # | Endpoint | Role | Notes |
+|---|---|---|---|
+| U1 | `DELETE /api/admin/users/:uid` | ADMIN + guards | tx: NULL `user_roles.assigned_by_user_id` first (FK has no ON DELETE), then delete; rest cascades |
+| U2 | `POST /api/admin/users/:uid/password` `{new_password>=8, revoke_tokens?}` | ADMIN + guards | always invalidates sessions |
+| U3 | `DELETE /api/admin/users/:uid/sessions` | ADMIN + guards | |
+| U4/U5 | `GET /api/admin/users/:uid/tokens`, `DELETE …/tokens/:token_uid` | ADMIN + guards | |
+| R1 | `PATCH /api/admin/roles/:slug` `{name}` | ADMIN | custom roles only; slug immutable |
+| R2 | `DELETE /api/admin/roles/:slug` | OWNER | tx: delete `user_roles`, invalidate holders' sessions, clear bit from `reorder_children_role_bits` |
+| S1-S3 | `GET /api/auth/sessions`, `DELETE …/sessions/:handle`, `DELETE …/sessions` | own | `session_handle` = first 16 hex of `hash_token(session_uid)`. **`session_uid` is the cookie value and is never returned** |
+| T1/T2 | extend `POST/GET /api/auth/tokens` | own | adds `expires_in_days`, `scope: full\|read`; returns `expires_at`, `last_used_at`, `scope` |
+| M1 | `GET /api/auth/me` | any | additive: `user_uid`, `roles[]` |
+| J1 | `GET /api/archives/:id/capture_jobs?status&limit&offset&created_by` | USER | own jobs only; ADMIN all; NULL-owner rows admin-only |
+| J2 | extend `GET …/capture_jobs/:uid` | USER | adds `entry_uids`, `items[]` (from `archive_run_items.produced_entry_id`); non-owner non-admin gets 404 |
+| J3 | `GET …/runs` | auth | **filter by access**: visible if admin, or caller created the job, or caller can see ≥1 produced entry (reuse the existing entry-visibility/collection filter). Pre-migration runs follow entry access |
+| I1 | `GET /api/archives/:id/info` | ADMIN | counts and sizes only, no filesystem paths |
+| I2 | `GET /api/admin/effective-config` | ADMIN | new `effective_config.rs` with static `ENV_VARS` table (name, group, description, secret, default). Secrets show `set` only; URLs lose userinfo/query. Reuses `thread_title::resolve_title_model`, `summarizer::provider_from_env`. Drift unit test greps `ARCHIVR_*` literals across crates |
+
+**Hardening of existing endpoints** (found during design):
+- `PATCH …/users/:uid/status`: guards; cannot disable self or last owner.
+- `POST/DELETE …/users/:uid/roles`: granting `owner` or `admin` needs OWNER; unknown slug → 404 (currently 500); last-owner removal → 409 (currently 500).
+- `capture_handler` accepts any `file://` locator, so a USER can capture `/etc/passwd` and read it back. Fix: `file://` allowed only for staged uploads (400 otherwise). CLI unaffected.
+- Bearer auth never calls `touch_token`, so `last_used_at` is always NULL. Call it, throttled to 60 s.
+- `patch_me`: enforce min password length 8, invalidate other sessions.
+- `GET /api/archives` is unauthenticated and returns `archive_path`. Redact it for non-admins (check the frontend doesn't depend on it).
+- **Read-scope tokens**: `api_tokens.scope` column + `token_scope.rs` middleware, so Bearer requests from `read` tokens get 403 on non-GET/HEAD.
+
+**Migrations** follow the existing convention (no version table): `let _ = ALTER TABLE … ADD COLUMN` inside `initialize_schema` / `initialize_auth_schema`.
+- `capture_jobs.created_by TEXT` (auth `user_uid`, plus index).
+- `api_tokens.scope TEXT NOT NULL DEFAULT 'full'`.
+- Add a migration test per column (legacy table, init twice).
+
+**Not proposed (YAGNI):** entry metadata edit beyond title (`visibility` column is vestigial; real visibility is collection membership), job cancel, server-side entry pagination, frontend/UI updates, admin edit of email/display name.
+
+**Tests** (follow the `oneshot` style in `routes.rs` `mod tests`; new helpers in `test_support.rs`): for every endpoint test guest 401, USER 403, ADMIN OK, ADMIN-vs-OWNER and ADMIN-vs-ADMIN 403, self 409, last-owner 409. Plus regressions: user delete after assigning roles, `session_uid` never in a response, secret canary absent from effective-config, back-dated `expires_at` → 401, read-scope token 403 on POST, job and run scoping, `file:///etc/hosts` → 400.
+
+## Entry exports (Archivr PR #42)
+
+`GET /api/archives/:id/export` accepts comma-separated `entries` (1–100 entry UIDs), `format=html|markdown`, `layout=together|separate` (default `together`), and `credit=true|false` (default `true`). It requires an authenticated user and works with a read-scope token. The response is always `application/zip`, including a single Markdown entry: the ZIP holds the document and accompanying assets. The MCP tool calls the `together` layout `combined` and saves the response locally, so its MCP annotation is `write` even though its HTTP request is GET.
+
+## Agent-written and hand-edited summaries
+
+`PUT /api/archives/:archive_id/entries/:entry_uid/summary`
+
+Inserts a new completed summary row without going through the provider pipeline. The newest completed row becomes the displayed summary; earlier rows are retained and remain in `entry_summaries`.
+
+**Request body**
+
+```json
+{
+  "kind": "agent" | "manual",
+  "tldr": "string (optional, default '')",
+  "summary": "string (required)",
+  "tags": ["string", ...] (optional, default []),
+  "model": "string (optional, agent only)"
+}
+```
+
+**Validation rules (enforced server-side; MCP zod mirrors them)**
+- `kind`: must be `"agent"` or `"manual"`. Any provider kind (`"anthropic_http"` etc.) → 400.
+- `tldr`: trimmed; empty allowed; no control characters; max 300 Unicode scalar values.
+- `summary`: trimmed; must not be empty; control characters other than `\n`, `\r`, `\t` rejected; max 20 000 characters.
+- `tags`: each tag trimmed and lowercased; empty tags silently dropped; deduped first-seen; no control characters; max 50 characters per tag; max 10 tags after dedupe.
+- `model`: trimmed; optional; empty/absent → stored as `''` / NULL; no control characters; max 100 characters. `model` is accepted only when `kind == "agent"`; passing it with `kind == "manual"` → 400.
+
+**Row attribution** (the `entry_summaries` columns written)
+| Column | Value |
+|---|---|
+| `provider_kind` | `"agent"` or `"manual"` |
+| `provider_model` | model label or `''` |
+| `resolved_model` | model label or NULL |
+| `prompt_version` | `"external"` |
+| `input_sha256` | `"external"` |
+| `status` | `"completed"` |
+| `created_at = updated_at = completed_at` | server timestamp |
+
+**Status codes**
+| Code | Meaning |
+|---|---|
+| 201 | Created; body is the full `EntrySummaryRecord` JSON |
+| 400 | Validation failure (bad kind, bad field value, model with manual) |
+| 401 | Not authenticated |
+| 403 | Insufficient role (requires USER) or read-scope token |
+| 404 | Archive or entry not found (hidden entries return 404) |
+| 409 | `{"error":"no summary to edit"}` — `kind:"manual"` and the entry has no completed summary yet |
+
+**Notes**
+- A read-scope Bearer token gets 403 (blocked by `token_scope.rs` for all non-GET/HEAD methods).
+- A provider generation running concurrently will supersede this row when it completes; that is the existing regeneration semantics.
+- Entry free-text search includes `summary_text` from the latest completed row, so the row is immediately searchable after the 201 response.
+- `"agent"` and `"manual"` are **not** added to `summarizer::PROVIDER_KINDS`; `POST …/summary` cannot request them.
