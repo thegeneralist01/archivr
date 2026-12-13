@@ -27,7 +27,7 @@ function changed() {
 for (const dir of [
   "src",
   "public",
-  path.resolve(process.env.ARCHIVR_SOURCE_DIR || "../archivr/frontend/src"),
+  path.resolve(process.env.ARCHIVR_SOURCE_DIR || "../web/src"),
 ])
   watch(dir, { recursive: true }, changed);
 for (const file of ["app.html", "popup.html", "manifest.json"])

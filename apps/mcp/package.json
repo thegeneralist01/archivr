@@ -12,7 +12,7 @@
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",
     "test": "bun test test/unit",
-    "test:e2e": ": \"${ARCHIVR_SERVER_BIN:?set ARCHIVR_SERVER_BIN to a built archivr-server}\" && : \"${ARCHIVR_CLI_BIN:?set ARCHIVR_CLI_BIN to a built archivr CLI}\" && bun test --timeout 60000 test/e2e",
+    "test:e2e": "export ARCHIVR_SERVER_BIN=\"${ARCHIVR_SERVER_BIN:-$PWD/../../target/debug/archivr-server}\" ARCHIVR_CLI_BIN=\"${ARCHIVR_CLI_BIN:-$PWD/../../target/debug/archivr}\" && test -x \"$ARCHIVR_SERVER_BIN\" -a -x \"$ARCHIVR_CLI_BIN\" || { echo \"test:e2e: run cargo build -p archivr-server -p archivr-cli first, or set ARCHIVR_SERVER_BIN and ARCHIVR_CLI_BIN\" >&2; exit 1; }; bun test --timeout 60000 test/e2e",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

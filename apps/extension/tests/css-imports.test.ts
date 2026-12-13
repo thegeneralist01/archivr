@@ -70,7 +70,7 @@ test("ships a self-contained logo mark without remote font imports", async () =>
 
 test("keeps every shared root variable and capture selector for build and dialog CSS", async () => {
   const source = path.resolve(
-    process.env.ARCHIVR_SOURCE_DIR || "../archivr/frontend/src",
+    process.env.ARCHIVR_SOURCE_DIR || "../web/src",
     "styles.css",
   );
   const sharedStyles = await readFile(source, "utf8");

@@ -9,7 +9,7 @@ JSON.parse(await readFile("manifest.json", "utf8"));
 // JSX transform and React must agree that this packaged build is production.
 process.env.NODE_ENV = "production";
 const source = path.resolve(
-  process.env.ARCHIVR_SOURCE_DIR || "../archivr/frontend/src",
+  process.env.ARCHIVR_SOURCE_DIR || "../web/src",
 );
 const aliases = {
   "@archivr": source,
@@ -60,7 +60,7 @@ await build({
 });
 await copyFile("manifest.json", "dist/manifest.json");
 // Keep runtime attribution with every unpacked/ZIP distribution.
-await copyFile("LICENSE", "dist/LICENSE");
+await copyFile("../../LICENSE", "dist/LICENSE");
 await writeFile(
   "dist/THIRD_PARTY_NOTICES.md",
   (await readFile("THIRD_PARTY_NOTICES.md", "utf8")).replaceAll(

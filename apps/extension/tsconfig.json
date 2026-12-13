@@ -11,7 +11,7 @@
     "checkJs": false,
     "skipLibCheck": true,
     "baseUrl": ".",
-    "paths": { "@archivr/*": ["../archivr/frontend/src/*"] },
+    "paths": { "@archivr/*": ["../web/src/*"] },
     "types": ["chrome", "vite/client"]
   },
   "include": ["src"]

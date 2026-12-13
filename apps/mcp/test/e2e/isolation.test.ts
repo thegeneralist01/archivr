@@ -37,6 +37,8 @@ const ADMIN_ROUTES: Route[] = [
   { method: "PATCH", path: "/api/admin/instance-settings", body: { ublock_enabled: false } },
   { method: "GET", path: "/api/admin/yt-dlp" },
   { method: "POST", path: "/api/admin/yt-dlp/update" },
+  // An unsupported scheme keeps the ADMIN reachability check offline (400, not an outbound fetch).
+  { method: "POST", path: "/api/admin/openai-models", body: { base_url: "ftp://localhost:1" } },
   { method: "GET", path: "/api/admin/cookie-rules" },
   { method: "POST", path: "/api/admin/cookie-rules", body: { pattern_kind: "domain", url_pattern: "x.test", cookies_json: "{}" } },
   { method: "PATCH", path: "/api/admin/cookie-rules/rule_dummy", body: { ordinal: 1 } },
