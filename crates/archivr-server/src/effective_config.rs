@@ -25,7 +25,7 @@ use crate::routes::{ApiError, AppState, mounted_archive};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/admin/effective-config", get(effective_config_handler))
-        .route("/api/archives/:archive_id/info", get(archive_info_handler))
+        .route("/api/archives/{archive_id}/info", get(archive_info_handler))
 }
 
 // ── Env var table ───────────────────────────────────────────────────────────

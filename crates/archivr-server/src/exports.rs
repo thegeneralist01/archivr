@@ -17,7 +17,7 @@ use crate::routes::{
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/archives/:archive_id/export", get(export_handler))
+    Router::new().route("/api/archives/{archive_id}/export", get(export_handler))
 }
 
 #[derive(Debug, serde::Deserialize)]
