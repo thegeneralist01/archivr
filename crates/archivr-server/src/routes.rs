@@ -1863,7 +1863,7 @@ async fn capture_handler(
     database::update_capture_job_notes(&conn, &job_uid, &locator_notes).ok();
     drop(conn);
     // Load cookie rules and global uBlock / cookie-ext settings from the auth DB.
-    let (cookie_rules, global_ublock, global_cookie_ext, global_modal_closer) = {
+    let (cookie_rules, global_ublock, global_cookie_ext, global_modal_closer, auto_title_providers) = {
         match database::open_auth_db(&state.auth_db_path) {
             Ok(conn) => {
                 let rules = database::list_cookie_rules(&conn).unwrap_or_default();
@@ -1873,10 +1873,11 @@ async fn capture_handler(
                     .as_ref()
                     .map(|s| s.cookie_ext_enabled)
                     .unwrap_or(true);
+                let auto_title = settings.as_ref().ok().and_then(auto_thread_title_providers);
                 let modal_closer = settings.map(|s| s.modal_closer_enabled).unwrap_or(true);
-                (rules, ublock, cookie_ext, modal_closer)
+                (rules, ublock, cookie_ext, modal_closer, auto_title)
             }
-            Err(_) => (vec![], true, true, true),
+            Err(_) => (vec![], true, true, true, None),
         }
     };
     // Per-capture body overrides global; if body doesn't specify, use the global setting.
@@ -1920,6 +1921,16 @@ async fn capture_handler(
             &capture_config,
         )) {
             Ok(result) => {
+                // Opt-in: title the X threads this run created before the job completes, so the
+                // refreshed list shows the final title. Failures keep `Thread by @…`, never fail
+                // the capture.
+                if let Some(providers) = &auto_title_providers {
+                    if let Err(e) = catch_job_panic("auto thread title", &job_uid_bg, || {
+                        thread_title::auto_title_run_threads(&archive_paths, &result.run_uid, providers)
+                    }) {
+                        eprintln!("warn: auto thread title for job {job_uid_bg}: {e:#}");
+                    }
+                }
                 let mut notes_map = serde_json::Map::new();
                 if result.ublock_skipped {
                     notes_map.insert("ublock_skipped".into(), serde_json::Value::Bool(true));
@@ -2813,6 +2824,17 @@ async fn update_instance_settings_handler(
             settings.openai_api_key = Some(trimmed.to_string());
         }
     }
+    if let Some(v) = body.auto_thread_title_enabled {
+        settings.auto_thread_title_enabled = v;
+    }
+    if let Some(kinds) = body.auto_thread_title_providers {
+        settings.auto_thread_title_providers = validate_auto_title_providers(kinds)?;
+    }
+    if settings.auto_thread_title_enabled && settings.auto_thread_title_providers.is_empty() {
+        return Err(ApiError::bad_request(
+            "automatic thread titles need at least one provider",
+        ));
+    }
     if let Some(raw) = body.openai_model {
         let trimmed = raw.trim();
         settings.openai_model = if trimmed.is_empty() {
@@ -2882,6 +2904,43 @@ async fn fetch_openai_models_handler(
     .map_err(|e| ApiError::bad_request(&format!("failed to fetch models: {e:#}")))?;
 
     Ok(Json(serde_json::json!({ "models": models })))
+}
+
+/// Trims and checks an ordered automatic-title provider list: known kinds only, no duplicates.
+fn validate_auto_title_providers(kinds: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let mut out: Vec<String> = Vec::with_capacity(kinds.len());
+    for raw in kinds {
+        let kind = raw.trim();
+        if !summarizer::PROVIDER_KINDS.contains(&kind) {
+            return Err(ApiError::bad_request(&format!(
+                "unknown summary provider {kind:?}; expected one of: {}",
+                summarizer::PROVIDER_KINDS.join(", ")
+            )));
+        }
+        if out.iter().any(|k| k == kind) {
+            return Err(ApiError::bad_request(&format!(
+                "provider {kind:?} is listed more than once"
+            )));
+        }
+        out.push(kind.to_string());
+    }
+    Ok(out)
+}
+
+/// Ordered title providers for automatic thread titles, resolved like the manual Generate title
+/// path (instance title model and OpenAI overrides, then env, then defaults). `None` when off.
+fn auto_thread_title_providers(
+    settings: &database::InstanceSettings,
+) -> Option<Vec<thread_title::TitleProvider>> {
+    if !settings.auto_thread_title_enabled || settings.auto_thread_title_providers.is_empty() {
+        return None;
+    }
+    let openai_overrides = settings.openai_compatible_overrides();
+    Some(thread_title::title_providers_from_env(
+        &settings.auto_thread_title_providers,
+        |kind| settings.title_model_override(kind).map(str::to_string),
+        Some(&openai_overrides),
+    ))
 }
 
 const MAX_TITLE_MODEL_CHARS: usize = 100;
@@ -3407,6 +3466,9 @@ struct UpdateInstanceSettingsBody {
     openai_base_url: Option<String>,
     openai_api_key: Option<String>,
     openai_model: Option<String>,
+    auto_thread_title_enabled: Option<bool>,
+    /// Provider kinds in priority order; unique, from `summarizer::PROVIDER_KINDS`.
+    auto_thread_title_providers: Option<Vec<String>>,
 }
 
 async fn admin_list_users(
@@ -9061,6 +9123,278 @@ mod tests {
         assert_eq!(instance_status, StatusCode::OK, "{instance_body}");
         assert_eq!(instance_body["title"], instance_expected);
         assert_eq!(stored_title().as_deref(), Some(instance_expected));
+    }
+
+    #[tokio::test]
+    async fn instance_settings_auto_thread_title_validates_and_persists_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _, auth_path) = make_test_registry(&dir);
+        let owner = make_test_session(&auth_path);
+        let patch = |body: serde_json::Value, cookie: String| {
+            let (registry, auth_path) = (registry.clone(), auth_path.clone());
+            async move {
+                let resp = app(registry, auth_path)
+                    .oneshot(patch_settings_request(body, &cookie))
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+            }
+        };
+
+        let s = get_settings_json(registry.clone(), auth_path.clone(), &owner).await;
+        assert_eq!(s["auto_thread_title_enabled"], false);
+        assert_eq!(s["auto_thread_title_providers"], serde_json::json!([]));
+
+        for (body, needle) in [
+            (serde_json::json!({ "auto_thread_title_enabled": true }), "at least one provider"),
+            (
+                serde_json::json!({ "auto_thread_title_providers": ["claude_cli", "gemini"] }),
+                "unknown summary provider",
+            ),
+            (
+                serde_json::json!({ "auto_thread_title_providers": ["claude_cli", " claude_cli "] }),
+                "more than once",
+            ),
+        ] {
+            let (status, err) = patch(body.clone(), owner.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(err["error"].as_str().unwrap().contains(needle), "{body}: {err}");
+        }
+
+        let user = make_role_session(&auth_path, "plainuser", &["user"]);
+        let (status, _) = patch(
+            serde_json::json!({ "auto_thread_title_enabled": true, "auto_thread_title_providers": ["codex_cli"] }),
+            user,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let order = serde_json::json!(["codex_cli", "anthropic_http", "claude_cli"]);
+        let (status, _) = patch(
+            serde_json::json!({ "auto_thread_title_enabled": true, "auto_thread_title_providers": [" codex_cli", "anthropic_http", "claude_cli"] }),
+            owner.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let s = get_settings_json(registry.clone(), auth_path.clone(), &owner).await;
+        assert_eq!(s["auto_thread_title_enabled"], true);
+        assert_eq!(s["auto_thread_title_providers"], order);
+
+        // An unrelated save keeps both; clearing the list while enabled is refused.
+        let (status, _) = patch(serde_json::json!({ "ublock_enabled": false }), owner.clone()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) =
+            patch(serde_json::json!({ "auto_thread_title_providers": [] }), owner.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let s = get_settings_json(registry.clone(), auth_path.clone(), &owner).await;
+        assert_eq!(s["auto_thread_title_providers"], order);
+
+        // Disabling keeps the saved priority for later.
+        let (status, _) =
+            patch(serde_json::json!({ "auto_thread_title_enabled": false }), owner.clone()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let s = get_settings_json(registry, auth_path, &owner).await;
+        assert_eq!(s["auto_thread_title_enabled"], false);
+        assert_eq!(s["auto_thread_title_providers"], order);
+    }
+
+    #[test]
+    fn auto_thread_title_providers_resolve_in_saved_order_only_when_enabled() {
+        let mut settings = database::InstanceSettings {
+            public_index_enabled: false,
+            public_entry_content_enabled: false,
+            open_registration_enabled: false,
+            default_entry_visibility: 0,
+            ublock_enabled: true,
+            cookie_ext_enabled: true,
+            modal_closer_enabled: true,
+            reorder_children_role_bits: 12,
+            title_model_anthropic_http: None,
+            title_model_openai_compatible: None,
+            title_model_claude_cli: Some("tiny-claude".into()),
+            title_model_codex_cli: None,
+            openai_base_url: None,
+            openai_api_key: None,
+            openai_model: None,
+            auto_thread_title_enabled: false,
+            auto_thread_title_providers: vec!["claude_cli".into(), "anthropic_http".into()],
+        };
+        assert!(auto_thread_title_providers(&settings).is_none(), "disabled by default");
+        settings.auto_thread_title_enabled = true;
+        let providers = auto_thread_title_providers(&settings).unwrap();
+        let kinds: Vec<_> = providers.iter().map(|p| p.kind.as_str()).collect();
+        assert_eq!(kinds, ["claude_cli", "anthropic_http"]);
+        // The instance title model applies, exactly as for manual Generate title.
+        match &providers[0].config {
+            Ok(summarizer::ProviderConfig::ClaudeCli(c)) => {
+                assert_eq!(c.model.as_deref(), Some("tiny-claude"))
+            }
+            other => panic!("{other:?}"),
+        }
+        settings.auto_thread_title_providers.clear();
+        assert!(auto_thread_title_providers(&settings).is_none());
+    }
+
+    /// Sets (`Some`) or clears (`None`) env vars under `ENV_LOCK`; restores them on drop.
+    struct ScopedEnv {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl ScopedEnv {
+        fn new(vars: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
+            let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = vars.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
+            for (k, v) in vars {
+                match v {
+                    Some(v) => unsafe { std::env::set_var(k, v) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+            Self { saved, _guard: guard }
+        }
+    }
+
+    impl Drop for ScopedEnv {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(v) => unsafe { std::env::set_var(k, v) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+        }
+    }
+
+    /// Stand-in for the vendored tweet scraper (run as `/bin/sh <script> …`): writes one root
+    /// status by @alice for the requested id.
+    const FAKE_THREAD_SCRAPER: &str = r#"tweet_id=""
+output_dir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tweet-ids) tweet_id="$2"; shift 2 ;;
+    --output-dir) output_dir="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$output_dir"
+printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"screen_name":"alice"}}\n' "$tweet_id" > "$output_dir/tweet-$tweet_id.json"
+"#;
+
+    /// Posts a capture through the API, waits for its job to finish, and returns the titles of
+    /// the thread entries the run created.
+    async fn capture_and_wait(
+        registry: &ServerRegistry,
+        auth_path: &std::path::Path,
+        archive_path: &std::path::Path,
+        cookie: &str,
+        locator: &str,
+    ) -> Vec<Option<String>> {
+        let resp = app(registry.clone(), auth_path.to_path_buf())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/captures")
+                    .header("content-type", "application/json")
+                    .header("cookie", cookie)
+                    .body(Body::from(serde_json::json!({ "locator": locator }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let job_uid = body_json(resp).await["job_uid"].as_str().unwrap().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let (status, run_uid, error): (String, Option<String>, Option<String>) =
+                database::open_or_initialize(archive_path)
+                    .unwrap()
+                    .query_row(
+                        "SELECT status, run_uid, error_text FROM capture_jobs WHERE job_uid = ?1",
+                        [&job_uid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap();
+            match status.as_str() {
+                "completed" => {
+                    let conn = database::open_or_initialize(archive_path).unwrap();
+                    return database::list_run_thread_entries(&conn, &run_uid.unwrap())
+                        .unwrap()
+                        .into_iter()
+                        .map(|(_, title)| title)
+                        .collect();
+                }
+                "failed" => panic!("capture {locator} failed: {error:?}"),
+                _ => {}
+            }
+            assert!(std::time::Instant::now() < deadline, "capture {locator} timed out");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn capture_auto_titles_new_threads_only_when_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let scraper = dir.path().join("fake-scraper.sh");
+        std::fs::write(&scraper, FAKE_THREAD_SCRAPER).unwrap();
+        let creds = dir.path().join("twitter-creds.txt");
+        std::fs::write(&creds, "auth_token=x;ct0=y").unwrap();
+        let claude = write_transcribe_stub(
+            dir.path(),
+            "fake-claude",
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' 'Rust async runtimes compared'\n",
+        );
+        let _env = ScopedEnv::new(&[
+            ("ARCHIVR_TWEET_PYTHON", Some("/bin/sh".as_ref())),
+            ("ARCHIVR_TWEET_SCRAPER", Some(scraper.as_os_str())),
+            ("ARCHIVR_TWITTER_CREDENTIALS_FILE", Some(creds.as_os_str())),
+            ("ARCHIVR_CLAUDE_CLI", Some(claude.as_os_str())),
+            ("ARCHIVR_CLAUDE_TITLE_MODEL", None),
+            // Makes anthropic_http unavailable, so the list must fall through to claude_cli.
+            ("ARCHIVR_ANTHROPIC_API_KEY", None),
+        ]);
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        let owner = make_test_session(&auth_path);
+
+        // Default (disabled): the capture title stays generic.
+        let first = capture_and_wait(&registry, &auth_path, &archive_path, &owner, "x:thread:9001").await;
+        assert_eq!(first, [Some("Thread by @alice".to_string())]);
+
+        let resp = app(registry.clone(), auth_path.clone())
+            .oneshot(patch_settings_request(
+                serde_json::json!({
+                    "auto_thread_title_enabled": true,
+                    "auto_thread_title_providers": ["anthropic_http", "claude_cli"],
+                }),
+                &owner,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+        let second = capture_and_wait(&registry, &auth_path, &archive_path, &owner, "x:thread:9002").await;
+        assert_eq!(
+            second,
+            [Some("Thread about Rust async runtimes compared — @alice".to_string())]
+        );
+
+        // The earlier entry is not retitled by a later capture.
+        let titles: Vec<String> = {
+            let conn = database::open_or_initialize(&archive_path).unwrap();
+            let mut stmt = conn
+                .prepare("SELECT title FROM archived_entries WHERE entity_kind = 'tweet_thread' ORDER BY id")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        assert_eq!(titles[0], "Thread by @alice");
+
+        // Every provider failing keeps the generic title and still completes the capture.
+        unsafe { std::env::set_var("ARCHIVR_CLAUDE_CLI", dir.path().join("missing-claude")) };
+        let third = capture_and_wait(&registry, &auth_path, &archive_path, &owner, "x:thread:9003").await;
+        assert_eq!(third, [Some("Thread by @alice".to_string())]);
     }
 
     #[tokio::test]

@@ -194,6 +194,11 @@ pub struct InstanceSettings {
     pub openai_api_key: Option<String>,
     /// Optional default model for the OpenAI-compatible endpoint.
     pub openai_model: Option<String>,
+    /// Generate a title for every newly captured X thread (server captures only). Default off.
+    pub auto_thread_title_enabled: bool,
+    /// Summary provider kinds tried in order for automatic thread titles; unique, known kinds
+    /// (validated by the server). Stored as a JSON array.
+    pub auto_thread_title_providers: Vec<String>,
 }
 
 impl InstanceSettings {
@@ -856,6 +861,15 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
             [],
         );
     }
+    // Automatic thread titles: off by default, ordered provider kinds as a JSON array (idempotent migration)
+    let _ = conn.execute(
+        "ALTER TABLE instance_settings ADD COLUMN auto_thread_title_enabled INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE instance_settings ADD COLUMN auto_thread_title_providers TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
 
 
     // Backfill allocations for custom roles created before role_bit_allocations existed.
@@ -1118,7 +1132,9 @@ pub fn get_instance_settings(conn: &Connection) -> Result<InstanceSettings> {
                 COALESCE(reorder_children_role_bits, 12),
                 title_model_anthropic_http, title_model_openai_compatible,
                 title_model_claude_cli, title_model_codex_cli,
-                openai_base_url, openai_api_key, openai_model
+                openai_base_url, openai_api_key, openai_model,
+                COALESCE(auto_thread_title_enabled, 0),
+                COALESCE(auto_thread_title_providers, '[]')
          FROM instance_settings WHERE id = 1",
         [],
         |row| {
@@ -1138,6 +1154,10 @@ pub fn get_instance_settings(conn: &Connection) -> Result<InstanceSettings> {
                 openai_base_url: row.get(12)?,
                 openai_api_key: row.get(13)?,
                 openai_model: row.get(14)?,
+                auto_thread_title_enabled: row.get::<_, i64>(15)? != 0,
+                // A malformed value (never written by this code) reads as "no providers".
+                auto_thread_title_providers: serde_json::from_str(&row.get::<_, String>(16)?)
+                    .unwrap_or_default(),
             })
         },
     )
@@ -1161,7 +1181,9 @@ pub fn update_instance_settings(conn: &Connection, settings: &InstanceSettings) 
              title_model_codex_cli = ?12,
              openai_base_url = ?13,
              openai_api_key = ?14,
-             openai_model = ?15
+             openai_model = ?15,
+             auto_thread_title_enabled = ?16,
+             auto_thread_title_providers = ?17
          WHERE id = 1",
         params![
             settings.public_index_enabled as i64,
@@ -1179,6 +1201,8 @@ pub fn update_instance_settings(conn: &Connection, settings: &InstanceSettings) 
             settings.openai_base_url,
             settings.openai_api_key,
             settings.openai_model,
+            settings.auto_thread_title_enabled as i64,
+            serde_json::to_string(&settings.auto_thread_title_providers)?,
         ],
     )?;
     Ok(())
@@ -1327,6 +1351,33 @@ pub fn update_entry_title(conn: &Connection, entry_uid: &str, title: Option<&str
         params![title, entry_uid],
     )?;
     Ok(n > 0)
+}
+
+/// Sets `title` only while the entry's title is still `expected` (compare-and-set), so a rename
+/// made in the meantime wins. Returns `Ok(false)` when the title changed or the entry is gone.
+pub fn update_entry_title_if_unchanged(
+    conn: &Connection,
+    entry_uid: &str,
+    expected: Option<&str>,
+    title: &str,
+) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE archived_entries SET title = ?1 WHERE entry_uid = ?2 AND title IS ?3",
+        params![title, entry_uid, expected],
+    )?;
+    Ok(n > 0)
+}
+
+/// `(entry_uid, title)` of the root X-thread entries created by run `run_uid`, in insertion order.
+pub fn list_run_thread_entries(conn: &Connection, run_uid: &str) -> Result<Vec<(String, Option<String>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT e.entry_uid, e.title FROM archived_entries e
+         JOIN archive_runs r ON r.id = e.archive_run_id
+         WHERE r.run_uid = ?1 AND e.entity_kind = 'tweet_thread' AND e.parent_entry_id IS NULL
+         ORDER BY e.id",
+    )?;
+    let rows = stmt.query_map([run_uid], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// An `x`/`tweet` entry whose title may be a legacy bare-link auto title.
@@ -4888,6 +4939,24 @@ mod tests {
     }
 
     #[test]
+    fn instance_settings_auto_thread_title_round_trips_in_priority_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize_auth_schema(&conn).unwrap();
+        let mut s = get_instance_settings(&conn).unwrap();
+        assert!(!s.auto_thread_title_enabled);
+        assert!(s.auto_thread_title_providers.is_empty());
+
+        s.auto_thread_title_enabled = true;
+        s.auto_thread_title_providers = vec!["codex_cli".into(), "anthropic_http".into(), "claude_cli".into()];
+        update_instance_settings(&conn, &s).unwrap();
+        initialize_auth_schema(&conn).unwrap(); // re-running migrations keeps the values
+
+        let s = get_instance_settings(&conn).unwrap();
+        assert!(s.auto_thread_title_enabled);
+        assert_eq!(s.auto_thread_title_providers, ["codex_cli", "anthropic_http", "claude_cli"]);
+    }
+
+    #[test]
     fn instance_settings_openai_compatible_migrates_and_round_trips() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -4908,6 +4977,8 @@ mod tests {
         update_instance_settings(&conn, &s).unwrap();
 
         let s2 = get_instance_settings(&conn).unwrap();
+        assert!(!s2.auto_thread_title_enabled, "auto thread titles default off");
+        assert!(s2.auto_thread_title_providers.is_empty());
         assert_eq!(s2.openai_base_url.as_deref(), Some("http://localhost:8318/v1"));
         assert_eq!(s2.openai_api_key.as_deref(), Some("test-key"));
         assert_eq!(s2.openai_model.as_deref(), Some("llama3.2"));
