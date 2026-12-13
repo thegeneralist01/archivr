@@ -131,9 +131,9 @@
           # workflow does this for every system and opens a PR.
           frontendDepsHash =
             {
-              "aarch64-darwin" = "sha256-QYmiCaORbrWPVaM9xXViCZChSxwObRCjlrM03zukjQ0=";
-              "x86_64-linux" = "sha256-kY+8fLNZmQcQswFvhnNBAydZEiiGYyLHyYCZ1YNJge8=";
-              "aarch64-linux" = "sha256-X1jOZGH+rWTNhq4cRG8RvFbZ7qYmiIQLMFk5suyku+M=";
+              "aarch64-darwin" = "sha256-ufpDDvOsP5PBFdbrYZ/M/q8mNvCtT4ZvcVSvWCyAcmY=";
+              "x86_64-linux" = "sha256-g53FcTxPNt4VY2Yx0MEmfsoOn8saFmr4wkVEdXgDfNU=";
+              "aarch64-linux" = "sha256-uDVrAqKtRa4e+KevV5tAWnetSBDjO+qNHLkIfDMZyjI=";
             }
             .${system} or "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 

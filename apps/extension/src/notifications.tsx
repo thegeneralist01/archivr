@@ -33,7 +33,7 @@ export function useCaptureNotifications(
   dismiss: (id: string) => void,
 ) {
   const jobs = useRef(new Map<string, { jobUid: string; locator: string }>());
-  const settled = useRef<{ jobUid: string; locator: string }>();
+  const settled = useRef<{ jobUid: string; locator: string } | undefined>(undefined);
   return {
     onJobStarted(job: { id: string; jobUid: string; locator: string }) {
       jobs.current.set(job.id, job);

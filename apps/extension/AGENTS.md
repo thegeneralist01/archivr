@@ -38,7 +38,7 @@ For user-facing behavior, capture options, server API contracts, shared UI, perm
 
 ## Conventions
 
-- Strict TypeScript and React 18; double quotes, semicolons, plain CSS. Preserve the surrounding formatting and avoid unrelated reformatting.
+- Strict TypeScript and React 19; double quotes, semicolons, plain CSS. Preserve the surrounding formatting and avoid unrelated reformatting.
 - Reuse Archivr’s CaptureDialog, tokens, typography and toast classes. Keep extension-page descendant rules away from the shared dialog. In-page UI belongs in closed ShadowRoots.
 - Store page/post IDs as strings; never convert 19-digit X IDs through JavaScript numbers.
 - Keep URL normalization, validation and target resolution in the existing pure helpers where possible.

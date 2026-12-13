@@ -1,6 +1,6 @@
 # Architecture
 
-The extension is a Bun/Vite-built Chrome Manifest V3 application using React 18 and strict TypeScript. Runtime assets are bundled; the shared Archivr capture UI is imported at build time from `apps/web/src` in the same repository and commit.
+The extension is a Bun/Vite-built Chrome Manifest V3 application using React 19 and strict TypeScript. Runtime assets are bundled; the shared Archivr capture UI is imported at build time from `apps/web/src` in the same repository and commit.
 
 ## Boundaries and flow
 
