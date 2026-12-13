@@ -1,17 +1,25 @@
-# Archivr Mental Model
+# Architecture overview
 
-This document explains the current project shape after the workspace refactor.
+Where behavior lives, how data flows through capture and reads, and where to edit. Read this before a structural change.
+User-facing behavior is documented in the [user guide](../README.md#user-guide).
 
-## Key Documents
+## Modules
 
-| Document | Role |
-|---|---|
-| `ARCHIVR-MENTAL-MODEL.md` | **This file.** Current architecture, data flows, and where to edit. |
-| `docs/README.md` | User-facing docs: how to run the tool, supported inputs, environment variables. |
+| Module | Path | Role |
+|---|---|---|
+| Core | `crates/archivr-core` | Archive truth: capture, schema, queries, downloaders, summaries |
+| Server | `crates/archivr-server` | HTTP API, auth, archive registry, serves the web UI |
+| CLI | `crates/archivr-cli` | `archivr` binary: `init`, `archive`, `yt-dlp` |
+| Web UI | `apps/web` | React app built into `crates/archivr-server/static` |
+| Chrome extension | `apps/extension` | Captures from the browser through the server API; bundles the web UI's Capture dialog from `apps/web/src` ([architecture](../../apps/extension/docs/architecture.md)) |
+| MCP server | `apps/mcp` | Exposes the server API to MCP clients over stdio ([README](../../apps/mcp/README.md)) |
+
+The extension and MCP server are API clients: the server stays the authority for validation and access control.
+The rest of this document covers the core, server, CLI and web UI.
 
 ## The Big Model
 
-archivr is now a Rust workspace with three crates:
+The Rust workspace has three crates:
 
 ```mermaid
 flowchart LR
@@ -76,7 +84,7 @@ Rules:
 - New children are always appended (`MAX(position)+1` in `create_archived_entry`): an initial playlist/channel capture keeps playlist enumeration order; sync appends newly found videos after the existing (possibly user-reordered) children.
 - Users whose roles are allowed by the instance setting `reorder_children_role_bits` (auth DB `instance_settings`; default ADMIN|OWNER = 12; editable only by the Owner in Settings → Instance → Permissions) reorder an expanded parent's children on the main page. Exactly one control is shown, selected purely in CSS: the ↑/↓ buttons are the default, and a single `(hover: hover) and (pointer: fine) and (min-width: 641px)` query swaps in the drag handle (HTML5 drag-and-drop). Touch, no-pointer, phone-width (≤ 640px) viewports, and browsers that can't evaluate the query keep the arrows, since HTML5 DnD is unreliable there and no feature test detects it. Alt+↑/↓ on a focused child row works on all inputs (advertised via `aria-keyshortcuts`). The UI sends the full child UID list to `PUT /api/archives/:archive_id/entries/:entry_uid/children/order` (401 guest, 403 role not in mask, 404 unknown parent or a parent the caller can't see under the `list_child_entries` rule (`database::caller_sees_all_children`), 400 unless the list is exactly the current children). `/api/auth/me` and login return `can_reorder_children`; the UI hides reorder controls when it is false.
 
-If a feature touches how entries are parented or how the UI groups them, start in `archivr-core` (`database.rs` for schema, `archive.rs` for listing, `capture.rs` for creation). Child-order UI lives in `routes.rs` (`reorder_entry_children_handler`) and `frontend/src/components/EntryRow.jsx`.
+If a feature touches how entries are parented or how the UI groups them, start in `archivr-core` (`database.rs` for schema, `archive.rs` for listing, `capture.rs` for creation). Child-order UI lives in `routes.rs` (`reorder_entry_children_handler`) and `apps/web/src/components/EntryRow.jsx`.
 
 ## How To Run It
 
@@ -285,7 +293,7 @@ keep the synchronous preflight.
 media or a yt-dlp audio download, ffmpeg to 16 kHz mono WAV, all within one `ARCHIVR_TRANSCRIBE_TIMEOUT` budget
 (ffmpeg and engines via `process::run_with_timeout`; the yt-dlp audio call via `ytdlp.rs`'s own runner). The result is a `subtitle` artifact with kind `transcribed`, origin `transcription`, plus
 `engine` and `model` metadata. Spec and deviations:
-`docs/superpowers/specs/2026-10-05-local-transcription-fallback.md`.
+[local transcription fallback](../design/2026-10-05-local-transcription-fallback.md).
 
 ## yt-dlp Lifecycle
 
@@ -362,7 +370,7 @@ fetch is in flight (`has_pending_subtitle_fetches`). Every one of these calls is
 | Which JS runtime yt-dlp gets (Deno resolver, `ARCHIVR_JS_RUNTIME`, `--js-runtimes` args) | `crates/archivr-core/src/downloader/js_runtime.rs` |
 | yt-dlp/Deno update orchestration and status model (CLI + admin API) | `crates/archivr-core/src/downloader/ytdlp_tools.rs` |
 | Deno installer (CLI and UI update) | `crates/archivr-core/src/downloader/deno_install.rs` |
-| Settings › Instance › yt-dlp section | `frontend/src/components/SettingsView.jsx` (`YtDlpSection`) |
+| Settings › Instance › yt-dlp section | `apps/web/src/components/SettingsView.jsx` (`YtDlpSection`) |
 | YouTube subtitles (track planning, yt-dlp args, staging) | `crates/archivr-core/src/downloader/ytdlp.rs` |
 | Subtitle artifacts, transcript reduction, track ranking, summary-time fetch | `crates/archivr-core/src/subtitles.rs` |
 | Pasted-text capture (staging, hashing, MIME allowlist) | `crates/archivr-core/src/downloader/text.rs` and `capture.rs` |
@@ -384,13 +392,13 @@ fetch is in flight (`has_pending_subtitle_fetches`). Every one of these calls is
 | Effective config and `ENV_VARS` registry, archive info | `crates/archivr-server/src/effective_config.rs` |
 | Shared server test helpers | `crates/archivr-server/src/test_support.rs` |
 | Mounted archive config model | `crates/archivr-server/src/registry.rs` |
-| Frontend root state + routing | `frontend/src/App.jsx` |
-| Frontend API client | `frontend/src/api.js` |
-| Frontend components | `frontend/src/components/` |
-| Summary UI (provider selector, transcription engine, generate, polling, thread Generate title) | `frontend/src/components/ContextRail.jsx` |
-| Text/Markdown entry preview | `frontend/src/components/TextPreview.jsx` |
-| "Add text" capture row | `frontend/src/components/CaptureDialog.jsx` |
-| Frontend styling | `frontend/src/styles.css` |
+| Frontend root state + routing | `apps/web/src/App.jsx` |
+| Frontend API client | `apps/web/src/api.js` |
+| Frontend components | `apps/web/src/components/` |
+| Summary UI (provider selector, transcription engine, generate, polling, thread Generate title) | `apps/web/src/components/ContextRail.jsx` |
+| Text/Markdown entry preview | `apps/web/src/components/TextPreview.jsx` |
+| "Add text" capture row | `apps/web/src/components/CaptureDialog.jsx` |
+| Frontend styling | `apps/web/src/styles.css` |
 
 ## Practical Feature Rule
 

@@ -2,10 +2,10 @@
 
 ## Scope and setup
 
-This repository owns the Chrome Manifest V3 extension: service worker, content scripts, settings/onboarding, toolbar popup, packaging, and tests. It imports the shared capture UI from a sibling `archivr` checkout; that source is a build dependency, not a submodule or runtime download.
+This module owns the Chrome Manifest V3 extension: service worker, content scripts, settings/onboarding, toolbar popup, packaging, and tests. Repository-wide rules live in [root AGENTS.md](../../AGENTS.md). The shared capture UI comes from `apps/web/src` at the same commit; it is a build dependency, not a runtime download.
 
 ```sh
-# From this repository; ../archivr/frontend/src must exist.
+# From apps/extension/; ../web/src is the shared UI.
 bun install --frozen-lockfile
 bun run typecheck
 bun run test
@@ -15,11 +15,11 @@ bun run test:ui
 bun run zip
 ```
 
-Use Bun, not npm/yarn. `bun run dev` watches this repository and the shared frontend, rebuilding `dist`; Chrome still needs extension/tab reloads. `ARCHIVR_SOURCE_DIR` overrides build/watch source lookup. TypeScript paths currently require the default sibling layout.
+Use Bun, not npm/yarn. `bun run dev` watches this module and `../web/src`, rebuilding `dist`; Chrome still needs extension/tab reloads. `ARCHIVR_SOURCE_DIR` overrides build/watch source lookup; TypeScript paths use the default monorepo layout.
 
-Read [architecture](docs/architecture.md) for trust boundaries and [testing](docs/testing.md) for fixture limits. The shared-source revision used by CI is pinned in `.github/workflows/ci.yml`; test against that revision when reproducing CI.
+Read [architecture](docs/architecture.md) for trust boundaries and [testing](docs/testing.md) for fixture limits. The root `extension` CI job builds against the shared web UI from the same commit. Shared UI changes must keep both apps green.
 
-For user-facing behavior, capture options, server API contracts, shared UI, permissions, docs, or branding, use Archivr's [ecosystem change checklist](https://github.com/thegeneralist01/archivr/blob/master/docs/ecosystem-change-checklist.md) before implementation and again before reporting completion. Record applicability, action or reason, verification, and links for all three projects, even when working directly without a PR. In particular, a new shared-dialog option must be reviewed against the worker's request allowlist.
+For user-facing behavior, capture options, server API contracts, shared UI, permissions, docs, or branding, follow the [cross-module change review](../../docs/development/cross-module-changes.md) before implementation and again before reporting completion. Review Archivr, extension and MCP impact in the same PR. In particular, a new shared-dialog option must be reviewed against the worker's request allowlist.
 
 ## Source map
 
@@ -64,9 +64,9 @@ For user-facing behavior, capture options, server API contracts, shared UI, perm
 - Browser fixtures do not prove live-site compatibility or native OS menu appearance. State what was actually tested; use disposable archives for paired-server smoke.
 - There is no configured lint command. Do not invent checks or claim hosted CI ran before a push.
 - Keep changes scoped and add meaningful regressions for behavior changes. Coordinate file ownership before parallel edits.
-- Use `codex/` branches for agent work. Preserve unrelated local changes and all existing history. Publishing, releases and pushes follow the user’s requested scope.
-- Never commit secrets, cookies, personal archives, generated profiles, ZIPs or `.env` files. See `.gitignore` and `SECURITY.md`.
+- Follow root repository rules for version control. Preserve unrelated local changes and all existing history. Publishing, releases and pushes follow the user’s requested scope.
+- Never commit secrets, cookies, personal archives, generated profiles, ZIPs or `.env` files. See the root `.gitignore` and [Security](../../SECURITY.md).
 
 ## Pull requests
 
-Explain the concrete behavior change, validation and material limitations. Mention permission/API/trust-boundary changes explicitly. Follow [Contributing](CONTRIBUTING.md) and use the PR template; do not copy conversational history into the description.
+Explain the concrete behavior change, validation and material limitations. Mention permission/API/trust-boundary changes explicitly. Follow [Contributing](../../CONTRIBUTING.md) and use the PR template; do not copy conversational history into the description.

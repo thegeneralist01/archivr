@@ -4,7 +4,7 @@ The extension includes or bundles the following runtime assets. Development tool
 
 | Component | Source | License |
 | --- | --- | --- |
-| Shared CaptureDialog, helpers, styles, and Archivr branding | [Archivr](https://github.com/thegeneralist01/archivr), maintained by thegeneralist01 | MIT; copyright notice reproduced in [LICENSE](LICENSE) |
+| Shared CaptureDialog, helpers, styles, and Archivr branding | [Archivr web UI](https://github.com/thegeneralist01/archivr/tree/master/apps/web/src), same repository | MIT; copyright notice in [LICENSE](../../LICENSE) |
 | React and React DOM 18.3.1 | [React](https://github.com/facebook/react) | MIT, reproduced below |
 | Cormorant Garamond 500/600 | [Google Fonts source](https://github.com/google/fonts/tree/main/ofl/cormorantgaramond) | SIL Open Font License 1.1; [bundled notice](public/fonts/cormorantgaramond-OFL.txt) |
 | Spectral 500/600 | [Google Fonts source](https://github.com/google/fonts/tree/main/ofl/spectral) | SIL Open Font License 1.1; [bundled notice](public/fonts/spectral-OFL.txt) |

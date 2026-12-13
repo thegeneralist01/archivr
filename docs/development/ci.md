@@ -1,0 +1,35 @@
+# Continuous integration
+
+All automation lives in [`.github/workflows/`](../../.github/workflows/). Third-party actions are pinned to commit
+SHAs; Dependabot proposes updates monthly.
+
+## `ci.yml`
+
+Runs on every pull request, every push to `master` and on manual dispatch. Pull requests run only the jobs whose
+inputs changed; pushes to `master` and manual runs run every job. Branch protection should require the single
+**CI result** job, which fails if any selected job failed or was cancelled.
+
+| Job | Runs when these change | Checks |
+| --- | --- | --- |
+| Rust | `Cargo.*`, `crates/`, `vendor/readability/` | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --workspace` |
+| Web UI | `apps/web/` | `bun run test`, `bun run build` |
+| Chrome extension | `apps/extension/`, `apps/web/src/`, `LICENSE` | typecheck, unit and X browser tests, UI and packaged-extension smoke, ZIP (uploaded as an artifact with UI previews) |
+| MCP server | `apps/mcp/`, Rust inputs | typecheck, unit tests, e2e against `archivr-server` and `archivr` built from the same commit |
+| Nix build | `flake.*`, `deploy/nixos/`, `vendor/twitter/`, Rust inputs, `apps/web` manifest or lockfile | `nix flake check --no-build`, `nix build .#archivr-all` (x86_64-linux) |
+| Docker image | `Dockerfile`, `.dockerignore`, `vendor/`, Rust inputs, `apps/web` manifest or lockfile | `docker build` without push |
+| Docs links | any `*.md` | offline relative-link and anchor check (lychee) |
+| Workflow lint | `.github/` | actionlint |
+
+A change to `ci.yml` itself selects every job.
+
+To reproduce a job locally, run its commands from the module directory; [CONTRIBUTING](../../CONTRIBUTING.md#checks)
+lists them.
+
+## Other workflows
+
+| Workflow | Trigger | Effect |
+| --- | --- | --- |
+| `release-extension.yml` | tag `extension-vX.Y.Z` | Verifies the tag matches `manifest.json` and `package.json`, runs the full extension suite and drafts a GitHub release with the ZIP. See the [extension release checklist](../../apps/extension/docs/release.md). |
+| `update-frontend-deps-hash.yml` | push to `master` touching `apps/web/bun.lock` or `apps/web/package.json`; manual | Recomputes the per-system `frontendDepsHash` values in `flake.nix` on native runners and opens a PR. |
+| `update-ytdlp.yml` | weekly (Monday 06:00 UTC); manual | Bumps the pinned yt-dlp release in `flake.nix` and opens a PR. |
+| `labeler.yml` | pull request opened or updated | Applies `area/*` labels from [`.github/labeler.yml`](../../.github/labeler.yml). |

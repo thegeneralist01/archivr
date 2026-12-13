@@ -1,0 +1,15 @@
+# Design records
+
+Dated specs and implementation plans, named `YYYY-MM-DD-topic.md`. A record captures the decision as made on that
+date and is not updated afterwards, so file paths inside may predate the monorepo layout (`frontend/` is now
+`apps/web/`; the extension and MCP server were separate repositories). Current behavior is documented in the
+[user guide](../README.md#user-guide), the [architecture overview](../architecture/overview.md) and the module docs.
+
+| Date | Record |
+| --- | --- |
+| 2026-08-23 | [X Articles, vision summaries and summary search](2026-08-23-x-article-vision-search.md) |
+| 2026-10-05 | [Local transcription fallback for YouTube summaries](2026-10-05-local-transcription-fallback.md) |
+| 2026-10-06 | [Chrome extension implementation](2026-10-06-chrome-extension-implementation.md) |
+| 2026-10-08 | [Server API extensions for the MCP server](2026-10-08-mcp-api-extensions.md) |
+
+Write a new record before a large feature. Agent scratch plans belong in the ignored `docs/superpowers/`, not here.

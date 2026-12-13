@@ -40,4 +40,4 @@ Disconnect in extension settings to revoke the token and clear the local connect
 
 Temporary drafts/session state belong to the browser profile and can be cleared through browser site/extension data controls. Capture data already sent to Archivr follows that server’s storage and deletion policy.
 
-For suspected data exposure, follow [SECURITY.md](SECURITY.md). Sanitize diagnostic output before posting it.
+For suspected data exposure, follow [SECURITY.md](../../SECURITY.md). Sanitize diagnostic output before posting it.

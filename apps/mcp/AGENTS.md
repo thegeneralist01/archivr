@@ -1,20 +1,22 @@
 # AGENTS.md: archivr-mcp
 
-MCP server (stdio) that manages an [Archivr](../archivr) instance over its REST API. Bun + TypeScript (strict), `@modelcontextprotocol/sdk` 1.32.1 (pinned), `zod` 4. It is a thin client: **the Archivr server is the only authority** for roles, visibility and validation. Hiding a tool is a convenience, never a security boundary.
+MCP server (stdio) that manages an [Archivr](../../README.md) instance over its REST API. Bun + TypeScript (strict), `@modelcontextprotocol/sdk` 1.32.1 (pinned), `zod` 4. It is a thin client: **the Archivr server is the only authority** for roles, visibility and validation. Hiding a tool is a convenience, never a security boundary.
 
-For user-facing behavior, capture options, REST contracts, tool capabilities, permissions, docs, or naming, use Archivr's [ecosystem change checklist](https://github.com/thegeneralist01/archivr/blob/master/docs/ecosystem-change-checklist.md) before implementation and again before reporting completion. Record applicability, action or reason, verification, and links for Archivr, the Chrome extension, and MCP, including direct agent work without a PR. An applicable unfinished companion change needs a named follow-up.
+The root [AGENTS.md](../../AGENTS.md) covers repo-wide rules. The server lives in `crates/` of this repository; an API change and its MCP tool change land in the same PR. Follow the [cross-module review guide](../../docs/development/cross-module-changes.md).
 
 ## Commands
 
 ```sh
 bun install
-bun test                 # unit tests (mocked fetch, InMemoryTransport); e2e suites skip themselves
+bun run test             # unit tests (mocked fetch, InMemoryTransport)
 bun run typecheck        # tsc --noEmit
 bun run test:e2e         # real archivr-server + real stdio MCP (needs the built binaries, see below)
 bun run start            # needs ARCHIVR_URL and ARCHIVR_TOKEN
 ```
 
-E2E needs `ARCHIVR_SERVER_BIN` and `ARCHIVR_CLI_BIN`, pointing at an `archivr-server` and `archivr` built from Archivr `master` at or after PR #40 (`3b748fb`) (`cargo build -p archivr-server -p archivr-cli`). `bun run test:e2e` fails fast if either is unset. Rebuild after any Archivr server change, or e2e tests the old server.
+Run these commands from `apps/mcp/`. Before e2e, run `cargo build -p archivr-server -p archivr-cli` from the repository root. `bun run test:e2e` defaults to `../../target/debug/archivr-server` and `../../target/debug/archivr`; `ARCHIVR_SERVER_BIN` and `ARCHIVR_CLI_BIN` override those paths. It fails fast if either binary is not executable. Rebuild after server changes.
+
+The e2e admin-route cross-check reads `crates/archivr-server/src` and fails when the server adds an admin route missing from the MCP test route table.
 
 ## Layout
 
@@ -24,7 +26,7 @@ E2E needs `ARCHIVR_SERVER_BIN` and `ARCHIVR_CLI_BIN`, pointing at an `archivr-se
 - `src/tools/` one module per group, each exporting a `() => ToolDef[]`, composed in `index.ts`. `registry.ts` has `defineTool`, filtering, redaction and truncation; `context.ts` has `ToolContext`.
 - `src/lib/` `files.ts` (upload/download path safety), `multipart.ts` (streaming multipart upload body), `html.ts`, `output.ts`, `redact.ts`, `roles.ts` (GUEST=1 USER=2 ADMIN=4 OWNER=8), `log.ts`.
 - `src/resources/index.ts` MCP resources (tools stay primary).
-- `docs/api-contract.md` REST contract summary. The authoritative spec is `docs/superpowers/specs/2026-10-08-mcp-api-extensions.md` in the Archivr repo.
+- [docs/api-contract.md](docs/api-contract.md) REST contract summary. The authoritative spec is the [MCP API extensions contract](../../docs/design/2026-10-08-mcp-api-extensions.md).
 
 ## Adding or changing a tool
 

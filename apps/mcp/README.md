@@ -1,8 +1,8 @@
 # archivr-mcp
 
-An MCP server (stdio transport) that lets an MCP client such as Claude Code or Claude Desktop browse, capture, organise and administer an [Archivr](../archivr) instance through its REST API. Written in TypeScript for Bun. It keeps no state of its own: each tool call is a request to the Archivr server, which is the sole authority on what a token may do.
+An MCP server (stdio transport) that lets an MCP client such as Claude Code or Claude Desktop browse, capture, organise and administer an [Archivr](../../README.md) instance through its REST API. Written in TypeScript for Bun. It keeps no state of its own: each tool call is a request to the Archivr server, which is the sole authority on what a token may do.
 
-Contributing? See the [contributor guide](CONTRIBUTING.md) and its ecosystem change checklist.
+See the [contributor guide](../../CONTRIBUTING.md) for development and review rules.
 
 ## Requirements
 
@@ -14,6 +14,7 @@ Contributing? See the [contributor guide](CONTRIBUTING.md) and its ecosystem cha
 ## Install and run
 
 ```sh
+cd apps/mcp
 bun install
 ARCHIVR_URL=http://127.0.0.1:8080 ARCHIVR_TOKEN=... bun run start
 ```
@@ -31,7 +32,7 @@ Claude Code, in `.mcp.json` at the project root:
   "mcpServers": {
     "archivr": {
       "command": "bun",
-      "args": ["run", "/absolute/path/to/archivr-mcp/src/index.ts"],
+      "args": ["run", "/absolute/path/to/archivr/apps/mcp/src/index.ts"],
       "env": {
         "ARCHIVR_URL": "http://127.0.0.1:8080",
         "ARCHIVR_TOKEN": "paste-an-archivr-api-token-here",
@@ -50,7 +51,7 @@ Claude Desktop, in `claude_desktop_config.json`:
   "mcpServers": {
     "archivr": {
       "command": "bun",
-      "args": ["run", "/absolute/path/to/archivr-mcp/src/index.ts"],
+      "args": ["run", "/absolute/path/to/archivr/apps/mcp/src/index.ts"],
       "env": {
         "ARCHIVR_URL": "http://127.0.0.1:8080",
         "ARCHIVR_TOKEN": "paste-an-archivr-api-token-here"
@@ -262,11 +263,23 @@ A staged upload is deleted if the capture fails.
 
 ## Development
 
+Build the server and CLI from the repository root before running end-to-end tests:
+
 ```sh
-bun test               # unit tests (mocked fetch, in-memory transport); e2e suites skip themselves
-bun run test:e2e       # end-to-end tests against a built archivr-server (see test/e2e/README.md)
-bun run typecheck      # tsc --noEmit
+cargo build -p archivr-server -p archivr-cli
 ```
+
+From `apps/mcp/`:
+
+```sh
+bun run typecheck      # tsc --noEmit
+bun run test           # unit tests (mocked fetch, in-memory transport)
+bun run test:e2e       # real server and stdio MCP
+```
+
+`test:e2e` defaults to `../../target/debug/archivr-server` and `../../target/debug/archivr`.
+`ARCHIVR_SERVER_BIN` and `ARCHIVR_CLI_BIN` override those paths. Rebuild after server changes.
+See the [e2e guide](test/e2e/README.md) and the [contributor guide](../../CONTRIBUTING.md).
 
 Source layout: `src/index.ts` (startup), `src/server.ts` (tool and resource registration), `src/config.ts`, `src/client/` (HTTP, errors, polling, schemas), `src/lib/` (files, HTML, logging, output, redaction, roles), `src/resources/`, `src/tools/` (one module per toolset) and `src/transport/stdio.ts`. Tests are in `test/unit`, `test/helpers` and `test/e2e`. The REST contract the tools are built against is in `docs/api-contract.md`.
 

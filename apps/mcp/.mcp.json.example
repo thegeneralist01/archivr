@@ -2,7 +2,7 @@
   "mcpServers": {
     "archivr": {
       "command": "bun",
-      "args": ["run", "/absolute/path/to/archivr-mcp/src/index.ts"],
+      "args": ["run", "/absolute/path/to/archivr/apps/mcp/src/index.ts"],
       "env": {
         "ARCHIVR_URL": "http://127.0.0.1:8080",
         "ARCHIVR_TOKEN": "paste-an-archivr-api-token-here",

@@ -1,6 +1,6 @@
-> **Status: Contract.** The authoritative copy is `archivr/docs/superpowers/specs/2026-10-08-mcp-api-extensions.md`
+> **Status: Contract.** The authoritative copy is the [MCP API extensions spec](../../../docs/design/2026-10-08-mcp-api-extensions.md)
 > (status "Contract", exact JSON field names, status codes and limits). This file is the working copy the MCP tool
-> modules are built against. Where the two disagree, the archivr spec wins; update `src/client/schemas.ts` to match it.
+> modules are built against. Where the two disagree, the spec wins; update `../src/client/schemas.ts` to match it.
 >
 > Response shapes the client must parse, as implemented in archivr PR #40 (merged as `3b748fb`).
 > Where the implementation differs from the spec, the client parses these shapes:

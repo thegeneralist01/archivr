@@ -1,6 +1,6 @@
 # Architecture
 
-The extension is a Bun/Vite-built Chrome Manifest V3 application using React 18 and strict TypeScript. Runtime assets are bundled; the shared Archivr capture UI is imported at build time from a companion source checkout.
+The extension is a Bun/Vite-built Chrome Manifest V3 application using React 18 and strict TypeScript. Runtime assets are bundled; the shared Archivr capture UI is imported at build time from `apps/web/src` in the same repository and commit.
 
 ## Boundaries and flow
 
@@ -43,4 +43,4 @@ Shared CSS tokens and bundled Cormorant Garamond/Spectral faces retain Archivrâ€
 
 ## Compatibility
 
-Chrome 123+ is the current target. The API adapter requires capture options, text-title generation, text capture and capture-job polling in the companion server, plus the shared CaptureDialog adapter/seeding contract. CI pins a compatible source revision; see [Contributing](../CONTRIBUTING.md). Firefox, file upload through the extension, and browser-store publishing are not implemented.
+Chrome 123+ is the current target. The API adapter requires capture options, text-title generation, text capture and capture-job polling in the companion server, plus the shared CaptureDialog adapter/seeding contract. The root `extension` job in [CI](../../../.github/workflows/ci.yml) builds against `apps/web/src` from the same commit and uploads `archivr-extension.zip` and `artifacts/ui/` as artifacts. See [Contributing](../../../CONTRIBUTING.md). Firefox, file upload through the extension, and browser-store publishing are not implemented.

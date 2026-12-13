@@ -1,6 +1,10 @@
+This is a historical implementation record.
+
 # Archivr Chrome extension implementation
 
 Approved 2026-10-06. Chrome Manifest V3 first; Firefox later.
+
+Later changes replaced inline X Archive buttons with context-menu actions and added optional page-cookie/localStorage capture. The [usage guide](../../apps/extension/docs/usage.md) and [architecture](../../apps/extension/docs/architecture.md) describe the current extension.
 
 ## Contract
 - Server: GET /api/captures/options (ROLE_USER), flat capture defaults/availability plus title_providers [{kind,label}].

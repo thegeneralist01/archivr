@@ -1,8 +1,8 @@
-# Extension UI consistency — 2026-10-08
+# Extension UI consistency
 
 The main Archivr frontend remains the design source. The extension uses its
-CSS variables, logo mark, capture dialog, and notification classes. No main-app
-sources are changed in this follow-up.
+CSS variables, logo mark, capture dialog, and notification classes from
+`apps/web/src`. Shared UI changes must preserve both web and extension surfaces.
 
 ## Surfaces
 
@@ -25,10 +25,10 @@ styles live in closed ShadowRoots and do not repaint host-page controls.
 On YouTube and youtu.be, **Archive with Archivr** is the single applicable page
 context-menu action. **Archive this page** is hidden there and restored elsewhere.
 Selected text remains a separate action. Existing video/playlist/channel target
-resolution is unchanged. Chrome offers no exclusion URL pattern, so updates
+resolution follows the [usage contract](usage.md). Chrome offers no exclusion URL pattern, so updates
 follow active-tab navigation, activation, and window focus. Updates are serialized
 and query the current focused tab when applied, preventing stale events from
-winning. No additional permissions are requested.
+winning. Menu visibility updates require no additional permissions.
 
 ## Verification scope
 

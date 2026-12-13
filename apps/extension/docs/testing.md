@@ -1,10 +1,10 @@
 # Testing and verification
 
-Run from the extension root with the sibling shared frontend checkout installed as described in [Contributing](../CONTRIBUTING.md).
+Run from `apps/extension/` after `bun install --frozen-lockfile`. Shared UI comes from `../web/src` at the same commit; see [Contributing](../../../CONTRIBUTING.md).
 
 | Command | Coverage |
 | --- | --- |
-| `bun run typecheck` | Strict TypeScript for extension source; needs the default sibling checkout |
+| `bun run typecheck` | Strict TypeScript for extension source and shared UI imports in the default monorepo layout |
 | `bun run test` | Unit tests; includes a real production build, so do not run alongside another build |
 | `bun run test:browser` | Builds `dist`, then exercises trusted X custom-menu events in Chromium |
 | `bun run test:ui` | Builds `dist`, records UI fixtures, then loads the real extension in a disposable Chromium profile |
@@ -21,7 +21,7 @@ Browser tests use one Chromium process with a fresh context per fixture, so DOM,
 
 `test:ui` renders production bundles with a mocked extension bridge. It checks onboarding, pairing, settings, popup, narrow and long-content layouts, editable capture text, advanced options, notifications, and batch/repeated/warning capture feedback. It compares computed shared-dialog styles and checks page errors and horizontal overflow. The packaged-extension smoke separately uses the real worker/content APIs, tab navigation and activation, and local font rendering under `font-src 'none'`.
 
-Screenshots and a JSON report are written to `artifacts/ui/`; all generated output is ignored by Git. These checks do not visually inspect native OS menu painting or confirm future live-site DOM compatibility. CI runs the same suites and uploads the ZIP and controlled fixture screenshots.
+Screenshots and a JSON report are written to `artifacts/ui/`; all generated output is ignored by Git. These checks do not visually inspect native OS menu painting or confirm future live-site DOM compatibility. The root `extension` job in [CI](../../../.github/workflows/ci.yml) runs these suites against `apps/web/src` from the same commit and uploads `archivr-extension.zip` and `artifacts/ui/` as artifacts.
 
 ## Manual checks
 
@@ -40,4 +40,4 @@ Use a disposable archive and a current server:
 
 ## Release validation
 
-Follow the [release checklist](release.md). Historical evidence lives in [verification.md](verification.md); it records checks at the time of each change, rather than claiming current test results.
+Follow the [release checklist](release.md). Report only checks actually run and distinguish controlled fixtures from paired-server and live-site checks.
