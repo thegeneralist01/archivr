@@ -48,6 +48,13 @@ const fileOptionInputs = {
 
 const urlOptionInputs = {
   ...fileOptionInputs,
+  crawl: z.boolean().optional().describe("Crawl linked same-site pages as a site snapshot. Defaults come from server instance settings. Long-running: poll get_capture_job and stop with cancel_capture_job."),
+  crawl_max_depth: z.number().int().min(1).max(10).optional().describe("Maximum crawl depth; defaults to the server instance setting."),
+  crawl_max_pages: z.number().int().min(1).max(1000).optional().describe("Maximum crawl pages; defaults to the server instance setting."),
+  crawl_scope: z.enum(["prefix", "host"]).optional().describe("Crawl this URL's section (prefix, default) or whole host. Other defaults come from server instance settings."),
+  crawl_respect_robots: z.boolean().optional().describe("Respect robots.txt; defaults to the server instance setting."),
+  crawl_include_files: z.boolean().optional().describe("Archive linked files; defaults to the server instance setting."),
+  crawl_max_file_mib: z.number().int().min(0).max(1048576).optional().describe("Maximum linked file size in MiB (0 = no limit); defaults to the server instance setting."),
   via_freedium: z.boolean().optional().describe("Route web pages through the Freedium mirror (server default: on)"),
   download_subtitles: z.boolean().optional().describe("Download YouTube subtitles (server default: on)"),
   per_item_quality: z
@@ -73,6 +80,13 @@ const BODY_KEYS = [
   "download_subtitles",
   "per_item_quality",
   "sync",
+  "crawl",
+  "crawl_max_depth",
+  "crawl_max_pages",
+  "crawl_scope",
+  "crawl_respect_robots",
+  "crawl_include_files",
+  "crawl_max_file_mib",
 ] as const;
 
 /** Copy the defined capture options into a request body. */

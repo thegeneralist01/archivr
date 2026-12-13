@@ -3,6 +3,7 @@ import IframePreview from './IframePreview';
 import ImagePreview from './ImagePreview';
 import TweetPreview from './TweetPreview';
 import TextPreview from './TextPreview';
+import SitePreview from './SitePreview';
 
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'ogv']);
 const AUDIO_EXTS = new Set(['mp3', 'ogg', 'm4a', 'opus', 'wav', 'flac', 'aac']);
@@ -56,6 +57,10 @@ export default function PreviewPanel({ archiveId, entry, detail, fullPage, onXAr
     // skip preview-tweet-wrap to avoid nested overflow/scroll.
     if (fullPage) return tweetPreview;
     return <div className="preview-tweet-wrap">{tweetPreview}</div>;
+  }
+
+  if (entityKind === 'site') {
+    return <div className="preview-panel" style={{ flex: 1, minHeight: 0 }}><SitePreview key={`${archiveId}:${entryUid}`} archiveId={archiveId} entryUid={entryUid} /></div>;
   }
 
   // 2. Find primary_media artifact

@@ -281,6 +281,14 @@ export async function submitCapture(archiveId, locator, quality = null, extensio
     if (typeof extensions.download_subtitles === 'boolean') payload.download_subtitles = extensions.download_subtitles
     if (extensions.per_item_quality && typeof extensions.per_item_quality === 'object' && Object.keys(extensions.per_item_quality).length > 0) payload.per_item_quality = extensions.per_item_quality
     if (extensions.sync === true) payload.sync = true
+    if (extensions.crawl === true) payload.crawl = true
+    for (const key of ['crawl_max_depth', 'crawl_max_pages', 'crawl_max_file_mib']) {
+      if (Number.isInteger(extensions[key])) payload[key] = extensions[key]
+    }
+    if (extensions.crawl_scope === 'prefix' || extensions.crawl_scope === 'host') payload.crawl_scope = extensions.crawl_scope
+    for (const key of ['crawl_respect_robots', 'crawl_include_files']) {
+      if (typeof extensions[key] === 'boolean') payload[key] = extensions[key]
+    }
   }
   const res = await fetch(`/api/archives/${archiveId}/captures`, {
     method: "POST",
@@ -354,6 +362,17 @@ export async function probePlaylist(archiveId, locator) {
 
 export async function pollCaptureJob(archiveId, jobUid) {
   return getJson(`/api/archives/${archiveId}/capture_jobs/${jobUid}`);
+}
+
+export async function cancelCaptureJob(archiveId, jobUid) {
+  const res = await fetch(`/api/archives/${archiveId}/capture_jobs/${jobUid}/cancel`, { method: 'POST' })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    const err = new Error(body.error || `HTTP ${res.status}`)
+    err.status = res.status
+    throw err
+  }
+  return res.json()
 }
 
 export async function listActiveCaptureJobs(archiveId) {

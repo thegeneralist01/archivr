@@ -45,6 +45,7 @@ export default function SettingsView({ tab, onTabChange, archiveId }) {
       {tab === 'instance' && isAdmin && (
         <>
           <InstanceTab isOwner={isOwner} setCurrentUser={setCurrentUser} />
+          <CrawlDefaultsSection />
           <YtDlpSection />
         </>
       )}
@@ -407,6 +408,76 @@ function SessionsTab() {
   )
 }
 
+function CrawlDefaultsSection() {
+  const [settings, setSettings] = useState(null)
+  const [error, setError] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [saveMsg, setSaveMsg] = useState(null)
+  useEffect(() => {
+    let cancelled = false
+    getInstanceSettings().then(value => {
+      if (!cancelled) setSettings({
+        crawl_max_depth: value.crawl_max_depth ?? 3,
+        crawl_max_pages: value.crawl_max_pages ?? 100,
+        crawl_respect_robots: value.crawl_respect_robots ?? true,
+        crawl_include_files: value.crawl_include_files ?? true,
+        crawl_max_file_mib: value.crawl_max_file_mib ?? 0,
+      })
+    }).catch(err => { if (!cancelled) setError(err.message) })
+    return () => { cancelled = true }
+  }, [])
+
+  async function handleSave(event) {
+    event.preventDefault()
+    setSaving(true); setSaveMsg(null)
+    try {
+      await updateInstanceSettings(settings)
+      setSaveMsg({ ok: true, text: 'Saved.' })
+    } catch (err) {
+      setSaveMsg({ ok: false, text: err.message })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="form-section" style={{ maxWidth: 440 }}>
+      <h2>Crawling</h2>
+      {error ? <div className="form-msg form-msg--err" role="alert">{error}</div> : !settings ? <div className="muted">Loading…</div> : (
+        <form onSubmit={handleSave}>
+          {[
+            ['crawl_max_depth', 'Depth', 1, 10],
+            ['crawl_max_pages', 'Max pages', 1, 1000],
+            ['crawl_max_file_mib', 'Max file size (MiB)', 0, 1048576],
+          ].map(([key, label, min, max]) => (
+            <div className="form-field" key={key}>
+              <label className="form-label" htmlFor={`default-${key}`}>{label}</label>
+              <input id={`default-${key}`} className="field-input" type="number" min={min} max={max} step="1" required
+                value={settings[key]} aria-describedby={key === 'crawl_max_file_mib' ? 'default-crawl-file-hint' : undefined}
+                onChange={event => {
+                  const value = event.target.value
+                  setSettings(prev => ({ ...prev, [key]: value === '' ? '' : Math.max(min, Math.min(max, Math.trunc(Number(value)))) }))
+                }} />
+              {key === 'crawl_max_file_mib' && <p className="form-hint" id="default-crawl-file-hint">0 = no limit</p>}
+            </div>
+          ))}
+          {[
+            ['crawl_respect_robots', 'Respect robots.txt'],
+            ['crawl_include_files', 'Include linked files'],
+          ].map(([key, label]) => (
+            <label key={key} className="checkbox-row">
+              <input type="checkbox" checked={settings[key]} onChange={event => setSettings(prev => ({ ...prev, [key]: event.target.checked }))} />
+              {label}
+            </label>
+          ))}
+          <button type="submit" className="btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+          {saveMsg && <div className={`form-msg ${saveMsg.ok ? 'form-msg--ok' : 'form-msg--err'}`} role="status">{saveMsg.text}</div>}
+        </form>
+      )}
+    </div>
+  )
+}
+
 const TITLE_MODEL_PROVIDERS = [
   ['anthropic_http', 'Anthropic API'],
   ['openai_compatible', 'OpenAI-compatible API'],
@@ -494,6 +565,11 @@ function InstanceTab({ isOwner, setCurrentUser }) {
     try {
       const {
         reorder_children_role_bits: _mask,
+        crawl_max_depth: _crawlDepth,
+        crawl_max_pages: _crawlPages,
+        crawl_respect_robots: _crawlRobots,
+        crawl_include_files: _crawlFiles,
+        crawl_max_file_mib: _crawlFileMib,
         title_models: _models,
         openai_api_key_set: _ks,
         ublock_ext_available: _ub,

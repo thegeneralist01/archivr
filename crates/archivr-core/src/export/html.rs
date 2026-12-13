@@ -121,6 +121,7 @@ fn kind_label(entity_kind: &str) -> &str {
         "tweet_thread" => "Thread",
         "story" => "Story",
         "page" => "Page",
+        "site" => "Site",
         "file" => "File",
         "document" | "unknown" | "" => "",
         other => other,

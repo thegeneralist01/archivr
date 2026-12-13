@@ -21,6 +21,13 @@ to two subtitle tracks (English + original language, manual over auto, VTT/SRT) 
 archived into `raw/` and registered as `subtitle` artifacts (`crates/archivr-core/src/subtitles.rs`). Subtitle
 failures are `eprintln!` warnings, never capture failures.
 
+Web URL captures with `CaptureConfig::crawl` set become crawls (`crates/archivr-core/src/crawl/`): the start page and
+its in-scope links are archived breadth-first as children of one `web`/`site` container, reusing
+`capture::stage_web_page`/`record_web_page` and the SingleFile link collector. Progress and the Stop request live in
+`capture_jobs.notes_json.crawl` (merged with `database::merge_capture_job_notes`, never overwritten); stored pages are
+unmodified and `serve_artifact` rewrites their links at serve time. Instance defaults are the `crawl_*` columns of
+`instance_settings`.
+
 Pasted text takes a much shorter path: `perform_text_capture()` (`capture.rs`) skips source detection
 and every downloader shell-out — `downloader/text.rs` stages the body under `temp/`, hashes it, and the
 blob lands in `raw/` like any other artifact. Entrypoint is

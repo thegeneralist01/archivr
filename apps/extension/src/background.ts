@@ -11,6 +11,7 @@ import {
   updateJob,
   isPending,
   validateBrowserSession,
+  captureRequestOptions,
   type Job,
 } from "./core";
 import { readPageCookies, type PageCookieApi } from "./browser-cookies";
@@ -395,21 +396,7 @@ async function invoke(
       if (args[2] && args[2] !== "best")
         payload.quality = String(args[2]).slice(0, 100);
       const options = args[3] || {};
-      for (const key of [
-        "ublock_enabled",
-        "reader_mode",
-        "cookie_ext_enabled",
-        "modal_closer_enabled",
-        "via_freedium",
-        "download_subtitles",
-        "sync",
-      ])
-        if (typeof options[key] === "boolean") payload[key] = options[key];
-      if (
-        options.per_item_quality &&
-        typeof options.per_item_quality === "object"
-      )
-        payload.per_item_quality = options.per_item_quality;
+      Object.assign(payload, captureRequestOptions(options));
       if (options.browser_session !== undefined) {
         if (sender.tab?.id == null || sender.frameId !== 0 || !/^https?:\/\//.test(sender.url || ""))
           fail("Browser data can only be sent from the page being captured.");

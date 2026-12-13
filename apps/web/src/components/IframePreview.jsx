@@ -1,6 +1,34 @@
+import { useEffect, useState } from 'react';
+
 export default function IframePreview({ src, type, title, originalUrl }) {
-  const displayUrl = originalUrl || src;
-  const displayTitle = title || null;
+  const [nav, setNav] = useState(null);
+  const [frameKey, setFrameKey] = useState(0);
+  useEffect(() => { setNav(null); }, [src]);
+  const displayUrl = nav?.live ? 'Live page (not archived)' : nav ? nav.originalUrl || nav.href : originalUrl || src;
+  const displayTitle = nav ? nav.title || null : title || null;
+
+  function handleLoad(event) {
+    if (type !== 'page') return;
+    try {
+      const frame = event.currentTarget;
+      const href = frame.contentWindow.location.href;
+      const start = new URL(src, window.location.href);
+      const current = new URL(href);
+      if (current.pathname !== start.pathname || current.search !== start.search) {
+        const doc = frame.contentDocument;
+        setNav({ href, title: doc.title, originalUrl: doc.querySelector('meta[name="archivr-original-url"]')?.content });
+      } else {
+        setNav(null);
+      }
+    } catch {
+      setNav({ live: true });
+    }
+  }
+
+  function backToStart() {
+    setNav(null);
+    setFrameKey(key => key + 1);
+  }
 
   return (
     <div
@@ -44,8 +72,9 @@ export default function IframePreview({ src, type, title, originalUrl }) {
           }}>
             {displayUrl}
           </span>
+          {nav && <button type="button" className="btn-ghost" onClick={backToStart}>Back to start</button>}
           <a
-            href={src}
+            href={nav?.href || src}
             target="_blank"
             rel="noreferrer noopener"
             style={{
@@ -62,7 +91,9 @@ export default function IframePreview({ src, type, title, originalUrl }) {
         </div>
       </div>
       <iframe
+        key={`${src}:${frameKey}`}
         src={src}
+        onLoad={handleLoad}
         sandbox="allow-same-origin allow-popups"
         allow="autoplay 'none'"
         referrerPolicy="no-referrer"

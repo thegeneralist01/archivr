@@ -314,6 +314,40 @@ function bsBytes(s: string): number {
   return new TextEncoder().encode(s).length;
 }
 
+/** Allowlisted capture options; the server owns crawl defaults and limit validation. */
+export function captureRequestOptions(options: unknown): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  if (typeof options !== "object" || options === null) return payload;
+  const values = options as Record<string, unknown>;
+  for (const key of [
+    "ublock_enabled",
+    "reader_mode",
+    "cookie_ext_enabled",
+    "modal_closer_enabled",
+    "via_freedium",
+    "download_subtitles",
+    "sync",
+    "crawl",
+    "crawl_respect_robots",
+    "crawl_include_files",
+  ]) {
+    if (typeof values[key] === "boolean") payload[key] = values[key];
+  }
+  if (values.per_item_quality && typeof values.per_item_quality === "object") {
+    payload.per_item_quality = values.per_item_quality;
+  }
+  for (const key of ["crawl_max_depth", "crawl_max_pages", "crawl_max_file_mib"]) {
+    const value = values[key];
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1048576) {
+      payload[key] = value;
+    }
+  }
+  if (values.crawl_scope === "prefix" || values.crawl_scope === "host") {
+    payload.crawl_scope = values.crawl_scope;
+  }
+  return payload;
+}
+
 /**
  * Validates and sanitizes a browser session value from a content-script extension message.
  * Throws `Error` on any failure.

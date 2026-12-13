@@ -10,16 +10,22 @@ use archivr_core::{archive, capture_jobs, database};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    routing::get,
+    http::StatusCode,
+    routing::{get, post},
 };
 
 use crate::routes::{ApiError, AppState, AuthUser, ROLE_ADMIN, ROLE_USER, mounted_archive};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/archives/{archive_id}/capture_jobs",
-        get(list_capture_jobs_handler),
-    )
+    Router::new()
+        .route(
+            "/api/archives/{archive_id}/capture_jobs",
+            get(list_capture_jobs_handler),
+        )
+        .route(
+            "/api/archives/{archive_id}/capture_jobs/{job_uid}/cancel",
+            post(cancel_capture_job_handler),
+        )
 }
 
 /// Resolves the caller's auth-DB `user_uid` (sessions and Bearer tokens both map to a
@@ -130,14 +136,7 @@ pub(crate) fn get_job_detail(
     job_uid: &str,
 ) -> Result<CaptureJobDetail, ApiError> {
     let conn = database::open_or_initialize(archive_path)?;
-    let job = archive::get_capture_job(&conn, job_uid)?
-        .ok_or_else(|| ApiError::not_found("capture job not found"))?;
-    if !auth.has_role(ROLE_ADMIN) {
-        let caller_uid = caller_user_uid(state, auth)?;
-        if caller_uid.is_none() || job.created_by != caller_uid {
-            return Err(ApiError::not_found("capture job not found"));
-        }
-    }
+    let job = load_visible_job(state, auth, &conn, job_uid)?;
     let items = match job.run_uid.as_deref() {
         Some(run_uid) => capture_jobs::list_job_items(&conn, run_uid)?,
         None => capture_jobs::JobItems {
@@ -152,6 +151,62 @@ pub(crate) fn get_job_detail(
         items: items.items,
         items_truncated: items.items_truncated,
     })
+}
+
+/// Loads a job the caller may see: they created it or hold ADMIN. Anything else is a 404,
+/// so the job's existence is not disclosed.
+fn load_visible_job(
+    state: &AppState,
+    auth: &AuthUser,
+    conn: &rusqlite::Connection,
+    job_uid: &str,
+) -> Result<archive::CaptureJobSummary, ApiError> {
+    let job = archive::get_capture_job(conn, job_uid)?
+        .ok_or_else(|| ApiError::not_found("capture job not found"))?;
+    if !auth.has_role(ROLE_ADMIN) {
+        let caller_uid = caller_user_uid(state, auth)?;
+        if caller_uid.is_none() || job.created_by != caller_uid {
+            return Err(ApiError::not_found("capture job not found"));
+        }
+    }
+    Ok(job)
+}
+
+/// `POST .../capture_jobs/:job_uid/cancel`: asks a running crawl to stop after the
+/// current page. Pages archived so far are kept.
+async fn cancel_capture_job_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((archive_id, job_uid)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_role(ROLE_USER)?;
+    let mounted = mounted_archive(&state, &archive_id)?;
+    let conn = database::open_or_initialize(&mounted.archive_path)?;
+    let job = load_visible_job(&state, &auth, &conn, &job_uid)?;
+    if job.status != "pending" && job.status != "running" {
+        return Err(ApiError::conflict("capture job has already finished"));
+    }
+    let is_crawl = job
+        .notes_json
+        .as_deref()
+        .and_then(|n| serde_json::from_str::<serde_json::Value>(n).ok())
+        .is_some_and(|n| n.get("crawl").is_some_and(serde_json::Value::is_object));
+    if !is_crawl {
+        return Err(ApiError::conflict("only crawl captures can be stopped"));
+    }
+    database::merge_capture_job_notes(
+        &conn,
+        &job_uid,
+        &serde_json::json!({"crawl": {"cancel_requested": true}}),
+    )?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "job_uid": job_uid,
+            "status": job.status,
+            "cancel_requested": true,
+        })),
+    ))
 }
 
 #[cfg(test)]
@@ -832,5 +887,61 @@ mod tests {
         // Regular listing without status filter still scopes to own jobs only.
         let (_, list) = get(&f.router, base, Some(&bob)).await;
         assert_eq!(uids(&list), vec![bob_running]);
+    }
+
+    #[tokio::test]
+    async fn cancel_requires_visible_running_crawl_job() {
+        let f = fixture();
+        let alice = make_role_session(&f.auth_path, "alice", &["user"]);
+        let bob = make_role_session(&f.auth_path, "bob", &["user"]);
+        let alice_uid = user_uid(&f.auth_path, "alice");
+        let conn = database::open_or_initialize(&f.archive_path).unwrap();
+        let job = |status: &str, notes: Value| {
+            let uid = database::create_capture_job_as(&conn, "test", Some(&alice_uid)).unwrap();
+            database::update_capture_job_notes(&conn, &uid, &notes.to_string()).unwrap();
+            database::update_capture_job_status(&conn, &uid, status, None, None, None).unwrap();
+            uid
+        };
+        let crawl_notes = json!({"locator": "https://e.com/", "crawl": {"pages_archived": 1}});
+        let running = job("running", crawl_notes.clone());
+        let finished = job("completed", crawl_notes);
+        let single = job("running", json!({"locator": "https://e.com/"}));
+        let cancel = |uid: &str| format!("/api/archives/test/capture_jobs/{uid}/cancel");
+
+        let (s, _) = post_json(&f.router, &cancel(&running), ("cookie", &bob), &json!({})).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, body) =
+            post_json(&f.router, &cancel(&single), ("cookie", &alice), &json!({})).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "only crawl captures can be stopped");
+        let (s, body) = post_json(
+            &f.router,
+            &cancel(&finished),
+            ("cookie", &alice),
+            &json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "capture job has already finished");
+        assert!(!database::capture_job_cancel_requested(&conn, &running).unwrap());
+
+        let (s, body) =
+            post_json(&f.router, &cancel(&running), ("cookie", &alice), &json!({})).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        assert_eq!(
+            body,
+            json!({"job_uid": running, "status": "running", "cancel_requested": true})
+        );
+        assert!(database::capture_job_cancel_requested(&conn, &running).unwrap());
+        let notes: Value = serde_json::from_str(
+            &database::get_capture_job(&conn, &running)
+                .unwrap()
+                .unwrap()
+                .notes_json
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(notes["crawl"]["pages_archived"], 1);
+        assert_eq!(notes["locator"], "https://e.com/");
     }
 }

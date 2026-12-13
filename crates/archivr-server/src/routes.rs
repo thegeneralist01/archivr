@@ -34,7 +34,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use archivr_core::{archive, capture, database, downloader, summarizer, text_title, thread_title};
+use archivr_core::{
+    archive, capture, crawl, database, downloader, summarizer, text_title, thread_title,
+};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State},
@@ -1121,11 +1123,69 @@ async fn serve_artifact(
         .get(artifact_index)
         .ok_or(ApiError::not_found("artifact index out of range"))?;
     let file_path = archive::resolve_artifact_path(&paths.store_path, artifact)?;
+    if artifact.artifact_role == "primary_media"
+        && (artifact.relpath.ends_with(".html") || artifact.relpath.ends_with(".htm"))
+        && let Some(ctx) = archive::crawl_page_context(&conn, &entry_uid)?
+        && std::fs::metadata(&file_path).is_ok_and(|m| m.len() <= CRAWL_REWRITE_MAX_BYTES)
+    {
+        let targets = crawl_link_target_map(
+            &conn,
+            &archive_id,
+            &ctx.root_entry_uid,
+            auth_to_caller_bits(&auth_user),
+        )?;
+        let path = file_path.clone();
+        let rewritten = tokio::task::spawn_blocking(move || {
+            let html = std::fs::read_to_string(&path).ok()?;
+            crawl::rewrite::rewrite_page_links(&html, &ctx.page_url, &targets, &ctx.page_url).ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        // Not UTF-8 or not rewritable: serve the stored file unchanged.
+        if let Some(body) = rewritten {
+            return Ok((
+                [
+                    (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (axum::http::header::CACHE_CONTROL, "private, no-cache"),
+                ],
+                body,
+            )
+                .into_response());
+        }
+    }
     Ok(ServeFile::new(&file_path)
         .oneshot(req)
         .await
         .unwrap()
         .into_response())
+}
+
+/// Crawl pages larger than this are served without link rewriting.
+const CRAWL_REWRITE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `page_key` → archived artifact URL for every crawl child the caller can see.
+fn crawl_link_target_map(
+    conn: &rusqlite::Connection,
+    archive_id: &str,
+    root_entry_uid: &str,
+    caller_bits: u32,
+) -> Result<std::collections::HashMap<String, String>, ApiError> {
+    let mut targets = std::collections::HashMap::new();
+    for target in archive::crawl_link_targets(conn, root_entry_uid, caller_bits)? {
+        let href = format!(
+            "/api/archives/{archive_id}/entries/{}/artifacts/{}",
+            target.entry_uid, target.primary_index
+        );
+        for url in &target.urls {
+            if let Ok(url) = reqwest::Url::parse(url) {
+                targets
+                    .entry(crawl::url::page_key(&url))
+                    .or_insert_with(|| href.clone());
+            }
+        }
+    }
+    Ok(targets)
 }
 
 /// POST /api/archives/:archive_id/entries/:entry_uid/artifacts/:artifact_index/media-token
@@ -1536,7 +1596,26 @@ async fn capture_options_handler(
         "via_freedium": true,
         "download_subtitles": true,
         "title_providers": providers,
+        "crawl_max_depth": settings.crawl_max_depth,
+        "crawl_max_pages": settings.crawl_max_pages,
+        "crawl_respect_robots": settings.crawl_respect_robots,
+        "crawl_include_files": settings.crawl_include_files,
+        "crawl_max_file_mib": settings.crawl_max_file_mib,
+        "crawl_max_depth_cap": crawl::CRAWL_MAX_DEPTH_CAP,
+        "crawl_max_pages_cap": crawl::CRAWL_MAX_PAGES_CAP,
     })))
+}
+
+/// Instance crawl defaults as capture options (scope always starts as `prefix`).
+fn crawl_defaults(settings: &database::InstanceSettings) -> crawl::CrawlOptions {
+    crawl::CrawlOptions {
+        max_depth: settings.crawl_max_depth,
+        max_pages: settings.crawl_max_pages,
+        scope: crawl::CrawlScope::Prefix,
+        respect_robots: settings.crawl_respect_robots,
+        include_files: settings.crawl_include_files,
+        max_file_mib: settings.crawl_max_file_mib,
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1738,6 +1817,17 @@ struct CaptureBody {
     /// Contains the user's cookies and localStorage for the captured page.
     /// Never persisted, logged, or echoed in error messages.
     browser_session: Option<archivr_core::browser_session::BrowserSession>,
+    /// Crawl linked pages. The `crawl_*` fields are ignored unless this is `true`;
+    /// each absent one takes the instance default.
+    crawl: Option<bool>,
+    crawl_max_depth: Option<u32>,
+    crawl_max_pages: Option<u32>,
+    /// `"prefix"` (default) or `"host"`.
+    crawl_scope: Option<String>,
+    crawl_respect_robots: Option<bool>,
+    crawl_include_files: Option<bool>,
+    /// 0 = no limit.
+    crawl_max_file_mib: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1875,6 +1965,28 @@ async fn capture_handler(
             ));
         }
     }
+    let crawl_requested = body.crawl == Some(true);
+    let crawl_scope = if crawl_requested {
+        if !capture::locator_supports_crawl(body.locator.trim()) {
+            return Err(ApiError::bad_request(
+                "crawling is only supported for web page URLs",
+            ));
+        }
+        crawl::check_crawl_limits(
+            body.crawl_max_depth.unwrap_or(1),
+            body.crawl_max_pages.unwrap_or(1),
+            body.crawl_max_file_mib.unwrap_or(0),
+        )
+        .map_err(|e| ApiError::bad_request(&e))?;
+        match body.crawl_scope.as_deref() {
+            None => crawl::CrawlScope::Prefix,
+            Some(raw) => crawl::CrawlScope::parse(raw).ok_or_else(|| {
+                ApiError::bad_request(r#"crawl_scope must be "prefix" or "host""#)
+            })?,
+        }
+    } else {
+        crawl::CrawlScope::Prefix
+    };
     // per_item_quality semantics (enforced in capture.rs):
     // - Absent or empty map: all playlist items are downloaded; quality is the
     //   global `quality` field applied as a yt-dlp cap with graceful fallback.
@@ -1921,15 +2033,15 @@ async fn capture_handler(
         None
     };
 
-    // Create job record in the archive DB.
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    let created_by = jobs::caller_user_uid(&state, &auth_user)?;
-    let job_uid = database::create_capture_job_as(&conn, &archive_id, created_by.as_deref())?;
-    let locator_notes = serde_json::json!({"locator": locator}).to_string();
-    database::update_capture_job_notes(&conn, &job_uid, &locator_notes).ok();
-    drop(conn);
-    // Load cookie rules and global uBlock / cookie-ext settings from the auth DB.
-    let (cookie_rules, global_ublock, global_cookie_ext, global_modal_closer, auto_title_providers) = {
+    // Load cookie rules and global uBlock / cookie-ext / crawl settings from the auth DB.
+    let (
+        cookie_rules,
+        global_ublock,
+        global_cookie_ext,
+        global_modal_closer,
+        auto_title_providers,
+        global_crawl,
+    ) = {
         match database::open_auth_db(&state.auth_db_path) {
             Ok(conn) => {
                 let rules = database::list_cookie_rules(&conn).unwrap_or_default();
@@ -1940,12 +2052,46 @@ async fn capture_handler(
                     .map(|s| s.cookie_ext_enabled)
                     .unwrap_or(true);
                 let auto_title = settings.as_ref().ok().and_then(auto_thread_title_providers);
+                let crawl = settings.as_ref().map(crawl_defaults).unwrap_or_default();
                 let modal_closer = settings.map(|s| s.modal_closer_enabled).unwrap_or(true);
-                (rules, ublock, cookie_ext, modal_closer, auto_title)
+                (rules, ublock, cookie_ext, modal_closer, auto_title, crawl)
             }
-            Err(_) => (vec![], true, true, true, None),
+            Err(_) => (
+                vec![],
+                true,
+                true,
+                true,
+                None,
+                crawl::CrawlOptions::default(),
+            ),
         }
     };
+    let crawl_options = crawl_requested.then(|| crawl::CrawlOptions {
+        max_depth: body.crawl_max_depth.unwrap_or(global_crawl.max_depth),
+        max_pages: body.crawl_max_pages.unwrap_or(global_crawl.max_pages),
+        scope: crawl_scope,
+        respect_robots: body
+            .crawl_respect_robots
+            .unwrap_or(global_crawl.respect_robots),
+        include_files: body
+            .crawl_include_files
+            .unwrap_or(global_crawl.include_files),
+        max_file_mib: body.crawl_max_file_mib.unwrap_or(global_crawl.max_file_mib),
+    });
+
+    // Create job record in the archive DB.
+    let conn = database::open_or_initialize(&mounted.archive_path)?;
+    let created_by = jobs::caller_user_uid(&state, &auth_user)?;
+    let job_uid = database::create_capture_job_as(&conn, &archive_id, created_by.as_deref())?;
+    let initial_notes = match &crawl_options {
+        Some(options) => serde_json::json!({
+            "locator": locator,
+            "crawl": crawl::CrawlProgress::initial(options),
+        }),
+        None => serde_json::json!({"locator": locator}),
+    };
+    database::update_capture_job_notes(&conn, &job_uid, &initial_notes.to_string()).ok();
+    drop(conn);
     // Per-capture body overrides global; if body doesn't specify, use the global setting.
     // The resolved bool is then passed as Some(_) to singlefile, overriding the env var.
     let effective_ublock = body.ublock_enabled.unwrap_or(global_ublock);
@@ -1963,6 +2109,7 @@ async fn capture_handler(
         sync: body.sync,
         job_uid: Some(job_uid.clone()),
         browser_session: body.browser_session.clone(),
+        crawl: crawl_options,
     };
 
     // Spawn background capture.
@@ -2010,13 +2157,15 @@ async fn capture_handler(
                 if result.cookie_ext_skipped {
                     notes_map.insert("cookie_ext_skipped".into(), serde_json::Value::Bool(true));
                 }
-                let notes_str;
-                let notes: Option<&str> = if notes_map.is_empty() {
-                    None
-                } else {
-                    notes_str = serde_json::Value::Object(notes_map).to_string();
-                    Some(&notes_str)
-                };
+                // Merged, so the locator and crawl progress written earlier survive.
+                if !notes_map.is_empty() {
+                    database::merge_capture_job_notes(
+                        &conn,
+                        &job_uid_bg,
+                        &serde_json::Value::Object(notes_map),
+                    )
+                    .ok();
+                }
                 // A partial playlist (some items succeeded, some failed) has status="failed"
                 // but completed_child_count > 0. Treat it as a completed job so onCaptured
                 // fires and the archived entries appear. Only mark failed when no child
@@ -2032,7 +2181,7 @@ async fn capture_handler(
                     job_status,
                     Some(&result.run_uid),
                     None,
-                    notes,
+                    None,
                 )
                 .ok();
                 // Clean up staged upload file — content is now in the raw store.
@@ -2373,6 +2522,7 @@ async fn rearchive_handler(
         job_uid: None,
         // Rearchive has no browser session; browser data is only supplied for new captures.
         browser_session: None,
+        crawl: None,
     };
 
     let job_uid_bg = job_uid.clone();
@@ -2921,6 +3071,27 @@ async fn update_instance_settings_handler(
             "automatic thread titles need at least one provider",
         ));
     }
+    if let Some(v) = body.crawl_max_depth {
+        settings.crawl_max_depth = v;
+    }
+    if let Some(v) = body.crawl_max_pages {
+        settings.crawl_max_pages = v;
+    }
+    if let Some(v) = body.crawl_respect_robots {
+        settings.crawl_respect_robots = v;
+    }
+    if let Some(v) = body.crawl_include_files {
+        settings.crawl_include_files = v;
+    }
+    if let Some(v) = body.crawl_max_file_mib {
+        settings.crawl_max_file_mib = v;
+    }
+    crawl::check_crawl_limits(
+        settings.crawl_max_depth,
+        settings.crawl_max_pages,
+        settings.crawl_max_file_mib,
+    )
+    .map_err(|e| ApiError::bad_request(&e))?;
     if let Some(raw) = body.openai_model {
         let trimmed = raw.trim();
         settings.openai_model = if trimmed.is_empty() {
@@ -3555,6 +3726,11 @@ struct UpdateInstanceSettingsBody {
     auto_thread_title_enabled: Option<bool>,
     /// Provider kinds in priority order; unique, from `summarizer::PROVIDER_KINDS`.
     auto_thread_title_providers: Option<Vec<String>>,
+    crawl_max_depth: Option<u32>,
+    crawl_max_pages: Option<u32>,
+    crawl_respect_robots: Option<bool>,
+    crawl_include_files: Option<bool>,
+    crawl_max_file_mib: Option<u32>,
 }
 
 async fn admin_list_users(
@@ -4391,6 +4567,13 @@ mod tests {
                 "via_freedium",
                 "download_subtitles",
                 "title_providers",
+                "crawl_max_depth",
+                "crawl_max_pages",
+                "crawl_respect_robots",
+                "crawl_include_files",
+                "crawl_max_file_mib",
+                "crawl_max_depth_cap",
+                "crawl_max_pages_cap",
             ];
             assert_eq!(payload.as_object().unwrap().len(), expected.len());
             for key in expected {
@@ -9677,6 +9860,11 @@ mod tests {
             openai_model: None,
             auto_thread_title_enabled: false,
             auto_thread_title_providers: vec!["claude_cli".into(), "anthropic_http".into()],
+            crawl_max_depth: 3,
+            crawl_max_pages: 100,
+            crawl_respect_robots: true,
+            crawl_include_files: true,
+            crawl_max_file_mib: 0,
         };
         assert!(
             auto_thread_title_providers(&settings).is_none(),
@@ -11924,5 +12112,328 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             ))
             .context("outer");
         assert_eq!(summary_failure_error_text(&error), copy);
+    }
+
+    #[tokio::test]
+    async fn crawl_capture_rejects_invalid_requests() {
+        let f = crate::test_support::fixture();
+        let user = crate::test_support::make_test_session(&f.auth_path);
+        for (body, message) in [
+            (
+                serde_json::json!({"locator": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "crawl": true}),
+                "crawling is only supported for web page URLs",
+            ),
+            (
+                serde_json::json!({"locator": "https://example.com/docs/", "crawl": true, "crawl_scope": "site"}),
+                r#"crawl_scope must be "prefix" or "host""#,
+            ),
+            (
+                serde_json::json!({"locator": "https://example.com/docs/", "crawl": true, "crawl_max_depth": 11}),
+                "crawl_max_depth must be between 1 and 10",
+            ),
+            (
+                serde_json::json!({"locator": "https://example.com/docs/", "crawl": true, "crawl_max_pages": 0}),
+                "crawl_max_pages must be between 1 and 1000",
+            ),
+        ] {
+            let (status, json) = crate::test_support::post_json(
+                &f.router,
+                "/api/archives/test/captures",
+                ("cookie", &user),
+                &body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(json["error"], message);
+        }
+    }
+
+    /// Answers every request with 404 until the test ends.
+    fn crawl_not_found_server() -> std::net::SocketAddr {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn crawl_capture_records_resolved_options_in_job_notes() {
+        let f = crate::test_support::fixture();
+        let owner = crate::test_support::make_test_session(&f.auth_path);
+        let resp = f
+            .router
+            .clone()
+            .oneshot(patch_settings_request(
+                serde_json::json!({"crawl_max_depth": 2, "crawl_include_files": false}),
+                &owner,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+        let addr = crawl_not_found_server();
+        let (status, json) = crate::test_support::post_json(
+            &f.router,
+            "/api/archives/test/captures",
+            ("cookie", &owner),
+            &serde_json::json!({
+                "locator": format!("http://{addr}/docs/"),
+                "crawl": true,
+                "crawl_max_pages": 5,
+                "crawl_scope": "host",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let job_uid = json["job_uid"].as_str().unwrap().to_string();
+        assert_eq!(
+            crate::test_support::wait_job(&f.archive_path, &job_uid).await,
+            "failed"
+        );
+        let conn = database::open_or_initialize(&f.archive_path).unwrap();
+        let job = database::get_capture_job(&conn, &job_uid).unwrap().unwrap();
+        assert_eq!(
+            job.error_text.as_deref(),
+            Some("Crawl start page returned HTTP 404.")
+        );
+        let notes: serde_json::Value = serde_json::from_str(&job.notes_json.unwrap()).unwrap();
+        assert_eq!(notes["locator"], format!("http://{addr}/docs/"));
+        let crawl = &notes["crawl"];
+        assert_eq!(crawl["max_depth"], 2);
+        assert_eq!(crawl["max_pages"], 5);
+        assert_eq!(crawl["scope"], "host");
+        assert_eq!(crawl["respect_robots"], true);
+        assert_eq!(crawl["include_files"], false);
+        assert_eq!(crawl["max_file_mib"], 0);
+        assert_eq!(crawl["finished"], false);
+    }
+
+    #[tokio::test]
+    async fn crawl_capture_options_and_settings_expose_defaults() {
+        let f = crate::test_support::fixture();
+        let owner = crate::test_support::make_test_session(&f.auth_path);
+        let (status, options) =
+            crate::test_support::get(&f.router, "/api/captures/options", Some(&owner)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(options["crawl_max_depth"], 3);
+        assert_eq!(options["crawl_max_pages"], 100);
+        assert_eq!(options["crawl_respect_robots"], true);
+        assert_eq!(options["crawl_include_files"], true);
+        assert_eq!(options["crawl_max_file_mib"], 0);
+        assert_eq!(options["crawl_max_depth_cap"], 10);
+        assert_eq!(options["crawl_max_pages_cap"], 1000);
+
+        let patch = |body: serde_json::Value| {
+            let router = f.router.clone();
+            let owner = owner.clone();
+            async move {
+                router
+                    .oneshot(patch_settings_request(body, &owner))
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        assert_eq!(
+            patch(serde_json::json!({"crawl_max_depth": 5, "crawl_respect_robots": false, "crawl_max_file_mib": 50})).await,
+            StatusCode::NO_CONTENT
+        );
+        for bad in [
+            serde_json::json!({"crawl_max_depth": 0}),
+            serde_json::json!({"crawl_max_pages": 1001}),
+            serde_json::json!({"crawl_max_file_mib": 1_048_577}),
+        ] {
+            assert_eq!(patch(bad).await, StatusCode::BAD_REQUEST);
+        }
+        let (_, options) =
+            crate::test_support::get(&f.router, "/api/captures/options", Some(&owner)).await;
+        assert_eq!(options["crawl_max_depth"], 5);
+        assert_eq!(options["crawl_respect_robots"], false);
+        assert_eq!(options["crawl_max_file_mib"], 50);
+        assert_eq!(options["crawl_max_pages"], 100);
+    }
+
+    /// Adds an HTML entry under `parent` (or top-level) whose page URL is `url`.
+    fn crawl_html_entry(
+        conn: &rusqlite::Connection,
+        store_path: &std::path::Path,
+        run_id: i64,
+        user_id: i64,
+        parent: Option<i64>,
+        entity_kind: &str,
+        url: &str,
+        html: &str,
+    ) -> database::ArchivedEntry {
+        let si = database::upsert_source_identity(conn, "web", entity_kind, None, Some(url), url)
+            .unwrap();
+        let entry = database::create_archived_entry(
+            conn,
+            &database::NewEntry {
+                source_identity_id: si,
+                archive_run_id: run_id,
+                parent_entry_id: parent,
+                root_entry_id: parent,
+                created_by_user_id: user_id,
+                owned_by_user_id: user_id,
+                source_kind: "web".to_string(),
+                entity_kind: entity_kind.to_string(),
+                title: Some(url.to_string()),
+                visibility: "private".to_string(),
+                representation_kind: if entity_kind == "site" {
+                    "container".to_string()
+                } else {
+                    "webpage".to_string()
+                },
+                source_metadata_json: serde_json::json!({
+                    "requested_locator": url,
+                    "canonical_locator": url,
+                    "final_url": url,
+                })
+                .to_string(),
+                display_metadata_json: None,
+            },
+        )
+        .unwrap();
+        if entity_kind == "site" {
+            return entry;
+        }
+        let hash = archivr_core::hash::hash_bytes(format!("{url}{html}").as_bytes());
+        let relpath = format!("raw/{}/{}/{hash}.html", &hash[..1], &hash[1..2]);
+        let file = store_path.join(&relpath);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, html).unwrap();
+        let blob_id = database::upsert_blob(
+            conn,
+            &database::BlobRecord {
+                sha256: hash,
+                byte_size: html.len() as i64,
+                mime_type: None,
+                extension: Some("html".to_string()),
+                raw_relpath: relpath.clone(),
+            },
+        )
+        .unwrap();
+        database::add_entry_artifact(
+            conn,
+            &database::NewArtifact {
+                entry_id: entry.id,
+                artifact_role: "primary_media".to_string(),
+                storage_area: "raw".to_string(),
+                relpath,
+                blob_id: Some(blob_id),
+                logical_path: None,
+                metadata_json: None,
+            },
+        )
+        .unwrap();
+        entry
+    }
+
+    #[tokio::test]
+    async fn crawl_artifact_links_point_at_archived_siblings() {
+        let f = crate::test_support::fixture();
+        let owner = crate::test_support::make_test_session(&f.auth_path);
+        let store_path = archive::read_archive_paths(&f.archive_path)
+            .unwrap()
+            .store_path;
+        let html = r#"<html><head><title>A</title></head><body><a href="b.html#part">B</a><a href="https://github.com/x">GH</a></body></html>"#;
+        let (page_a, page_b, loose) = {
+            let conn = database::open_or_initialize(&f.archive_path).unwrap();
+            let user_id = database::ensure_default_user(&conn).unwrap();
+            let run = database::create_archive_run(&conn, user_id, 1).unwrap();
+            let site = crawl_html_entry(
+                &conn,
+                &store_path,
+                run.id,
+                user_id,
+                None,
+                "site",
+                "https://docs.example.com/en/",
+                "",
+            );
+            let a = crawl_html_entry(
+                &conn,
+                &store_path,
+                run.id,
+                user_id,
+                Some(site.id),
+                "page",
+                "https://docs.example.com/en/a.html",
+                html,
+            );
+            let b = crawl_html_entry(
+                &conn,
+                &store_path,
+                run.id,
+                user_id,
+                Some(site.id),
+                "page",
+                "https://docs.example.com/en/b.html",
+                "<p>b</p>",
+            );
+            let loose = crawl_html_entry(
+                &conn,
+                &store_path,
+                run.id,
+                user_id,
+                None,
+                "page",
+                "https://docs.example.com/en/a.html",
+                html,
+            );
+            (a.entry_uid, b.entry_uid, loose.entry_uid)
+        };
+
+        let (status, body) = crate::test_support::send(
+            &f.router,
+            "GET",
+            &format!("/api/archives/test/entries/{page_a}/artifacts/0"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let body = String::from_utf8(body).unwrap();
+        assert!(
+            body.contains(&format!(
+                r#"href="/api/archives/test/entries/{page_b}/artifacts/0#part""#
+            )),
+            "{body}"
+        );
+        assert!(
+            body.contains(
+                r#"href="https://github.com/x" target="_blank" rel="noopener noreferrer""#
+            ),
+            "{body}"
+        );
+        assert!(body.contains(
+            r#"<meta name="archivr-original-url" content="https://docs.example.com/en/a.html">"#
+        ));
+
+        let (status, body) = crate::test_support::send(
+            &f.router,
+            "GET",
+            &format!("/api/archives/test/entries/{loose}/artifacts/0"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(String::from_utf8(body).unwrap(), html);
     }
 }

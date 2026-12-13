@@ -6,7 +6,7 @@ import { assertNoLeaks } from "./leaks";
 
 // Every tool, by the lowest role that sees it (credentials toolset included).
 const USER_TOOLS = [
-  "add_to_collection", "capture_file", "capture_options", "capture_text", "capture_url", "change_password",
+  "add_to_collection", "cancel_capture_job", "capture_file", "capture_options", "capture_text", "capture_url", "change_password",
   "create_api_token", "create_collection", "create_tag", "delete_collection", "delete_entry", "delete_tag",
   "download_artifact", "export_entries", "generate_text_title", "generate_thread_title", "get_artifact", "get_capture_job",
   "get_collection", "get_entry", "get_summary", "list_archives", "list_capture_jobs", "list_collections",
@@ -68,7 +68,7 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
     expect(byRole.admin.toolNames).toEqual([...USER_TOOLS, ...ADMIN_ONLY_TOOLS].sort());
     expect(byRole.owner.toolNames).toEqual([...USER_TOOLS, ...ADMIN_ONLY_TOOLS, ...OWNER_ONLY_TOOLS].sort());
     expect(byRole.guest.toolNames).toEqual(["list_archives", "whoami"]);
-    expect([byRole.owner, byRole.admin, byRole.user].map((s) => s.toolNames.length)).toEqual([69, 68, 49]);
+    expect([byRole.owner, byRole.admin, byRole.user].map((s) => s.toolNames.length)).toEqual([70, 69, 50]);
   });
 
   test("admin tools are hidden from a user and a call is refused by the MCP server", async () => {
@@ -82,7 +82,7 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
   test("default toolsets leave out the credentials tools; read-only mode registers only read-only tools", async () => {
     const dflt = await fx.mcp(fx.cast.owner.token);
     for (const name of CREDENTIAL_TOOLS) expect(dflt.toolNames).not.toContain(name);
-    expect(dflt.toolNames.length).toBe(63);
+    expect(dflt.toolNames.length).toBe(64);
 
     const ro = await fx.mcp(fx.cast.owner.token, { toolsets: ALL_TOOLSETS, readonly: true });
     const listed = await ro.client.listTools();

@@ -2,7 +2,7 @@ import SkeletonEntryRow from './SkeletonEntryRow';
 
 import EntryRow from './EntryRow';
 
-export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError }) {
+export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture }) {
   return (
     <section id="archive-view" className="view is-active">
       <div className="entry-table">
@@ -16,10 +16,10 @@ export default function EntriesView({ entries, selectedUids, onRowClick, archive
         </div>
         <div id="entries-body">
           {pendingCaptures.filter(c => c.archiveId === archiveId).reverse().map(cap => (
-            <SkeletonEntryRow key={cap.id} locator={cap.locator} />
+            <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} />
           ))}
           {foreignCaptures.filter(c => c.archiveId === archiveId).map(cap => (
-            <SkeletonEntryRow key={cap.id} locator={cap.locator} />
+            <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} />
           ))}
           {entries.map((entry, idx) => (
             <EntryRow

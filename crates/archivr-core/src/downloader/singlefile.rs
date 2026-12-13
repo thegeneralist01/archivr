@@ -5,9 +5,11 @@ use regex::Regex;
 use std::{
     collections::HashMap,
     env,
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 use crate::downloader::cookies::{domain_from_url, write_json_cookie_file};
@@ -271,7 +273,29 @@ pub struct SaveResult {
     /// `true` when `ARCHIVR_COOKIE_CONSENT=true` (the default) but the extension path
     /// was missing or invalid.  The capture succeeded but ran without cookie-consent blocking.
     pub cookie_ext_skipped: bool,
+    /// Links collected in the browser when `collect_links` was requested.
+    pub links: Option<CollectedLinks>,
 }
+
+/// Absolute `http(s)` links found in the rendered page (top frame only), as
+/// resolved by the browser, before reader mode or script removal.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct CollectedLinks {
+    /// `location.href` after client-side redirects.
+    #[serde(rename = "url")]
+    pub page_url: String,
+    pub links: Vec<String>,
+}
+
+/// Browser-side link collector; runs first in the before-capture hook so it
+/// sees navigation that reader mode would drop. The result is stored in a
+/// meta tag that [`take_crawl_links`] removes from the saved file.
+const CRAWL_LINK_COLLECTOR: &str = "if(window.top===window){try{var _al=[],_as={};\
+document.querySelectorAll('a[href],area[href]').forEach(function(a){var h=a.href;\
+if(typeof h==='string'&&/^https?:/i.test(h)&&!_as[h]&&_al.length<5000){_as[h]=1;_al.push(h)}});\
+var _am=document.createElement('meta');_am.name='archivr-crawl-links';\
+_am.content=btoa(unescape(encodeURIComponent(JSON.stringify({url:location.href,links:_al}))));\
+(document.head||document.documentElement).appendChild(_am)}catch(_){}}";
 
 /// Carries localStorage seed data for a SingleFile page capture.
 /// The items are written to a `--browser-script` that runs before page scripts.
@@ -318,6 +342,8 @@ pub fn save(
     modal_closer_enabled: Option<bool>,
     freedium_cleanup: bool,
     local_storage: Option<LocalStorageSeed<'_>>,
+    collect_links: bool,
+    timeout: Option<Duration>,
 ) -> Result<SaveResult> {
     let single_file = env::var("ARCHIVR_SINGLE_FILE").unwrap_or_else(|_| "single-file".to_string());
     let chrome = env::var("ARCHIVR_CHROME").unwrap_or_else(|_| "chromium".to_string());
@@ -337,6 +363,8 @@ pub fn save(
         modal_closer,
         freedium_cleanup,
         local_storage,
+        collect_links,
+        timeout,
     )?;
     result.ublock_skipped = ublock_skipped;
     result.cookie_ext_skipped = cookie_ext_skipped;
@@ -469,6 +497,8 @@ fn save_with(
     modal_closer: bool,
     freedium_cleanup: bool,
     local_storage: Option<LocalStorageSeed<'_>>,
+    collect_links: bool,
+    timeout: Option<Duration>,
 ) -> Result<SaveResult> {
     let temp_dir = store_path.join("temp").join(timestamp);
     std::fs::create_dir_all(&temp_dir).context("failed to create temp dir")?;
@@ -500,9 +530,12 @@ fn save_with(
         // interval is live before any page scripts run.
         strip_scripts.push_str(MODAL_CLOSER_POLLING_SETUP);
     }
+    strip_scripts.push_str("addEventListener('single-file-on-before-capture-request',()=>{");
+    if collect_links {
+        strip_scripts.push_str(CRAWL_LINK_COLLECTOR);
+    }
     strip_scripts.push_str(
-        "addEventListener('single-file-on-before-capture-request',()=>{\
-           document.querySelectorAll('script:not([type=\"application/ld+json\"])')\
+        "document.querySelectorAll('script:not([type=\"application/ld+json\"])')\
            .forEach(el=>el.remove());",
     );
     if cookie_ext.is_some() {
@@ -651,7 +684,7 @@ fn save_with(
         .as_ref()
         .filter(|seed| !seed.items.is_empty())
         .map(|_| temp_dir.join("sf-local-storage.js"));
-    let sf_result = (|| -> Result<std::process::Output> {
+    let sf_result = (|| -> Result<(String, String)> {
         if let Some(cf) = &cookie_file {
             let domain = domain_from_url(url);
             write_json_cookie_file(cookies, &domain, url, cf)
@@ -685,7 +718,7 @@ fn save_with(
         }
         scripts.push(strip_scripts_path.as_path());
         scripts.extend(extra_browser_scripts.iter().map(|p| p.as_path()));
-        run_single_file_standalone(
+        let mut cmd = single_file_standalone_cmd(
             url,
             &out_file,
             single_file,
@@ -693,8 +726,34 @@ fn save_with(
             &browser_args,
             &scripts,
             cookie_file.as_deref(),
-        )
-        .with_context(|| format!("failed to spawn single-file ({single_file})"))
+        );
+        match timeout {
+            None => {
+                let output = cmd
+                    .output()
+                    .with_context(|| format!("failed to spawn single-file ({single_file})"))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    bail!(
+                        "single-file failed (exit {:?}): {stderr}",
+                        output.status.code()
+                    );
+                }
+                Ok((
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ))
+            }
+            Some(limit) => {
+                // Same arguments, but with a deadline that kills the whole process
+                // group (single-file and the Chromium it launched).
+                let args: Vec<OsString> = cmd.get_args().map(OsString::from).collect();
+                let output =
+                    crate::process::run_with_timeout(Path::new(single_file), &args, None, limit)
+                        .map_err(|e| e.context("single-file failed"))?;
+                Ok((output.stdout, output.stderr_tail))
+            }
+        }
     })();
     for path in [cookie_file.as_ref(), storage_script_file.as_ref()]
         .into_iter()
@@ -702,20 +761,10 @@ fn save_with(
     {
         let _ = std::fs::remove_file(path);
     }
-    let sf_output = sf_result?;
-
-    if !sf_output.status.success() {
-        let stderr = String::from_utf8_lossy(&sf_output.stderr);
-        bail!(
-            "single-file failed (exit {:?}): {stderr}",
-            sf_output.status.code()
-        );
-    }
+    let (stdout, stderr) = sf_result?;
 
     if !out_file.exists() {
         // Collect diagnostics: stdout, stderr, and what's actually in the temp dir.
-        let stdout = String::from_utf8_lossy(&sf_output.stdout);
-        let stderr = String::from_utf8_lossy(&sf_output.stderr);
         let dir_contents: String = std::fs::read_dir(&temp_dir)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
@@ -745,6 +794,22 @@ fn save_with(
     // page resource cache (resources introduced via DOM manipulation at before-capture
     // time are not tracked). Browser script stamped data-archivr-src on those images.
     inline_archivr_img_srcs(&out_file, url, cookies);
+    // Before hashing, so the stored snapshot never carries the collector's meta tag.
+    let links = if collect_links {
+        match take_crawl_links(&out_file) {
+            Ok(Some(links)) => Some(links),
+            Ok(None) => {
+                eprintln!("warn: crawl link collection failed for {url}");
+                None
+            }
+            Err(e) => {
+                eprintln!("warn: crawl link collection failed for {url}: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let title = extract_html_title(&out_file);
     let html_hash = hash_file(&out_file)?;
@@ -759,11 +824,49 @@ fn save_with(
         favicon_ext,
         ublock_skipped: false, // overwritten by save() from resolve_ublock_config()
         cookie_ext_skipped: false, // overwritten by save() from resolve_cookie_ext_config()
+        links,
     })
 }
 
-/// Runs single-file, letting it launch and manage Chrome itself.
-fn run_single_file_standalone(
+/// Reads and removes the `archivr-crawl-links` meta tag written by
+/// [`CRAWL_LINK_COLLECTOR`]. `Ok(None)` when the page has no such tag or its
+/// payload is malformed.
+fn take_crawl_links(path: &Path) -> Result<Option<CollectedLinks>> {
+    let html = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if !html.contains("archivr-crawl-links") {
+        return Ok(None);
+    }
+    let mut payload: Option<String> = None;
+    let rewritten = lol_html::rewrite_str(
+        &html,
+        lol_html::RewriteStrSettings::new().append_element_content_handler(lol_html::element!(
+            r#"meta[name="archivr-crawl-links"]"#,
+            |el| {
+                if payload.is_none() {
+                    payload = el.get_attribute("content");
+                }
+                el.remove();
+                Ok(())
+            }
+        )),
+    )
+    .context("failed to parse saved HTML for crawl links")?;
+    std::fs::write(path, rewritten.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    let Some(encoded) = payload else {
+        return Ok(None);
+    };
+    let decoded = B64
+        .decode(html_attr_decode(encoded.trim()))
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|json| serde_json::from_str::<CollectedLinks>(&json).ok());
+    Ok(decoded)
+}
+
+/// Builds the single-file command that launches and manages Chrome itself.
+fn single_file_standalone_cmd(
     url: &str,
     out_file: &Path,
     single_file: &str,
@@ -771,12 +874,12 @@ fn run_single_file_standalone(
     browser_args: &str,
     scripts: &[&Path],
     cookie_file: Option<&Path>,
-) -> std::io::Result<std::process::Output> {
+) -> Command {
     let mut cmd = base_single_file_cmd(url, out_file, single_file, scripts, cookie_file);
     cmd.arg(format!("--browser-executable-path={chrome}"))
         .arg("--browser-headless")
         .arg(format!("--browser-args={browser_args}"));
-    cmd.output()
+    cmd
 }
 
 /// Builds a `Command` with the single-file args that are the same regardless
@@ -1073,7 +1176,7 @@ fn mime_to_favicon_ext(mime: &str) -> Option<&'static str> {
 /// in attribute values during serialisation.  Covers the four characters
 /// browsers must escape (`&`, `<`, `>`, `"`) — sufficient for URL query
 /// strings and signed CDN parameters embedded in `data-*` attributes.
-fn html_attr_decode(s: &str) -> String {
+pub(crate) fn html_attr_decode(s: &str) -> String {
     // Decode &amp; LAST so a value like `&amp;lt;` becomes `&lt;` (one layer
     // removed) rather than `<` (two layers).  If `&amp;` ran first it would
     // produce `&lt;` from the remainder, which the subsequent `&lt;` pass
@@ -1392,6 +1495,8 @@ mod tests {
             false, // modal closer off
             false, // freedium cleanup off
             None,  // no localStorage seed
+            false,
+            None,
         );
         let err = result.unwrap_err();
         let msg = format!("{err:#}");
@@ -1427,6 +1532,8 @@ mod tests {
             false, // modal closer off
             false, // freedium cleanup off
             Some(seed),
+            false,
+            None,
         );
         assert!(result.is_err(), "expected error from missing binary");
         let cookie_path = tmp.path().join("temp/test-ts/cookies.json");
@@ -1468,6 +1575,8 @@ mod tests {
                 origin: "https://example.com",
                 items: &items,
             }),
+            false,
+            None,
         );
         assert!(
             result
@@ -1515,6 +1624,41 @@ mod tests {
         let enabled = "0";
         let is_disabled = enabled.eq_ignore_ascii_case("false") || enabled == "0";
         assert!(is_disabled);
+    }
+
+    #[test]
+    fn crawl_take_links_reads_and_strips_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page.html");
+        let payload = B64.encode(r#"{"url":"https://e.com/a/","links":["https://e.com/a/b"]}"#);
+        std::fs::write(
+            &path,
+            format!(
+                r#"<html><head><title>T</title><meta name="archivr-crawl-links" content="{payload}"></head><body>x</body></html>"#
+            ),
+        )
+        .unwrap();
+        let links = take_crawl_links(&path).unwrap().unwrap();
+        assert_eq!(links.page_url, "https://e.com/a/");
+        assert_eq!(links.links, vec!["https://e.com/a/b".to_string()]);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("archivr-crawl-links"), "{saved}");
+        assert!(saved.contains("<title>T</title>"));
+
+        std::fs::write(
+            &path,
+            r#"<head><meta name="archivr-crawl-links" content="!!"></head>"#,
+        )
+        .unwrap();
+        assert_eq!(take_crawl_links(&path).unwrap(), None);
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("archivr-crawl-links")
+        );
+
+        std::fs::write(&path, "<p>none</p>").unwrap();
+        assert_eq!(take_crawl_links(&path).unwrap(), None);
     }
 
     // ── html_attr_decode ─────────────────────────────────────────────────────

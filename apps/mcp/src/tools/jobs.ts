@@ -3,6 +3,7 @@ import { z } from "zod";
 import { seg } from "../client/http";
 import { pollUntil, type Sleep } from "../client/polling";
 import {
+  CaptureCancelSchema,
   CaptureJobListSchema,
   CaptureJobSchema,
   RunSummaryListSchema,
@@ -10,7 +11,7 @@ import {
 } from "../client/schemas";
 import { jsonResult, paginate, paginationInput } from "../lib/output";
 import type { ToolContext } from "./context";
-import { archiveInput, defineTool, READ, type ToolModule } from "./registry";
+import { archiveInput, defineTool, READ, WRITE, type ToolModule } from "./registry";
 
 // ── Shared wait/poll machinery (also used by capture.ts and summaries.ts) ───
 
@@ -104,11 +105,12 @@ function parseNotes(notesJson: string | null): unknown {
   }
 }
 
-/** Model-facing view of a job: ids, status, produced entries, per-item outcomes, partial-playlist flag. */
+/** Model-facing view of a job: ids, status, produced entries, per-item outcomes and partial captures. */
 export function describeJob(job: CaptureJob): Record<string, unknown> {
   const items = job.items ?? [];
   const failedItems = items.filter((i) => i.status === "failed").length;
   const notes = parseNotes(job.notes_json);
+  const isCrawl = typeof notes === "object" && notes !== null && "crawl" in notes && typeof notes.crawl === "object" && notes.crawl !== null;
   const partial = job.status === "completed" && failedItems > 0;
   return {
     job_uid: job.job_uid,
@@ -126,10 +128,11 @@ export function describeJob(job: CaptureJob): Record<string, unknown> {
       ? {
           partial: true,
           failed_items: failedItems,
-          hint:
-            `Partial playlist: the job completed but ${failedItems} of ${items.length} item(s) failed. ` +
-            "entry_uids lists only the items that were archived; see items[].error_text. " +
-            "Re-capture the playlist with sync=true to retry the missing items without duplicating archived ones.",
+          hint: isCrawl
+            ? `Partial crawl: ${failedItems} of ${items.length} item(s) failed; see items[].error_text. Re-crawling creates a new site snapshot.`
+            : `Partial playlist: the job completed but ${failedItems} of ${items.length} item(s) failed. ` +
+              "entry_uids lists only the items that were archived; see items[].error_text. " +
+              "Re-capture the playlist with sync=true to retry the missing items without duplicating archived ones.",
         }
       : {}),
   };
@@ -236,7 +239,7 @@ export const getCaptureJob = defineTool({
   title: "Get capture job",
   description:
     "Get one capture job: status, error_text, produced entry_uids and per-item outcomes (items[], capped at 200; a " +
-    "completed job with failed items is a partial playlist). With wait=true, poll until the job finishes or " +
+    "completed job with failed items is a partial capture). With wait=true, poll until the job finishes or " +
     "wait_timeout_s elapses; a timeout returns {status:'running'} (not an error). Another user's job returns 404.",
   toolset: "capture",
   minRole: "user",
@@ -277,4 +280,23 @@ export const listRuns = defineTool({
   },
 });
 
-export const jobsTools: ToolModule = () => [listCaptureJobs, getCaptureJob, listRuns];
+export const cancelCaptureJob = defineTool({
+  name: "cancel_capture_job",
+  title: "Stop crawl capture",
+  description: "Request that a pending or running crawl stop, keeping pages already archived. Only crawl captures can be stopped. Poll get_capture_job until completion; another user's job returns 404 unless you are an admin.",
+  toolset: "capture",
+  minRole: "user",
+  annotations: WRITE,
+  input: {
+    ...archiveInput,
+    job_uid: z.string().min(1).describe("job_uid of the crawl capture to stop"),
+  },
+  async handler(args, ctx) {
+    const archive = await ctx.archive(args);
+    return jsonResult(await ctx.client.request("POST", `${jobPath(archive, args.job_uid)}/cancel`, {
+      schema: CaptureCancelSchema,
+    }));
+  },
+});
+
+export const jobsTools: ToolModule = () => [listCaptureJobs, getCaptureJob, cancelCaptureJob, listRuns];

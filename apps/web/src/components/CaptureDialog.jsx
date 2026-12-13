@@ -3,139 +3,9 @@ import * as defaultApi from '../api'
 import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError } from '../captureRequests'
 import { toRows, validateBrowserData, buildBrowserSessionPayload } from '../browserData.js'
 import { BrowserSessionToggle, BrowserDataSection } from './CaptureBrowserData.jsx'
+import { isWholeTweetUrl, isVideoSource, isPlaylistSource, isCrawlableLocator, crawlScopeLabels, crawlSummary } from '../crawl.js'
 
 let nextItemId = 1
-
-function isWholeTweetUrl(locator) {
-  try {
-    const url = new URL(locator.trim())
-    const host = url.hostname.toLowerCase()
-    if (!['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'].includes(host)) {
-      return false
-    }
-
-    const segments = url.pathname.split('/').filter(Boolean)
-    const statusIndex = segments.findIndex(segment => segment.toLowerCase() === 'status')
-    return statusIndex > 0 && /^\d+$/.test(segments[statusIndex + 1] || '')
-  } catch {
-    return false
-  }
-}
-
-// Returns true only for locators that determine_source() routes to yt-dlp download.
-// Mirrors the exact conditions in capture.rs — playlist/channel shorthands are excluded
-// (they return an "not yet implemented" error), as are tweet/thread shorthands.
-function isVideoSource(locator) {
-  const l = locator.trim()
-  const ll = l.toLowerCase()
-
-  // Status URLs and tweet/thread shorthands capture the complete tweet, including
-  // attachments, through the tweet downloader. Only explicit *:media: shorthands
-  // are video captures that need a quality probe.
-  if (isWholeTweetUrl(l)) return false
-
-  // yt: / youtube: shorthands — video/short/shorts only; playlist and channel are unsupported
-  for (const scheme of ['yt:', 'youtube:']) {
-    if (ll.startsWith(scheme)) {
-      const after = ll.slice(scheme.length)
-      if (after.startsWith('video/') || after.startsWith('short/') || after.startsWith('shorts/'))
-        return true
-      // bare yt:ID — exactly 11 chars [A-Za-z0-9_-], same predicate as is_youtube_video_id in core
-      if (/^[a-z0-9_-]{11}$/i.test(after)) return true
-      return false
-    }
-  }
-
-  // ytm: shorthand — track only; playlist is not yet implemented
-  if (ll.startsWith('ytm:')) {
-    return !ll.slice(4).startsWith('playlist/')
-  }
-
-  // x: / twitter: / tweet: shorthands — only x:media:ID routes to yt-dlp (Source::X)
-  for (const scheme of ['x:', 'twitter:', 'tweet:']) {
-    if (ll.startsWith(scheme)) {
-      return ll.slice(scheme.length).startsWith('media:')
-    }
-  }
-
-  // spotify: shorthands — all will fail with a clear error; no probe needed
-  if (ll.startsWith('spotify:')) return false
-
-  // Other platform shorthands — all go to yt-dlp
-  if (ll.startsWith('instagram:') || ll.startsWith('facebook:') ||
-      ll.startsWith('tiktok:') || ll.startsWith('reddit:') ||
-      ll.startsWith('snapchat:')) return true
-
-  // HTTP/HTTPS URLs — match the same regexes and prefix checks as determine_source
-  if (ll.startsWith('http://') || ll.startsWith('https://')) {
-    // YouTube Music track (watch) — before generic YouTube check
-    if (/^https?:\/\/music\.youtube\.com\/watch/.test(ll)) return true
-    // YouTube video (watch, youtu.be, shorts) — not playlist or channel
-    if (/^https?:\/\/(?:www\.)?(?:youtu\.be\/[0-9A-Za-z_-]+|youtube\.com\/watch\?v=[0-9A-Za-z_-]+|youtube\.com\/shorts\/[0-9A-Za-z_-]+)/.test(l)) return true
-    // Non-status x.com URLs route to yt-dlp as Source::X.
-    if (ll.startsWith('https://x.com/') || ll.startsWith('http://x.com/')) return true
-    // Instagram
-    if (/^https?:\/\/(?:www\.)?instagram\.com\//.test(ll)) return true
-    // Facebook + fb.watch
-    if (/^https?:\/\/(?:www\.)?facebook\.com\//.test(ll) || ll.startsWith('https://fb.watch/') || ll.startsWith('http://fb.watch/')) return true
-    // TikTok
-    if (/^https?:\/\/(?:www\.)?tiktok\.com\//.test(ll)) return true
-    // Reddit + redd.it
-    if (/^https?:\/\/(?:www\.)?reddit\.com\//.test(ll) || ll.startsWith('https://redd.it/') || ll.startsWith('http://redd.it/')) return true
-    // Snapchat
-    if (/^https?:\/\/(?:www\.)?snapchat\.com\//.test(ll)) return true
-    // Spotify — all will fail with a clear error; no probe needed
-    if (ll.startsWith('https://open.spotify.com/') || ll.startsWith('http://open.spotify.com/')) return false
-  }
-
-  return false
-}
-
-function isPlaylistSource(locator) {
-  const l = locator.trim()
-  const ll = l.toLowerCase()
-
-  // yt: / youtube: shorthands — playlist, channel, @ handles
-  for (const scheme of ['yt:', 'youtube:']) {
-    if (ll.startsWith(scheme)) {
-      const after = ll.slice(scheme.length)
-      return after.startsWith('playlist/') || after.startsWith('@') ||
-             after.startsWith('channel/') || after.startsWith('c/') || after.startsWith('user/')
-    }
-  }
-
-  // ytm: shorthand — playlist
-  if (ll.startsWith('ytm:')) {
-    return ll.slice(4).startsWith('playlist/')
-  }
-
-  // spotify: shorthands — album and playlist (not track)
-  if (ll.startsWith('spotify:')) {
-    const after = ll.slice(8)
-    return after.startsWith('album:') || after.startsWith('playlist:')
-  }
-
-  // HTTP/HTTPS URLs
-  if (ll.startsWith('http://') || ll.startsWith('https://')) {
-    try {
-      const url = new URL(l)
-      const host = url.hostname
-      if (host === 'youtube.com' || host === 'www.youtube.com') {
-        if (url.pathname === '/playlist' && url.searchParams.has('list')) return true
-        if (url.pathname.startsWith('/@') || url.pathname.startsWith('/channel/') ||
-            url.pathname.startsWith('/c/') || url.pathname.startsWith('/user/')) return true
-      }
-      if (host === 'music.youtube.com') {
-        if (url.pathname === '/playlist' && url.searchParams.has('list')) return true
-      }
-      if (host === 'open.spotify.com') {
-        if (url.pathname.startsWith('/album/') || url.pathname.startsWith('/playlist/')) return true
-      }
-    } catch {}
-  }
-
-  return false
-}
 
 function makeItem(locator = '') {
   return {
@@ -153,6 +23,8 @@ function makeItem(locator = '') {
     playlistQuality: null,       // selected playlist-level quality string or null
     playlistExpanded: false,     // whether per-video list is expanded
     syncEnabled: false,          // sync mode toggle
+    crawlEnabled: false, crawlMaxDepth: null, crawlMaxPages: null, crawlScope: 'prefix',
+    crawlRespectRobots: null, crawlIncludeFiles: null, crawlMaxFileMib: null,
   }
 }
 
@@ -237,7 +109,7 @@ function applyPlaylistQuality(newQ, currentItems) {
 function hasConflict(item) {
   return Array.isArray(item.playlistItems) && item.playlistItems.some(pi => pi.quality === null)
 }
-export default function CaptureDialog({ open, archiveId, onClose, onCaptured, onToast, onJobStarted, onJobSettled, activeJobs = [], api = defaultApi, initialItems, persistenceKey = 'captureItems', requestKey, allowFileUpload = true, browserSession = null }) {
+export default function CaptureDialog({ open, archiveId, onClose, onCaptured, onToast, onJobStarted, onJobSettled, onJobProgress = null, activeJobs = [], api = defaultApi, initialItems, persistenceKey = 'captureItems', requestKey, allowFileUpload = true, browserSession = null }) {
   const draftKey = capturePersistenceKey(persistenceKey, initialItems, requestKey)
   const apiRef = useRef(api)
   apiRef.current = api
@@ -274,6 +146,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
 
   const onJobStartedRef = useRef(onJobStarted)
   const onJobSettledRef = useRef(onJobSettled)
+  const onJobProgressRef = useRef(onJobProgress)
+  useEffect(() => { onJobProgressRef.current = onJobProgress }, [onJobProgress])
   useEffect(() => { onJobStartedRef.current = onJobStarted }, [onJobStarted])
   useEffect(() => { onJobSettledRef.current = onJobSettled }, [onJobSettled])
 
@@ -351,6 +225,20 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       .catch(() => { if (!cancelled) setGlobalSettings({}) })
     return () => { cancelled = true }
   }, [api])
+
+  // The dialog stays mounted, so reopening refreshes the server defaults (e.g. crawl
+  // defaults changed in Settings) without resetting this session's toggles.
+  const optionsOpenRef = useRef(open)
+  useEffect(() => {
+    const reopened = open && !optionsOpenRef.current
+    optionsOpenRef.current = open
+    if (!reopened) return
+    let cancelled = false
+    api.getCaptureOptions()
+      .then(s => { if (!cancelled) setGlobalSettings(s) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [open, api])
 
   // Effective uBlock for this session
   const ublockEnabled = ublockOverride !== null ? ublockOverride : (globalSettings?.ublock_enabled ?? true)
@@ -493,7 +381,11 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           onJobSettledRef.current?.(bgJobId)
           try {
             const notes = updated.notes_json ? JSON.parse(updated.notes_json) : null
-            if (notes?.ublock_skipped || notes?.cookie_ext_skipped) {
+            if (notes?.crawl) {
+              const { text, type, headline } = crawlSummary(notes.crawl)
+              if (!batchId) onToastRef.current(text, locator, type, headline)
+              settleBatch(batchId, type === 'warning' ? 'warning' : 'archived', locator)
+            } else if (notes?.ublock_skipped || notes?.cookie_ext_skipped) {
               const both = notes.ublock_skipped && notes.cookie_ext_skipped
               const msg = both
                 ? 'Captured without ad-blocking or cookie-consent extension. Check ARCHIVR_UBLOCK_EXT and ARCHIVR_COOKIE_EXT in your server config.'
@@ -518,7 +410,11 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           onToastRef.current(errText, locator)
           settleBatch(batchId, 'failed', locator)
         }
-        // 'pending' / 'running': keep polling
+        else {
+          let notes = null
+          try { notes = JSON.parse(updated.notes_json || '{}') } catch {}
+          if (notes?.crawl) onJobProgressRef.current?.(bgJobId, notes.crawl)
+        }
       } catch (e) {
         clearInterval(pollIntervals.current.get(jobUid))
         pollIntervals.current.delete(jobUid)
@@ -603,7 +499,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     try {
       const job = await apiRef.current.submitCapture(aid, locator, quality, extensions)
       // Notify App to add skeleton + persist
-      onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid })
+      onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid, crawl: submission.crawl ? {} : null })
       startPolling(id, job.job_uid, locator, aid, batchId)
     } catch (e) {
       const msg = e.message || 'Submission failed.'
@@ -664,15 +560,27 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           })
         : null
       const browserSessionExt = sessionPayload ? { browser_session: sessionPayload } : {}
+      const crawl = !!it.crawlEnabled && isCrawlableLocator(locator)
+      const crawlOptions = resolveCrawlOptions(it, globalSettings)
       return {
         type: 'url',
         locator,
+        crawl,
         quality: it.playlistItems !== null ? null : (it.quality || 'best'),
         extraExtensions: {
           ...(it.playlistItems !== null
             ? { per_item_quality: Object.fromEntries(it.playlistItems.map(pi => [pi.id, pi.quality])), sync: it.syncEnabled }
             : {}),
           ...browserSessionExt,
+          ...(crawl ? {
+            crawl: true,
+            crawl_max_depth: crawlOptions.maxDepth,
+            crawl_max_pages: crawlOptions.maxPages,
+            crawl_scope: it.crawlScope,
+            crawl_respect_robots: crawlOptions.respectRobots,
+            crawl_include_files: crawlOptions.includeFiles,
+            crawl_max_file_mib: crawlOptions.maxFileMib,
+          } : {}),
         },
       }
     })
@@ -1003,6 +911,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
                 onPlaylistItemQualityChange={(vid, q) => updatePlaylistItemQuality(item.id, vid, q)}
                 onPlaylistToggle={() => togglePlaylistExpanded(item.id)}
                 onSyncChange={val => updateSync(item.id, val)}
+                globalSettings={globalSettings}
+                onCrawlChange={patch => setItems(prev => prev.map(it => it.id === item.id ? { ...it, ...patch } : it))}
                 onPlaylistItemDelete={(vid) => deletePlaylistItem(item.id, vid)}
               />
             )
@@ -1208,7 +1118,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
 }
 
 function CaptureRow({ item, autoFocus, onLocatorChange, onQualityChange, onRemove, onSubmit,
-  onPlaylistQualityChange, onPlaylistItemQualityChange, onPlaylistToggle, onSyncChange, onPlaylistItemDelete }) {
+  onPlaylistQualityChange, onPlaylistItemQualityChange, onPlaylistToggle, onSyncChange, onPlaylistItemDelete,
+  globalSettings, onCrawlChange }) {
   const inputRef = useRef(null)
 
   useEffect(() => {
@@ -1380,9 +1291,68 @@ function CaptureRow({ item, autoFocus, onLocatorChange, onQualityChange, onRemov
           {syncToggle}
         </div>
       ) : syncToggle}
+      {isCrawlableLocator(item.locator) && <CrawlControls item={item} globalSettings={globalSettings} onChange={onCrawlChange} />}
     </div>
   )
 }
+function resolveCrawlOptions(item, settings) {
+  return {
+    maxDepth: item.crawlMaxDepth ?? settings?.crawl_max_depth ?? 3,
+    maxPages: item.crawlMaxPages ?? settings?.crawl_max_pages ?? 100,
+    respectRobots: item.crawlRespectRobots ?? settings?.crawl_respect_robots ?? true,
+    includeFiles: item.crawlIncludeFiles ?? settings?.crawl_include_files ?? true,
+    maxFileMib: item.crawlMaxFileMib ?? settings?.crawl_max_file_mib ?? 0,
+    depthCap: settings?.crawl_max_depth_cap ?? 10,
+    pagesCap: settings?.crawl_max_pages_cap ?? 1000,
+  }
+}
+
+function CrawlControls({ item, globalSettings, onChange }) {
+  const options = resolveCrawlOptions(item, globalSettings)
+  const labels = crawlScopeLabels(item.locator)
+  const numberField = (label, key, value, min, max, hint) => (
+    <label className="capture-crawl-field">
+      {label}
+      <input type="number" min={min} max={max} step="1" value={item[key] ?? ''}
+        placeholder={String(value)}
+        aria-describedby={hint ? `crawl-file-hint-${item.id}` : undefined}
+        onChange={e => onChange({ [key]: e.target.value === '' ? null : Math.max(min, Math.min(max, Math.trunc(Number(e.target.value)))) })} />
+      {hint && <span id={`crawl-file-hint-${item.id}`} className="capture-crawl-hint">{hint}</span>}
+    </label>
+  )
+  return (
+    <div className="capture-crawl">
+      <label className="capture-crawl-toggle">
+        <input type="checkbox" checked={!!item.crawlEnabled}
+          aria-expanded={!!item.crawlEnabled} aria-controls={`crawl-options-${item.id}`}
+          onChange={e => onChange({ crawlEnabled: e.target.checked })} />
+        Crawl linked pages
+      </label>
+      {item.crawlEnabled && (
+        <div className="capture-crawl-options" id={`crawl-options-${item.id}`}>
+          {numberField('Depth', 'crawlMaxDepth', options.maxDepth, 1, options.depthCap)}
+          {numberField('Max pages', 'crawlMaxPages', options.maxPages, 1, options.pagesCap)}
+          <label className="capture-crawl-field">Scope
+            <select value={item.crawlScope} onChange={e => onChange({ crawlScope: e.target.value })}>
+              <option value="prefix">{labels.prefix}</option>
+              <option value="host">{labels.host}</option>
+            </select>
+          </label>
+          <label className="capture-crawl-toggle">
+            <input type="checkbox" checked={options.respectRobots} onChange={e => onChange({ crawlRespectRobots: e.target.checked })} />
+            Respect robots.txt
+          </label>
+          <label className="capture-crawl-toggle">
+            <input type="checkbox" checked={options.includeFiles} onChange={e => onChange({ crawlIncludeFiles: e.target.checked })} />
+            Include linked files
+          </label>
+          {options.includeFiles && numberField('Max file size (MiB)', 'crawlMaxFileMib', options.maxFileMib, 0, 1048576, '0 = no limit')}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function CaptureFileRow({ item, onRemove }) {
   const uploading = item.uploadStatus === 'uploading'
   const done = item.uploadStatus === 'done'
