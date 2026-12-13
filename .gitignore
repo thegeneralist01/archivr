@@ -1,62 +1,65 @@
+# Default-deny: nothing is tracked unless allowed below. A new top-level file or
+# directory stays invisible to git until it is added to this list.
 *
 
+# Repository metadata
 !.gitignore
+!.git-blame-ignore-revs
+!.dockerignore
 !.github/
 !.github/**
 
-!docs/
-!docs/LICENSE
-!docs/README*
-!docs/branding/
-!docs/branding/**
-# Dated design specs are tracked; docs/superpowers/plans/ stays ignored.
-!docs/superpowers/
-!docs/superpowers/specs/
-!docs/superpowers/specs/**
-!crates
-!crates/**
-# Static assets are built by Nix (frontendStatic derivation in flake.nix).
-# Do not commit them; `nix build` produces them from frontend/src/.
-crates/archivr-server/static/
-crates/archivr-server/static/**
+# Root documents
+!README.md
+!LICENSE
+!SECURITY.md
+!CONTRIBUTING.md
+!AGENTS.md
+!CLAUDE.md
 
-
-!vendor
-!vendor/**
-vendor/**/__pycache__/
-vendor/**/__pycache__/**
-vendor/**/*.pyc
-
-!flake.nix
-!flake.lock
-
+# Build and deployment entry points
 !Cargo.toml
 !Cargo.lock
-!ARCHIVR-MENTAL-MODEL.md
-!NEXT.md
-!AGENTS.md
-!CONTRIBUTING.md
-!docs/ecosystem-change-checklist.md
-
+!flake.nix
+!flake.lock
 !Dockerfile
-!.dockerignore
 !docker-compose.yml
-!docker/
-!docker/**
 
-!modules/
-!modules/**
+# Source trees
+!apps/
+!apps/**
+!crates/
+!crates/**
+!deploy/
+!deploy/**
+!docs/
+!docs/**
+!vendor/
+!vendor/**
 
-!frontend/
-!frontend/**
-frontend/node_modules/
-frontend/node_modules/**
-frontend/result
-frontend/result/**
-frontend/dist/
-frontend/dist/**
-
-!autoresearch.sh
-!benches/
-!benches/**
+# Generated output, dependencies and local state inside allowed trees
+node_modules/
+dist/
+artifacts/
+coverage/
+playwright-report/
+test-results/
+__pycache__/
+*.pyc
+*.log
+*.zip
+*.crx
+result
+result-*
 .DS_Store
+# Built by `bun run build` in apps/web or the frontendStatic Nix derivation.
+crates/archivr-server/static/
+# Agent scratch plans; reviewed design records live in docs/design/.
+docs/superpowers/
+
+# Secrets never belong in the repository, even inside allowed trees.
+.env
+.env.*
+!.env.example
+creds.txt
+credentials.json

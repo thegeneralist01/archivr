@@ -141,7 +141,14 @@
           frontendDeps = pkgs.stdenv.mkDerivation {
             pname = "archivr-frontend-deps";
             version = "0.1.0";
-            src = ./frontend;
+            # Only the manifest and lockfile decide the fetched tree.
+            src = pkgs.lib.fileset.toSource {
+              root = ./apps/web;
+              fileset = pkgs.lib.fileset.unions [
+                ./apps/web/package.json
+                ./apps/web/bun.lock
+              ];
+            };
             nativeBuildInputs = [ pkgs.bun ];
             buildPhase = ''
               export HOME=$TMPDIR
@@ -156,12 +163,12 @@
           };
 
           # Build the Vite bundle using the pre-fetched node_modules.
-          # Source files in frontend/src/ are jj-tracked and flow through automatically;
-          # only the deps hash (above) needs updating when bun.lock/package.json changes.
+          # Tracked files in apps/web/ flow through automatically; only the deps hash
+          # (above) needs updating when bun.lock/package.json changes.
           frontendStatic = pkgs.stdenv.mkDerivation {
             pname = "archivr-frontend-static";
             version = "0.1.0";
-            src = ./frontend;
+            src = ./apps/web;
             nativeBuildInputs = [ pkgs.nodejs ];
             buildPhase = ''
               export HOME=$TMPDIR
@@ -177,7 +184,16 @@
           };
 
           version = "0.1.0";
-          src = pkgs.lib.cleanSource ./.;
+          # Rust inputs only, so edits under apps/ or docs/ do not rebuild the binaries.
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./crates
+              ./vendor/readability
+            ];
+          };
           cargoLock = {
             lockFile = ./Cargo.lock;
           };
@@ -311,7 +327,7 @@
       );
 
       nixosModules = {
-        archivr-server = import ./modules/nixos/archivr-server.nix { inherit self; };
+        archivr-server = import ./deploy/nixos/archivr-server.nix { inherit self; };
         default = self.nixosModules.archivr-server;
       };
 

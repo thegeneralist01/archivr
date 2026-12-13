@@ -1,7 +1,18 @@
 # syntax=docker/dockerfile:1
 
 ###############################################################################
-# Stage 1 – Build the Rust server and CLI binaries
+# Stage 1 – Build the web UI (apps/web)
+###############################################################################
+FROM oven/bun:1.3.14 AS web
+
+WORKDIR /web
+COPY apps/web/package.json apps/web/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY apps/web/ ./
+RUN bun x vite build --outDir dist
+
+###############################################################################
+# Stage 2 – Build the Rust server and CLI binaries
 ###############################################################################
 FROM rust:1.88-slim-bookworm AS builder
 
@@ -30,6 +41,8 @@ RUN mkdir -p \
     && cargo build --release -p archivr-server -p archivr-cli || true
 
 # Build the real binaries; touch source files to force Cargo to relink.
+# archivr-core embeds vendor/readability/Readability.js with include_str!.
+COPY vendor/readability/ vendor/readability/
 COPY crates/ crates/
 RUN touch \
     crates/archivr-core/src/lib.rs \
@@ -38,7 +51,7 @@ RUN touch \
     && cargo build --release -p archivr-server -p archivr-cli
 
 ###############################################################################
-# Stage 2 – Runtime image
+# Stage 3 – Runtime image
 ###############################################################################
 FROM debian:bookworm-slim
 
@@ -133,8 +146,8 @@ RUN mkdir -p \
 COPY --from=builder /build/target/release/archivr-server /usr/local/bin/archivr-server
 COPY --from=builder /build/target/release/archivr       /usr/local/bin/archivr
 
-# Pre-built frontend assets (already compiled; no Vite build step needed)
-COPY crates/archivr-server/static/ /usr/share/archivr-server/static/
+# Web UI bundle from the web stage
+COPY --from=web /web/dist/ /usr/share/archivr-server/static/
 
 # Twitter scraper script
 COPY vendor/twitter/scrape_user_tweet_contents.py \
@@ -159,7 +172,7 @@ ENV ARCHIVR_STATIC_DIR=/usr/share/archivr-server/static \
 EXPOSE 8080
 
 # Expects the TOML config at /config/archivr-server.toml (mount a volume).
-# Copy docker/config.example.toml as a starting point.
+# Copy deploy/docker/config.example.toml as a starting point.
 # Using CMD (not ENTRYPOINT) so `docker compose run archivr archivr init …`
 # can override the whole command for first-time archive initialisation.
 CMD ["archivr-server", "/config/archivr-server.toml"]

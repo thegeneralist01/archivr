@@ -8,8 +8,8 @@ on:
   push:
     branches: [master]
     paths:
-      - frontend/bun.lock
-      - frontend/package.json
+      - apps/web/bun.lock
+      - apps/web/package.json
   workflow_dispatch:
 
 concurrency:

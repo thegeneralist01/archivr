@@ -19,7 +19,7 @@ services:
       # ARCHIVR_PHONON2_CLI: /opt/transcribe/bin/fermion
     volumes:
       # Mount a directory containing archivr-server.toml as read-only config.
-      # Copy docker/config.example.toml to ./config/archivr-server.toml to start.
+      # Copy deploy/docker/config.example.toml to ./config/archivr-server.toml to start.
       - ./config:/config:ro
       # Persistent volume for the auth database and archive directories.
       # The paths inside must match archive_path values in your TOML config.

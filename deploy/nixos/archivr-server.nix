@@ -1,6 +1,6 @@
 # NixOS module for archivr-server.
 # Consumed by flake.nix as:
-#   nixosModules.archivr-server = import ./modules/nixos/archivr-server.nix { inherit self; };
+#   nixosModules.archivr-server = import ./deploy/nixos/archivr-server.nix { inherit self; };
 { self }:
 { config, lib, pkgs, ... }:
 let
