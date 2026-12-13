@@ -300,7 +300,7 @@ export function storageAppliesTo(pageUrl: string, locator: string): boolean {
   }
 }
 
-// ── Wire limits (mirrored from browser_session.rs and frontend/src/browserData.js) ──
+// ── Wire limits (mirrored from browser_session.rs and apps/web/src/browserData.js) ──
 const BS_MAX_COOKIES = 300;
 const BS_MAX_COOKIE_NAME_BYTES = 256;
 const BS_MAX_COOKIE_VALUE_BYTES = 8192;

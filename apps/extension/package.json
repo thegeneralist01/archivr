@@ -6,12 +6,13 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/thegeneralist01/archivr-extension.git"
+    "url": "git+https://github.com/thegeneralist01/archivr.git",
+    "directory": "apps/extension"
   },
   "bugs": {
-    "url": "https://github.com/thegeneralist01/archivr-extension/issues"
+    "url": "https://github.com/thegeneralist01/archivr/issues"
   },
-  "homepage": "https://github.com/thegeneralist01/archivr-extension#readme",
+  "homepage": "https://github.com/thegeneralist01/archivr/tree/master/apps/extension#readme",
   "type": "module",
   "scripts": {
     "dev": "bun scripts/dev.ts",
