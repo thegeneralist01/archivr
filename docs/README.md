@@ -38,6 +38,7 @@ Contributing? See the [contributor guide](../CONTRIBUTING.md) and its ecosystem 
   - [Troubleshooting](#troubleshooting)
 - [Deployment](#deployment)
   - [Security](#security)
+  - [First run: creating the owner](#first-run-creating-the-owner)
   - [NixOS](#hosting-on-nixos)
   - [Docker](#hosting-with-docker)
 - [Development](#development)
@@ -65,13 +66,13 @@ Contributing? See the [contributor guide](../CONTRIBUTING.md) and its ecosystem 
 
 ```sh
 # Create an archive
-nix run github:thegeneralist/archivr#archivr -- init ./my-archive --name "My Archive"
+nix run github:thegeneralist01/archivr#archivr -- init ./my-archive --name "My Archive"
 
 # Archive something
-nix run github:thegeneralist/archivr#archivr -- archive https://www.youtube.com/watch?v=dQw4w9WgXcQ
+nix run github:thegeneralist01/archivr#archivr -- archive https://www.youtube.com/watch?v=dQw4w9WgXcQ
 
 # Start the web UI (reads ./archivr-server.toml)
-nix run github:thegeneralist/archivr#archivr-server
+nix run github:thegeneralist01/archivr#archivr-server
 ```
 
 Create `archivr-server.toml` next to where you run the command:
@@ -85,7 +86,8 @@ label = "Personal"
 archive_path = "/absolute/path/to/my-archive/.archivr"
 ```
 
-Then open `http://127.0.0.1:8080`. On the first visit you will be prompted to create the owner account.
+Then open `http://127.0.0.1:8080`. On the first visit you will be prompted to create the owner account (headless
+hosts: see [First run](#first-run-creating-the-owner)).
 
 ### With Docker
 
@@ -595,6 +597,33 @@ Access rules enforced by the server:
 
 The instance settings `public_index_enabled`, `public_entry_content_enabled` and `open_registration_enabled` are stored and returned by the API but no server logic reads them yet.
 
+### First run: creating the owner
+
+Users, sessions, API tokens and instance settings live in the auth database at `auth_db_path` (the NixOS module pins it
+to `/var/lib/archivr-server/archivr-auth.sqlite`), separate from the archives. A fresh auth database has no users,
+and until an owner exists every route outside `/api/auth/*`, the page shell, static assets and `/health` answers `503`
+with `{"error":"setup_required"}`.
+
+Setup is unauthenticated: whoever completes it first becomes the owner. Create the owner yourself before the server is
+reachable by anyone else: keep `listenAddress` on loopback (the default) and, on a headless host, either run the
+commands below on the host or open the web UI through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 host`).
+
+```sh
+# {"setup_required":true} until an owner exists
+curl -sS http://127.0.0.1:8080/api/auth/setup
+
+# Create the owner; read the password without echoing it or saving it in shell history.
+read -rs ARCHIVR_PASSWORD
+jq -n --arg username owner --arg password "$ARCHIVR_PASSWORD" '{$username, $password}' |
+  curl -sS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:8080/api/auth/setup
+unset ARCHIVR_PASSWORD
+```
+
+`POST /api/auth/setup` takes `{"username", "password"}` (password at least 8 characters) and returns `201` with the
+new owner's `user_uid` and `username`. It does not sign you in; log in through the UI or `POST /api/auth/login`.
+Once an owner exists it answers `409 already_configured`, and further accounts are created by an owner or admin in
+Settings.
+
 ### Hosting on NixOS
 
 The flake exposes `nixosModules.default`:
@@ -602,7 +631,7 @@ The flake exposes `nixosModules.default`:
 ```nix
 # flake.nix (your system flake)
 {
-  inputs.archivr.url = "github:thegeneralist/archivr";
+  inputs.archivr.url = "github:thegeneralist01/archivr";
 
   outputs = { nixpkgs, archivr, ... }: {
     nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
@@ -630,6 +659,22 @@ The module creates an `archivr` system user and group, generates the TOML config
 Set `openFirewall = true` with a non-loopback `listenAddress` only when LAN or remote access is required.
 
 Archive directories must be owned by the `archivr` user. Initialise them with `archivr init` first, then `chown -R archivr:archivr /srv/archivr`.
+
+The unit sets `RequiresMountsFor=` on every archive directory (and custom `storePath`), so archives on an external
+drive or network share are only opened after their mount is up, and the service fails instead of writing into an empty
+mount point when the mount is missing. Declare the mount in `fileSystems` so systemd knows about it. On filesystems
+without Unix ownership (exFAT, some SMB/NFS exports), grant the `archivr` user read-write access through the mount
+options (e.g. `uid=`/`gid=` for exFAT and CIFS) rather than `chown`.
+
+Twitter/X captures need x.com cookies: add a cookie rule for x.com in Settings, or point the module at a cookies file
+(the scraper's `creds.txt` format). Pass the path as a string so the file never enters the Nix store; it may stay
+root-only, because systemd hands the service a private copy through `LoadCredential=`:
+
+```nix
+services.archivr-server.twitterCredentialsFile = "/run/secrets/archivr-twitter-cookies.txt";
+```
+
+Cookie rules in Settings take precedence over the file.
 
 The wrappers ship nixpkgs' Deno as `ARCHIVR_DENO`, so YouTube works out of the box. `archivr yt-dlp update` downloads
 the upstream (dynamically linked) Deno, which only runs on NixOS with `programs.nix-ld.enable = true`; without it,
@@ -733,6 +778,13 @@ bun run build      # → crates/archivr-server/static/ (gitignored; nix build do
 nix develop        # dev shell
 nix build .#archivr-server
 ```
+
+The frontend's `node_modules` are a fixed-output derivation with one `frontendDepsHash` per system in `flake.nix`
+(`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`), because bun installs platform-specific native binaries. After
+changing `frontend/bun.lock` or `frontend/package.json`, every hash changes. The **Update frontend deps hash** workflow
+runs on such pushes to `master` (or manually), computes each hash on a native runner and opens a PR. To update one
+system by hand, run `nix build .#frontend-deps --rebuild 2>&1 | grep "got:"` on that system (plain
+`nix build .#frontend-deps` when its output is not in your store yet) and paste the hash into its entry.
 
 ## License
 

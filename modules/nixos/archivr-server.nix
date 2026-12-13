@@ -17,6 +17,17 @@ let
        then "[${cfg.listenAddress}]:${toString cfg.port}"
        else "${cfg.listenAddress}:${toString cfg.port}";
 
+  # Directories the service writes besides its state directory: each archive's
+  # parent (holds .archivr/ and the default sibling store/) and any custom store.
+  archiveDirs =
+    lib.unique (
+      (map (a: builtins.dirOf a.path) cfg.archives)
+      ++ (lib.concatMap (a: lib.optional (a.storePath != null) a.storePath) cfg.archives)
+    );
+
+  # systemd copies LoadCredential= sources here, readable only by the service user.
+  twitterCredentialsPath = "/run/credentials/archivr-server.service/twitter-credentials";
+
   # Generate the TOML registry file from NixOS options.
   # The auth DB is pinned to the StateDirectory so it survives upgrades.
   configFile = pkgs.writeText "archivr-server.toml" ''
@@ -147,6 +158,21 @@ in
       '';
     };
 
+    twitterCredentialsFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "/.*");
+      default = null;
+      example = "/run/secrets/archivr-twitter-cookies.txt";
+      description = ''
+        Absolute path to a Twitter/X cookies file (the scraper's {file}`creds.txt`
+        format) used for {code}`tweet:ID` and thread captures when no x.com
+        cookie rule is configured in the UI. Give it as a string, not a Nix path
+        literal, so its contents never enter the Nix store. The file may stay
+        root-only (e.g. mode 0600): systemd passes it to the service through
+        {code}`LoadCredential=` and the module points
+        {env}`ARCHIVR_TWITTER_CREDENTIALS_FILE` at that private copy.
+      '';
+    };
+
     environmentFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -178,18 +204,27 @@ in
       description = "archivr web server";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
+      # Archives on external drives or network shares: wait for their mounts
+      # (and fail rather than write into an empty mount point if one is missing).
+      unitConfig.RequiresMountsFor = archiveDirs;
 
       environment = {
         HOME = lib.mkDefault "/var/lib/archivr-server";
         XDG_CACHE_HOME = lib.mkDefault "/var/lib/archivr-server/.cache";
         HF_HOME = lib.mkDefault "/var/lib/archivr-server/.cache/huggingface";
-      } // cfg.environment;
+      }
+      // lib.optionalAttrs (cfg.twitterCredentialsFile != null) {
+        ARCHIVR_TWITTER_CREDENTIALS_FILE = twitterCredentialsPath;
+      }
+      // cfg.environment;
 
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/archivr-server ${configFile}";
         User = cfg.user;
         Group = cfg.group;
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
+        LoadCredential = lib.mkIf (cfg.twitterCredentialsFile != null)
+          "twitter-credentials:${cfg.twitterCredentialsFile}";
 
         # State directory — auth SQLite lives here across upgrades/restarts.
         StateDirectory = "archivr-server";
@@ -208,10 +243,7 @@ in
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";
-        ReadWritePaths =
-          [ "/var/lib/archivr-server" ]
-          ++ (map (a: builtins.dirOf a.path) cfg.archives)
-          ++ (lib.concatMap (a: lib.optional (a.storePath != null) a.storePath) cfg.archives);
+        ReadWritePaths = [ "/var/lib/archivr-server" ] ++ archiveDirs;
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
         LockPersonality = true;
         RestrictSUIDSGID = true;

@@ -1,0 +1,125 @@
+name: Update frontend deps hash
+
+# flake.nix pins the bun-installed node_modules (a fixed-output derivation) with one
+# frontendDepsHash per system, because bun installs platform-specific native binaries.
+# This recomputes every hash on a native runner and opens a PR when any of them changed.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - frontend/bun.lock
+      - frontend/package.json
+  workflow_dispatch:
+
+concurrency:
+  group: update-frontend-deps-hash
+  cancel-in-progress: true
+
+jobs:
+  hash:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # No magic-nix-cache here: a cached copy of the old output would satisfy the old
+      # hash without rebuilding, and the stale hash would pass unnoticed.
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Compute frontendDepsHash
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          set -euo pipefail
+          current=$(sed -n "s|^ *\"${SYSTEM}\" = \"\(sha256-[A-Za-z0-9+/=]*\)\";$|\1|p" flake.nix)
+          if [ -z "$current" ]; then
+            echo "::error::No frontendDepsHash entry for ${SYSTEM} in flake.nix."
+            exit 1
+          fi
+
+          if nix build ".#packages.${SYSTEM}.frontend-deps" --no-link -L 2> build.log; then
+            hash=$current
+          else
+            hash=$(sed -n 's|^ *got: *\(sha256-[A-Za-z0-9+/=]*\)$|\1|p' build.log | tail -1)
+            if [ -z "$hash" ]; then
+              tail -n 50 build.log
+              echo "::error::frontend-deps failed for ${SYSTEM} without a hash mismatch."
+              exit 1
+            fi
+          fi
+
+          echo "${SYSTEM}: ${current} -> ${hash}"
+          mkdir -p out
+          printf '%s\n' "$hash" > "out/${SYSTEM}"
+
+      - name: Upload hash
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-deps-hash-${{ matrix.system }}
+          path: out/${{ matrix.system }}
+
+  update:
+    needs: hash
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download hashes
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frontend-deps-hash-*
+          merge-multiple: true
+          path: hashes
+
+      - name: Rewrite flake.nix
+        id: rewrite
+        run: |
+          set -euo pipefail
+          changed=()
+          for file in hashes/*; do
+            system=$(basename "$file")
+            hash=$(cat "$file")
+            if ! grep -q "^ *\"${system}\" = \"${hash}\";$" flake.nix; then
+              sed -i "s|^\( *\"${system}\" = \"\)sha256-[A-Za-z0-9+/=]*\(\";\)$|\1${hash}\2|" flake.nix
+              grep -q "^ *\"${system}\" = \"${hash}\";$" flake.nix || {
+                echo "::error::Could not write the ${system} hash into flake.nix."
+                exit 1
+              }
+              changed+=("$system")
+            fi
+          done
+          echo "systems=${changed[*]:-}" >> "$GITHUB_OUTPUT"
+          git diff --stat
+
+      - name: Open pull request
+        if: steps.rewrite.outputs.systems != ''
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: auto/frontend-deps-hash
+          delete-branch: true
+          commit-message: "fix(flake): update frontendDepsHash (${{ steps.rewrite.outputs.systems }})"
+          title: "fix(flake): update frontendDepsHash (${{ steps.rewrite.outputs.systems }})"
+          body: |
+            Automated update of the per-system `frontendDepsHash` in `flake.nix`, computed by building
+            `.#frontend-deps` on a native runner for each system. Changed: `${{ steps.rewrite.outputs.systems }}`.
+          labels: dependencies

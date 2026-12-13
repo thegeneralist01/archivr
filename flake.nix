@@ -124,10 +124,11 @@
           # Frontend: per-system hash for the node_modules FOD.
           # bun installs platform-specific native binaries (esbuild, rollup),
           # so the hash differs between systems.
-          # To compute the hash for a new system, set its entry to
-          # "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" and run:
-          #   nix build .#archivr-server 2>&1 | grep "got:"
-          # then paste the reported hash here.
+          # After a bun.lock/package.json change, on each system run:
+          #   nix build .#frontend-deps --rebuild 2>&1 | grep "got:"
+          # (plain `nix build .#frontend-deps` on a fresh checkout or system)
+          # and paste the reported hash here. The "Update frontend deps hash"
+          # workflow does this for every system and opens a PR.
           frontendDepsHash =
             {
               "aarch64-darwin" = "sha256-QYmiCaORbrWPVaM9xXViCZChSxwObRCjlrM03zukjQ0=";
@@ -190,6 +191,8 @@
               nativeBuildInputs
               ;
             buildInputs = [ pkgs.openssl ];
+            # The binary is `archivr`, not the pname; `nix run` reads this.
+            meta.mainProgram = "archivr";
             cargoBuildFlags = [
               "-p"
               "archivr-cli"
@@ -220,6 +223,7 @@
           archivr = pkgs.stdenv.mkDerivation {
             pname = "archivr-wrapped";
             version = "0.1.0";
+            meta.mainProgram = "archivr";
             nativeBuildInputs = [ pkgs.makeWrapper ];
             buildInputs = [
               ytDlp
@@ -258,6 +262,7 @@
           archivr_server = pkgs.stdenv.mkDerivation {
             pname = "archivr-server-wrapped";
             inherit version;
+            meta.mainProgram = "archivr-server";
             nativeBuildInputs = [ pkgs.makeWrapper ];
             buildInputs = [ ytDlp tweetPython pkgs.single-file-cli pkgs.deno ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ];
             phases = [ "installPhase" ];
@@ -289,6 +294,7 @@
               archivr
               archivr_server
             ];
+            meta.mainProgram = "archivr";
           };
         in
         {
@@ -300,6 +306,7 @@
           archivr-unwrapped = archivr_cli_unwrapped;
           archivr-server = archivr_server;
           archivr-server-unwrapped = archivr_server_unwrapped;
+          frontend-deps = frontendDeps;
         }
       );
 
