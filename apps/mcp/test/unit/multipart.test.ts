@@ -215,11 +215,16 @@ describe("failure modes", () => {
   test("rejects when the file no longer has the checked size, and does not leak the handle", async () => {
     const path = join(dir, "resized.txt");
     await writeFile(path, "12345");
+    // The process-wide descriptor count also moves when earlier tests' sockets finish closing,
+    // so repeat the failures: a leak grows the count by at least one per round.
+    const rounds = 25;
     const before = openFds();
-    await expect(openMultipartFile({ path, size: 99 })).rejects.toBeInstanceOf(ToolUserError);
-    await expect(openMultipartFile({ path: dir, size: 0 })).rejects.toBeInstanceOf(ToolUserError);
-    await expect(openMultipartFile({ path: join(dir, "missing"), size: 0 })).rejects.toThrow();
-    expect(openFds()).toBe(before);
+    for (let i = 0; i < rounds; i++) {
+      await expect(openMultipartFile({ path, size: 99 })).rejects.toBeInstanceOf(ToolUserError);
+      await expect(openMultipartFile({ path: dir, size: 0 })).rejects.toBeInstanceOf(ToolUserError);
+      await expect(openMultipartFile({ path: join(dir, "missing"), size: 0 })).rejects.toThrow();
+    }
+    expect(openFds() - before).toBeLessThan(rounds);
   });
 
   test("a file that shrinks mid-upload fails the request and reports the real cause", async () => {
