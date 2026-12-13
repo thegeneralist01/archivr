@@ -1,9 +1,9 @@
 name: Label pull request
 
-# pull_request_target runs with a write token for labels; it never checks out
-# or executes code from the pull request.
+# Uses pull_request, not pull_request_target (restricted on public repositories by
+# default). Fork pull requests get a read-only token, so they are not labelled.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -12,6 +12,7 @@ permissions:
 jobs:
   label:
     name: Apply area labels
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
