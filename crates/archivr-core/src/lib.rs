@@ -1,3 +1,4 @@
+// CI timing probe (throwaway PR, never merged).
 pub mod archive;
 pub mod auth_credentials;
 pub mod auth_users;
