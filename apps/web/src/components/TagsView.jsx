@@ -202,7 +202,7 @@ function TagNode({
   const hasChildren = node.children?.length > 0;
 
   return (
-    <li>
+    <li data-nav-node>
       <div className={`tag-node-row${moveSelectMode ? ' tag-node-row--move-select' : ''}`}>
         {editing ? (
           <input
@@ -222,6 +222,7 @@ function TagNode({
         ) : (
           <button
             className={`tag-node-btn${isActive ? ' is-active' : ''}${moveSelectMode ? ' tag-node-btn--move-select' : ''}`}
+            data-nav-item
             title={moveSelectMode ? `Select "${node.tag.full_path}" to move` : node.tag.full_path}
             onClick={handleClick}
             onDoubleClick={moveSelectMode ? undefined : startEdit}

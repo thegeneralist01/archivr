@@ -178,10 +178,27 @@ pub const BRIDGE_SCRIPT: &str = r#"(function () {
                 }
             } catch (ignore) {}
         }, true);
+        function relayEscape() {
+            if (window.parent !== window) {
+                window.parent.postMessage({ type: 'archivr:key', key: 'Escape' }, '*');
+            }
+        }
+        window.addEventListener('keydown', function (event) {
+            try {
+                if (event.key !== 'Escape') { return; }
+                var node = event.target;
+                if (node && (node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.nodeName))) { return; }
+                window.setTimeout(function () {
+                    if (!event.defaultPrevented) { relayEscape(); }
+                }, 0);
+            } catch (ignore) {}
+        });
         window.addEventListener('message', function (event) {
             try {
                 var data = event.data;
-                if (!data || data.type !== 'archivr:navigate' || !isArchived(data.href)) { return; }
+                if (!data) { return; }
+                var escape = data.type === 'archivr:key' && data.key === 'Escape';
+                if (!escape && (data.type !== 'archivr:navigate' || !isArchived(data.href))) { return; }
                 var frames = document.querySelectorAll('iframe,frame'), ownChild = false;
                 for (var i = 0; i < frames.length; i++) {
                     if (frames[i].contentWindow === event.source) {
@@ -190,6 +207,10 @@ pub const BRIDGE_SCRIPT: &str = r#"(function () {
                     }
                 }
                 if (!ownChild) { return; }
+                if (escape) {
+                    relayEscape();
+                    return;
+                }
                 if (window.__archivrNested) {
                     if (window.parent !== window) {
                         window.parent.postMessage({ type: 'archivr:navigate', href: data.href }, '*');

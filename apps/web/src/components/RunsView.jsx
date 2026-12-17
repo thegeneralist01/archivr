@@ -54,7 +54,11 @@ export default function RunsView({ runs }) {
               <tr
                 key={run.run_uid}
                 className={hasError ? 'run-row run-row--failed' : 'run-row'}
+                data-nav-item
+                tabIndex={hasError ? 0 : -1}
+                aria-expanded={hasError ? isExpanded : undefined}
                 onClick={hasError ? () => toggle(run.run_uid) : undefined}
+                onKeyDown={hasError ? e => { if (e.key === 'Enter') toggle(run.run_uid) } : undefined}
                 title={hasError ? (isExpanded ? 'Click to hide error' : 'Click to view error') : undefined}
               >
                 <td>{fmtDate(run.started_at)}</td>

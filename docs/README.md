@@ -11,6 +11,7 @@ Repository-wide documentation. Each module also documents itself in its own `REA
 | [Configuration](guide/configuration.md) | Server TOML config and every `ARCHIVR_*` environment variable, including LLM providers |
 | [yt-dlp and Deno](guide/yt-dlp.md) | Keeping yt-dlp and its JS runtime current, troubleshooting |
 | [Deployment](guide/deployment.md) | Security, NixOS module, Docker |
+| [Keyboard shortcuts](guide/keyboard.md) | Vim-style navigation of the web UI |
 | [Chrome extension](../apps/extension/docs/usage.md) | Pairing a server and capturing from the browser |
 | [MCP server](../apps/mcp/README.md) | Connecting MCP clients, toolsets and the tool catalogue |
 

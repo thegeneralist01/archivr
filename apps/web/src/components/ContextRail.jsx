@@ -681,6 +681,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
                 type="text"
                 placeholder="science/cs"
                 autoComplete="off"
+                data-shortcut="tag"
                 value={bulkTagInput}
                 onChange={e => setBulkTagInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') handleBulkTag() }}
@@ -799,6 +800,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
             <h2
               className="rail-title rail-title--editable"
               title="Click to rename"
+              data-shortcut="rename"
               onClick={() => {
                 setTitleDraft(detail.summary.title ?? '')
                 setEditingTitle(true)
@@ -814,6 +816,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
           {detail.summary.original_url && (
             <a
               className="url-tile"
+              data-shortcut="original"
               href={detail.summary.original_url}
               target="_blank"
               rel="noopener noreferrer"
@@ -825,12 +828,12 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
           )}
 
           {isAudio && onPlay && (
-            <button className="rail-preview-btn" onClick={() => onPlay(primaryMediaUrl, selectedEntry)}>
+            <button className="rail-preview-btn" data-shortcut="open" onClick={() => onPlay(primaryMediaUrl, selectedEntry)}>
               ▶ Play
             </button>
           )}
           {isPreviewable && onOpenPreview && (
-            <button className="rail-preview-btn" onClick={onOpenPreview}>
+            <button className="rail-preview-btn" data-shortcut="open" onClick={onOpenPreview}>
               Preview
             </button>
           )}
@@ -1112,6 +1115,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
                 type="text"
                 placeholder="science/cs"
                 autoComplete="off"
+                data-shortcut="tag"
                 value={assignInput}
                 onChange={e => setAssignInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') handleAssignTag() }}
