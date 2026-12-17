@@ -18,12 +18,17 @@ workflows (dependency hashes, yt-dlp bumps) never start CI on their own; check i
 | Web UI | `apps/web/` | `bun run test`, `bun run build` |
 | Chrome extension | `apps/extension/`, `apps/web/src/`, `LICENSE` | typecheck, unit and X browser tests, UI and packaged-extension smoke, ZIP (uploaded as an artifact with UI previews) |
 | MCP server | `apps/mcp/`, Rust inputs | typecheck, unit tests, e2e against `archivr-server` and `archivr` built from the same commit |
-| Nix build | `flake.*`, `deploy/nixos/`, `vendor/twitter/`, Rust inputs, `apps/web` manifest or lockfile | `nix flake check --no-build`, `nix build .#archivr-all` (x86_64-linux) |
+| Nix build | `flake.*`, `deploy/nixos/`, `vendor/twitter/`, Rust inputs, `apps/web/` | `nix flake check --no-build`, `nix build .#archivr-all` (x86_64-linux) |
 | Docker image | `Dockerfile`, `.dockerignore`, `vendor/`, Rust inputs, `apps/web` manifest or lockfile | `docker build` without push |
 | Docs links | any `*.md` | offline relative-link and anchor check (lychee) |
 | Workflow lint | `.github/` | actionlint |
 
 A change to `ci.yml` itself selects every job.
+
+The Nix build restores the Nix store from the GitHub Actions cache (`nix-community/cache-nix-action`). The flake builds
+third-party crates in a separate crane derivation, so a pull request that leaves `Cargo.lock` and the `Cargo.toml`
+files alone reuses them and compiles only archivr's crates. Only pushes to `master` save a new store cache, keyed on the
+flake, Cargo and web lockfiles, and delete the previous one; pull requests restore the latest `master` cache.
 
 To reproduce a job locally, run its commands from the module directory; [CONTRIBUTING](../../CONTRIBUTING.md#checks)
 lists them.

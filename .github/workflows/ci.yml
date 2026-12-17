@@ -84,7 +84,8 @@ jobs:
               - deploy/nixos/**
               - vendor/twitter/**
               - *rust_inputs
-              - *web_deps
+              # flake.nix builds the web UI from apps/web.
+              - apps/web/**
             docker:
               - *ci
               - Dockerfile
@@ -222,12 +223,29 @@ jobs:
     if: needs.changes.outputs.nix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      # cache-nix-action deletes the superseded store cache after master saves a new one.
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      # The store cache carries the crane dependency derivation, so PRs that leave
+      # Cargo.lock alone skip compiling third-party crates. Only pushes to master
+      # save (and purge the previous entry); PRs restore master's latest cache.
+      - name: Restore Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'apps/web/bun.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          save: ${{ github.event_name == 'push' }}
+          purge: ${{ github.event_name == 'push' }}
+          purge-prefixes: nix-${{ runner.os }}-
+          purge-created: 0
+          purge-primary-key: never
       - name: Check flake
         run: nix flake check --no-build -L
       - name: Build all packages
