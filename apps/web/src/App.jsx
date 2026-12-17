@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, createContext } from 'react'
 import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob } from './api'
+import { NAV_VIEWS, SEQUENCE_TIMEOUT_MS, cycle, isEditableTarget, resolveShortcut, stepIndex } from './keyboard'
+import ShortcutHelp from './components/ShortcutHelp.jsx'
 import LoginPage from './components/LoginPage.jsx'
 import SetupPage from './components/SetupPage.jsx'
 
@@ -221,6 +223,8 @@ export default function App() {
   const pendingSearchFocus = useRef(false)
   const firstArchiveLoad = useRef(true)
   const lastAnchorIndexRef = useRef(null)
+  // Moving end of a keyboard (J/K) or shift-click range; the anchor is lastAnchorIndexRef.
+  const cursorUidRef = useRef(null)
   // Monotonic token for j/k keyboard navigation; cancels stale fetchEntryDetail calls.
   const jkSeqRef = useRef(0)
   // uid → entry object cache; populated on every row click so ctrl/shift
@@ -401,6 +405,7 @@ export default function App() {
     // Cache every clicked entry so shift/ctrl can resolve child entries
     // that are not present in the root `entries` array.
     entryCacheRef.current.set(entry.entry_uid, entry)
+    cursorUidRef.current = entry.entry_uid
     // Invalidate any in-flight j/k uncached-child fetch.
     ++jkSeqRef.current
 
@@ -587,81 +592,6 @@ export default function App() {
     if (current !== url) history.replaceState(null, '', url)
   }, [searchQuery, tagFilter, selectedEntryUid, selectedCollectionUid, archiveId, view])
 
-  // ⌘K / Ctrl+K / /: focus the search input, switching to archive view first if needed.
-  useEffect(() => {
-    const handler = (e) => {
-      const isSlash = e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey
-      const isCmdK  = (e.metaKey || e.ctrlKey) && e.key === 'k'
-      if (!isSlash && !isCmdK) return
-      // Don't intercept / when already typing in an input
-      const tag = document.activeElement?.tagName
-      if (isSlash && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return
-      if (isSlash && document.activeElement?.isContentEditable) return
-      e.preventDefault()
-      if (view === 'archive') {
-        searchInputRef.current?.focus()
-        searchInputRef.current?.select()
-      } else {
-        pendingSearchFocus.current = true
-        setView('archive')
-      }
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [view])
-
-  // j/k: navigate entries down/up when not focused on an input element.
-  useEffect(() => {
-    const handler = (e) => {
-      // Ignore when a modifier is held (don't steal browser/app shortcuts)
-      if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key !== 'j' && e.key !== 'k') return
-      // Ignore when focus is on any editable target
-      const tag = document.activeElement?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (document.activeElement?.isContentEditable) return
-
-      const allNodes = [...document.querySelectorAll('#entries-body [data-entry-uid]')]
-      if (allNodes.length === 0) return
-
-      const [currentUid] = selectedUids.size === 1 ? selectedUids : [null]
-      const currentIdx = currentUid
-        ? allNodes.findIndex(n => n.dataset.entryUid === currentUid)
-        : -1
-
-      const nextIdx = e.key === 'j'
-        ? Math.min(currentIdx + 1, allNodes.length - 1)
-        : Math.max(currentIdx - 1, 0)
-
-      if (nextIdx === currentIdx && currentIdx !== -1) return
-
-      const nextNode = allNodes[nextIdx < 0 ? 0 : nextIdx]
-      const nextUid = nextNode.dataset.entryUid
-
-      lastAnchorIndexRef.current = nextUid
-      const tok = ++jkSeqRef.current
-      setSelectedUids(new Set([nextUid]))
-
-      // Resolve entry object: cache → root entries array → server fetch.
-      // Token guards against a slow fetch settling after the user has moved on.
-      const cached = entryCacheRef.current.get(nextUid)
-          ?? entries.find(x => x.entry_uid === nextUid)
-          ?? null
-      if (cached) {
-        selectEntry(cached)
-      } else {
-        fetchEntryDetail(archiveId, nextUid)
-          .then(det => { if (tok === jkSeqRef.current && det?.summary) selectEntry(det.summary) })
-          .catch(() => {})
-      }
-
-      nextNode.scrollIntoView({ block: 'nearest' })
-      e.preventDefault()
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [selectedUids, entries, selectEntry, archiveId])
-
   // After switching to archive view via ⌘K, focus the search input once rendered.
   useEffect(() => {
     if (view === 'archive' && pendingSearchFocus.current) {
@@ -768,27 +698,314 @@ export default function App() {
   }, [])
   const handleCloseAudio = useCallback(() => setCurrentAudio(null), [])
 
-  // Close stale modal when selection changes (audio persists intentionally)
+  // Set by j/k inside the preview so the modal follows the newly selected entry.
+  const keepPreviewRef = useRef(false)
+
+  // Close stale modal when selection changes (audio persists intentionally),
+  // unless the selection moved from inside the preview.
   useEffect(() => {
+    if (keepPreviewRef.current && selectedEntry) {
+      keepPreviewRef.current = false
+      setPreviewEntryUid(selectedEntry.entry_uid)
+      return
+    }
     setPreviewEntryUid(null)
   }, [selectedEntry])
 
-  // Esc: deselect current entry/entries, unless a modal or input has focus.
-  useEffect(() => {
-    const handler = (e) => {
-      if (e.key !== 'Escape') return
-      if (captureDialogOpen || captureRequest?.open || previewEntryUid) return
-      const tag = document.activeElement?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (selectedUids.size > 0) {
-        e.preventDefault()
-        setSelectedUids(new Set())
-        document.activeElement?.blur?.()
+  // ── Keyboard shortcuts ────────────────────────────────────────────────
+  // One document listener; the keymap lives in keyboard.js. Row and list
+  // movement works on the rendered DOM, like shift-click range selection.
+  const [helpOpen, setHelpOpen] = useState(false)
+  const pendingKeyRef = useRef(null) // { key, at } while a `g` sequence waits for its second key
+  const keyHandlerRef = useRef(null)
+
+  function focusSearch() {
+    if (view === 'archive') {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    } else {
+      pendingSearchFocus.current = true
+      setView('archive')
+    }
+  }
+
+  function entryNodes() {
+    return [...document.querySelectorAll('#entries-body [data-entry-uid]')]
+  }
+
+  // The row j/k moves from: the range cursor while it is selected, else the single selection.
+  function cursorNode(nodes) {
+    const cursor = cursorUidRef.current
+    const uid = cursor && selectedUids.has(cursor) ? cursor
+      : selectedUids.size === 1 ? [...selectedUids][0] : null
+    return uid ? nodes.find(n => n.dataset.entryUid === uid) ?? null : null
+  }
+
+  function revealRow(node) {
+    (node.querySelector(':scope > .entry-row-main') ?? node).scrollIntoView({ block: 'nearest' })
+  }
+
+  // Resolve the entry object: cache, then root entries, then the server.
+  // The token drops a slow fetch that settles after the user has moved on.
+  function showEntry(uid, tok) {
+    const cached = entryCacheRef.current.get(uid) ?? entries.find(x => x.entry_uid === uid) ?? null
+    if (cached) {
+      selectEntry(cached)
+      return
+    }
+    fetchEntryDetail(archiveId, uid)
+      .then(det => {
+        if (tok !== jkSeqRef.current || !det?.summary) return
+        entryCacheRef.current.set(uid, det.summary)
+        selectEntry(det.summary)
+      })
+      .catch(() => {})
+  }
+
+  function selectEntryNode(node) {
+    const uid = node.dataset.entryUid
+    lastAnchorIndexRef.current = uid
+    cursorUidRef.current = uid
+    revealRow(node)
+    if (selectedUids.size === 1 && selectedUids.has(uid)) return
+    const tok = ++jkSeqRef.current
+    setSelectedUids(new Set([uid]))
+    showEntry(uid, tok)
+  }
+
+  function clickRail(name) {
+    const el = document.querySelector(`.context-rail [data-shortcut="${name}"]`)
+    if (!el) return false
+    el.click()
+  }
+
+  // Returns false when the key did nothing, so its default action is kept.
+  function runEntryShortcut(action, scope) {
+    const nodes = entryNodes()
+    const current = cursorNode(nodes)
+    const index = current ? nodes.indexOf(current) : -1
+    switch (action) {
+      case 'down':
+      case 'up': {
+        const next = nodes[stepIndex(nodes.length, index, action === 'down' ? 1 : -1)]
+        if (!next) return false
+        if (next === current && selectedUids.size === 1) return
+        if (scope === 'preview') keepPreviewRef.current = true
+        selectEntryNode(next)
+        return
+      }
+      case 'first':
+      case 'last': {
+        const next = action === 'first' ? nodes[0] : nodes[nodes.length - 1]
+        if (!next) return false
+        selectEntryNode(next)
+        return
+      }
+      case 'extend:down':
+      case 'extend:up': {
+        const delta = action === 'extend:down' ? 1 : -1
+        if (!current) return runEntryShortcut(delta > 0 ? 'down' : 'up', scope)
+        const next = nodes[stepIndex(nodes.length, index, delta)]
+        let anchor = nodes.findIndex(n => n.dataset.entryUid === lastAnchorIndexRef.current)
+        if (anchor === -1) {
+          anchor = index
+          lastAnchorIndexRef.current = current.dataset.entryUid
+        }
+        const to = nodes.indexOf(next)
+        cursorUidRef.current = next.dataset.entryUid
+        const uids = new Set(nodes.slice(Math.min(anchor, to), Math.max(anchor, to) + 1).map(n => n.dataset.entryUid))
+        const tok = ++jkSeqRef.current
+        setSelectedUids(uids)
+        if (uids.size === 1) showEntry(next.dataset.entryUid, tok)
+        revealRow(next)
+        return
+      }
+      case 'expand':
+      case 'collapse': {
+        if (!current) return false
+        if (current.classList.contains('child-entry-row')) {
+          // Children have no children of their own; h returns to the parent row.
+          const parent = current.parentElement?.closest('[data-entry-uid]')
+          if (action === 'expand' || !parent) return false
+          selectEntryNode(parent)
+          return
+        }
+        const toggle = current.querySelector(':scope > .entry-row-main .entry-expand-btn')
+        if (!toggle) return false
+        const expanded = toggle.getAttribute('aria-expanded') === 'true'
+        if (action === 'collapse') {
+          if (!expanded) return false
+          toggle.click()
+          return
+        }
+        if (!expanded) {
+          toggle.click()
+          return
+        }
+        const child = current.querySelector('.child-entry-row')
+        if (!child) return false
+        selectEntryNode(child)
+        return
+      }
+      case 'open':
+      case 'original':
+      case 'rename':
+        return clickRail(action)
+      case 'tag': {
+        const input = document.querySelector('.context-rail [data-shortcut="tag"]')
+        if (!input) return false
+        input.focus()
+        return
       }
     }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [captureDialogOpen, captureRequest?.open, previewEntryUid, selectedUids])
+    return false
+  }
+
+  // Tags, Collections and Runs mark their rows with data-nav-item (and tree
+  // nodes with data-nav-node); keyboard focus is the cursor there.
+  function runListShortcut(action) {
+    const items = [...document.querySelectorAll('.workspace [data-nav-item]')]
+      .filter(el => el.getClientRects().length > 0)
+    if (items.length === 0) return false
+    const current = document.activeElement?.closest?.('[data-nav-item]') ?? null
+    const index = items.indexOf(current)
+    const focusItem = (el) => {
+      if (!el) return false
+      el.focus()
+      el.scrollIntoView({ block: 'nearest' })
+      // Rows that select on click (Collections) follow the cursor.
+      if (el.hasAttribute('data-nav-follow') && !el.classList.contains('is-active')) el.click()
+    }
+    switch (action) {
+      case 'down':
+      case 'up':
+        return focusItem(items[stepIndex(items.length, index, action === 'down' ? 1 : -1)])
+      case 'first':
+        return focusItem(items[0])
+      case 'last':
+        return focusItem(items[items.length - 1])
+      case 'open':
+        if (!current) return false
+        current.click()
+        return
+      case 'expand':
+      case 'collapse': {
+        if (!current) return false
+        if (current.getAttribute('aria-expanded') === (action === 'expand' ? 'false' : 'true')) {
+          current.click()
+          return
+        }
+        const node = current.closest('[data-nav-node]')
+        if (!node) return false
+        const target = action === 'expand'
+          ? [...node.querySelectorAll('[data-nav-item]')].find(el => el !== current)
+          : node.parentElement?.closest('[data-nav-node]')?.querySelector('[data-nav-item]')
+        return focusItem(target)
+      }
+    }
+    return false
+  }
+
+  function runShortcut(action, scope) {
+    if (action.startsWith('view:')) {
+      const target = action === 'view:prev' ? cycle(NAV_VIEWS, view, -1)
+        : action === 'view:next' ? cycle(NAV_VIEWS, view, 1)
+        : action.slice('view:'.length)
+      handleViewChange(target)
+      return
+    }
+    switch (action) {
+      case 'help':
+        setHelpOpen(open => !open)
+        return
+      case 'close':
+        if (scope === 'help') setHelpOpen(false)
+        else handleClosePreview()
+        return
+      case 'escape':
+        if (scope === 'help') {
+          setHelpOpen(false)
+          return
+        }
+        if (scope === 'archive' && selectedUids.size > 0) {
+          setSelectedUids(new Set())
+          document.activeElement?.blur?.()
+          return
+        }
+        if (document.activeElement && document.activeElement !== document.body) {
+          document.activeElement.blur()
+          return
+        }
+        return false
+      case 'search':
+        focusSearch()
+        return
+      case 'capture':
+        handleCaptureClick()
+        return
+      case 'tab:prev':
+      case 'tab:next': {
+        const tabs = [...document.querySelectorAll('.workspace .view-tabs .view-tab')]
+        if (tabs.length === 0) return false
+        const active = tabs.find(t => t.classList.contains('is-active'))
+        cycle(tabs, active, action === 'tab:next' ? 1 : -1).click()
+        return
+      }
+    }
+    return scope === 'list' ? runListShortcut(action) : runEntryShortcut(action, scope)
+  }
+
+  function handleShortcutKey(e) {
+    if (PREVIEW_ROUTE || authState !== 'authenticated') return
+    // Dialogs without a keyboard scope (Capture, Export, tag picker) own the keyboard.
+    const modals = document.querySelectorAll('dialog[open], [aria-modal="true"]')
+    const modal = modals[modals.length - 1]
+    if (modal && !modal.dataset.kbdScope) return
+    const scope = modal ? modal.dataset.kbdScope
+      : view === 'archive' ? 'archive'
+      : view === 'tags' || view === 'collections' || view === 'runs' ? 'list'
+      : 'view'
+
+    // ⌘K / Ctrl+K also works while typing.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'k') {
+      if (modal) return
+      e.preventDefault()
+      focusSearch()
+      return
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return
+
+    if (isEditableTarget(e.target)) {
+      // Esc leaves a text field; Esc or Enter leaves the search box for the result list.
+      const inSearch = e.target === searchInputRef.current
+      if (e.key === 'Escape' || (inSearch && e.key === 'Enter')) {
+        if (inSearch) e.preventDefault() // keep the query; type=search clears it on Esc
+        e.target.blur()
+        if (inSearch && e.key === 'Enter' && selectedUids.size === 0) {
+          const first = entryNodes()[0]
+          if (first) selectEntryNode(first)
+        }
+      }
+      return
+    }
+
+    const prefix = pendingKeyRef.current
+    const pending = prefix && Date.now() - prefix.at < SEQUENCE_TIMEOUT_MS ? prefix.key : null
+    const { action, pending: next } = resolveShortcut(pending, e.key, scope, { signedIn: !!currentUser })
+    pendingKeyRef.current = next ? { key: next, at: Date.now() } : null
+    if (next) {
+      e.preventDefault()
+      return
+    }
+    if (action && runShortcut(action, scope) !== false) e.preventDefault()
+  }
+
+  useEffect(() => { keyHandlerRef.current = handleShortcutKey })
+  useEffect(() => {
+    const handler = (e) => keyHandlerRef.current?.(e)
+    document.addEventListener('keydown', handler)
+    return () => document.removeEventListener('keydown', handler)
+  }, [])
 
   // Toggle body class so fixed AudioBar doesn't obscure scrollable content
   useEffect(() => {
@@ -838,6 +1055,13 @@ export default function App() {
                     onChange={e => setSearchQuery(e.target.value)}
                   />
                   <span className="kbd">⌘K</span>
+                  <button
+                    type="button"
+                    className="kbd kbd-button"
+                    onClick={() => setHelpOpen(true)}
+                    aria-label="Keyboard shortcuts"
+                    title="Keyboard shortcuts (?)"
+                  >?</button>
                 </div>
                 <span className="result-count">
                   {resultCount && <><b>{resultCount.split(' ')[0]}</b>{' '}{resultCount.split(' ').slice(1).join(' ')}</>}
@@ -946,6 +1170,7 @@ export default function App() {
           onJobProgress={handleJobProgress}
           onJobSettled={handleJobSettled}
         />}
+        {helpOpen && <ShortcutHelp signedIn={!!currentUser} onClose={() => setHelpOpen(false)} />}
         <ToastStack toasts={toasts} onDismiss={handleDismissToast} onIgnoreUblock={handleIgnoreUblock} />
       </>
     </AuthContext.Provider>

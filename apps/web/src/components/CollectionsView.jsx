@@ -210,6 +210,8 @@ export default function CollectionsView({ archiveId }) {
             <button
               key={c.collection_uid}
               className={`coll-sidebar-row${selectedUid === c.collection_uid ? ' is-active' : ''}`}
+              data-nav-item
+              data-nav-follow
               onClick={() => setSelectedUid(c.collection_uid)}
             >
               <span className="coll-row-name">{c.name}</span>

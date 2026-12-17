@@ -26,6 +26,10 @@ export default function PreviewModal({ archiveId, entry, detail, onClose }) {
         className={`preview-modal${
           entityKind === 'tweet' || entityKind === 'tweet_thread' ? '' : ' preview-modal--full'
         }${entityKind === 'tweet_thread' ? ' preview-modal--thread' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={entry?.title || 'Preview'}
+        data-kbd-scope="preview"
         onClick={e => e.stopPropagation()}
       >
         <div className="preview-modal-header">

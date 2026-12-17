@@ -16,6 +16,13 @@ export function pageNavigation(event, frameWindow, src, location) {
   }
 }
 
+// The archived page's bridge relays an Escape the page left unhandled, because
+// keys pressed inside the cross-origin frame never reach the app.
+export function isRelayedEscape(event, frameWindow) {
+  return !!frameWindow && event.source === frameWindow
+    && event.data?.type === 'archivr:key' && event.data.key === 'Escape';
+}
+
 export function pageScriptsUrl(src, enabled) {
   if (enabled) return src;
   const hashIndex = src.indexOf('#');
@@ -36,6 +43,10 @@ export default function IframePreview({ src, type, title, originalUrl }) {
   useEffect(() => {
     if (type !== 'page') return;
     function handleMessage(event) {
+      if (isRelayedEscape(event, iframeRef.current?.contentWindow)) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return;
+      }
       const next = pageNavigation(event, iframeRef.current?.contentWindow, src, window.location);
       if (next !== undefined) setNav(next);
     }

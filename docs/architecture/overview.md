@@ -447,6 +447,7 @@ fetch is in flight (`has_pending_subtitle_fetches`). Every one of these calls is
 | Text/Markdown entry preview | `apps/web/src/components/TextPreview.jsx` |
 | "Add text" capture row | `apps/web/src/components/CaptureDialog.jsx` |
 | Frontend styling | `apps/web/src/styles.css` |
+| Keyboard shortcuts (keymap, help overlay, global key handler) | `apps/web/src/keyboard.js`, `apps/web/src/components/ShortcutHelp.jsx`, `apps/web/src/App.jsx` (`handleShortcutKey`); `Esc` relay out of archived pages in `crates/archivr-core/src/page_view.rs` (`BRIDGE_SCRIPT`) |
 
 ## Practical Feature Rule
 

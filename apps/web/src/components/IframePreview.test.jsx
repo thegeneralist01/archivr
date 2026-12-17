@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import IframePreview, { pageNavigation, pageScriptsUrl } from './IframePreview';
+import IframePreview, { isRelayedEscape, pageNavigation, pageScriptsUrl } from './IframePreview';
 
 const src = '/api/archives/archive/entries/start/artifacts/0';
 const sibling = '/api/archives/archive/entries/next/artifacts/0?vt=token';
@@ -19,6 +19,15 @@ describe('IframePreview', () => {
       originalUrl: 'https://original.example/next',
     });
     expect(pageNavigation(message(`${src}?vt=token#section`), frameWindow, src, location)).toBeNull();
+  });
+
+  test('accepts a relayed Escape only from the preview frame', () => {
+    const escape = { type: 'archivr:key', key: 'Escape' };
+    expect(isRelayedEscape({ source: frameWindow, data: escape }, frameWindow)).toBe(true);
+    expect(isRelayedEscape({ source: {}, data: escape }, frameWindow)).toBe(false);
+    expect(isRelayedEscape({ source: frameWindow, data: escape }, null)).toBe(false);
+    expect(isRelayedEscape({ source: frameWindow, data: { type: 'archivr:key', key: 'j' } }, frameWindow)).toBe(false);
+    expect(isRelayedEscape({ source: frameWindow, data: null }, frameWindow)).toBe(false);
   });
 
   test('ignores another window and unrelated messages', () => {

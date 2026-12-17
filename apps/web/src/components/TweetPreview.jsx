@@ -1065,7 +1065,7 @@ function MediaLightbox({ items, startIndex, onClose }) {
   const item = items[idx];
   return (
     <div className="tw-media-lightbox" style={S.lightboxBackdrop} onClick={onClose}>
-      <div style={S.lightboxContent} onClick={e => e.stopPropagation()}>
+      <div style={S.lightboxContent} role="dialog" aria-modal="true" aria-label="Media viewer" onClick={e => e.stopPropagation()}>
         <div style={S.lightboxToolbar}>
           {items.length > 1 && (
             <span style={S.lightboxCounter}>{idx + 1} / {items.length}</span>
