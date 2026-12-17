@@ -18,8 +18,8 @@ pub struct ExtractedFont {
     pub raw_relpath: String,
 }
 
-/// Scans `html` for `@font-face` `src` attributes containing `data:font/...;base64,...`
-/// URLs, decodes each font, stores it in `{store_path}/raw/`, and rewrites the src
+/// Scans CSS `url(...)` values for base64 font data URIs (including MIME
+/// parameters), decodes each font, stores it in `{store_path}/raw/`, and rewrites the src
 /// to `/api/archives/{archive_id}/blobs/{sha256}`.
 ///
 /// Returns `(rewritten_html, Vec<ExtractedFont>)`. Each occurrence is reported
@@ -29,25 +29,45 @@ pub fn extract_and_rewrite(
     store_path: &Path,
     archive_id: &str,
 ) -> Result<(String, Vec<ExtractedFont>)> {
-    // Matches: url(data:font/MIME;base64,DATA) or url("data:font/MIME;base64,DATA")
-    // Also matches data:application/font-... for older MIME types.
-    // Group 2 captures the full MIME type (e.g. "font/woff2"), group 3 the base64 payload.
-    let re =
-        Regex::new(r#"url\("?(data:((?:font|application)/[^;]+);base64,([A-Za-z0-9+/=]+))"?\)"#)?;
+    // Match the whole CSS url(), not standalone data URIs elsewhere in the HTML.
+    // Separate alternatives keep single/double quotes paired correctly.
+    let re = Regex::new(
+        r#"(?i)url\(\s*(?:"(?P<double>data:(?:font|application)/[^"]+)"|'(?P<single>data:(?:font|application)/[^']+)'|(?P<bare>data:(?:font|application)/[^)\s]+))\s*\)"#,
+    )?;
 
     let mut fonts = Vec::new();
     let rewritten = re.replace_all(html, |caps: &regex::Captures| {
-        let mime = caps[2].to_ascii_lowercase();
-        let b64_data = &caps[3];
-
-        let ext = match mime_to_ext(&mime) {
-            Some(e) => e,
-            None => return caps[0].to_string(), // unknown MIME — leave as-is
+        let data = caps
+            .name("double")
+            .or_else(|| caps.name("single"))
+            .or_else(|| caps.name("bare"))
+            .unwrap()
+            .as_str();
+        let Some((metadata, b64_data)) = data[5..].split_once(',') else {
+            return caps[0].to_string();
         };
+        let Some((parameters, encoding)) = metadata.rsplit_once(';') else {
+            return caps[0].to_string();
+        };
+        if !encoding.eq_ignore_ascii_case("base64") {
+            return caps[0].to_string();
+        }
+        let mime = parameters
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let known_ext = mime_to_ext(&mime);
+        if known_ext.is_none() && mime != "application/octet-stream" && !mime.contains("font") {
+            return caps[0].to_string();
+        }
 
         let bytes = match B64.decode(b64_data) {
             Ok(b) => b,
             Err(_) => return caps[0].to_string(), // corrupt base64 — leave as-is
+        };
+        let Some(ext) = known_ext.or_else(|| sniff_font_ext(&bytes)) else {
+            return caps[0].to_string();
         };
 
         let sha256 = hash_bytes(&bytes);
@@ -85,10 +105,28 @@ fn font_raw_relpath(sha256: &str, ext: &str) -> String {
 
 fn mime_to_ext(mime: &str) -> Option<&'static str> {
     match mime {
-        "font/woff2" | "application/font-woff2" => Some(".woff2"),
-        "font/woff" | "application/font-woff" => Some(".woff"),
-        "font/ttf" | "font/truetype" | "application/x-font-truetype" => Some(".ttf"),
-        "font/otf" | "font/opentype" | "application/x-font-opentype" => Some(".otf"),
+        "font/woff2" | "application/font-woff2" | "application/x-font-woff2" => Some(".woff2"),
+        "font/woff" | "application/font-woff" | "application/x-font-woff" => Some(".woff"),
+        "font/ttf"
+        | "font/truetype"
+        | "font/sfnt"
+        | "application/font-sfnt"
+        | "application/x-font-truetype"
+        | "application/x-font-ttf" => Some(".ttf"),
+        "font/otf" | "font/opentype" | "application/x-font-opentype" | "application/x-font-otf" => {
+            Some(".otf")
+        }
+        "application/vnd.ms-fontobject" => Some(".eot"),
+        _ => None,
+    }
+}
+
+fn sniff_font_ext(bytes: &[u8]) -> Option<&'static str> {
+    match bytes.get(..4)? {
+        b"wOF2" => Some(".woff2"),
+        b"wOFF" => Some(".woff"),
+        b"\0\x01\0\0" | b"true" => Some(".ttf"),
+        b"OTTO" => Some(".otf"),
         _ => None,
     }
 }
@@ -172,6 +210,101 @@ mod tests {
         let (rewritten, fonts) = extract_and_rewrite(html, tmp.path(), "x").unwrap();
         assert_eq!(fonts.len(), 0);
         assert_eq!(rewritten, html);
+    }
+
+    #[test]
+    fn extracts_parameterized_and_quoted_font_urls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = B64.encode(b"wOFFfont");
+        for value in [
+            format!("url(data:application/x-font-woff;charset=utf-8;base64,{data})"),
+            format!("url( \"data:application/x-font-woff;charset=utf-8;base64,{data}\" )"),
+            format!("url( 'data:application/x-font-woff;base64,{data}' )"),
+        ] {
+            let html = format!("<style>@font-face{{src:{value}}}</style><p>{data}</p>");
+            let (rewritten, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+            assert_eq!(fonts[0].ext, ".woff");
+            assert!(rewritten.contains(&format!(
+                "src:url(/api/archives/x/blobs/{})",
+                fonts[0].sha256
+            )));
+            assert!(rewritten.ends_with(&format!("<p>{data}</p>")));
+        }
+    }
+
+    #[test]
+    fn extracts_legacy_font_mime_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = B64.encode(b"font bytes");
+        for (mime, ext) in [
+            ("application/x-font-woff2", ".woff2"),
+            ("font/sfnt", ".ttf"),
+            ("application/font-sfnt", ".ttf"),
+            ("application/x-font-ttf", ".ttf"),
+            ("application/x-font-otf", ".otf"),
+        ] {
+            let html = format!("<style>@font-face{{src:url(data:{mime};base64,{data})}}</style>");
+            let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+            assert_eq!(fonts[0].ext, ext);
+        }
+    }
+
+    #[test]
+    fn extracts_eot_font() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = B64.encode(b"EOTFONT");
+        let html = format!(
+            "<style>@font-face{{src:url(data:application/vnd.ms-fontobject;base64,{data})}}</style>"
+        );
+        let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+        assert_eq!(fonts[0].ext, ".eot");
+        assert_eq!(
+            fs::read(tmp.path().join(&fonts[0].raw_relpath)).unwrap(),
+            b"EOTFONT"
+        );
+    }
+
+    #[test]
+    fn sniffs_octet_stream_and_unknown_font_mimes() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (bytes, ext) in [
+            (b"wOF2data".as_slice(), ".woff2"),
+            (b"wOFFdata".as_slice(), ".woff"),
+            (b"\0\x01\0\0data".as_slice(), ".ttf"),
+            (b"truedata".as_slice(), ".ttf"),
+            (b"OTTOdata".as_slice(), ".otf"),
+        ] {
+            for mime in [
+                "application/octet-stream",
+                "font/unknown",
+                "application/x-font-unknown",
+            ] {
+                let data = B64.encode(bytes);
+                let html =
+                    format!("<style>@font-face{{src:url(data:{mime};base64,{data})}}</style>");
+                let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+                assert_eq!(fonts[0].ext, ext);
+            }
+        }
+    }
+
+    #[test]
+    fn leaves_non_font_octet_stream_and_standalone_data_uris_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = B64.encode(b"not a font");
+        let html = format!(
+            "<style>.x{{background:url( 'data:application/octet-stream;base64,{data}' )}}</style>"
+        );
+        let (rewritten, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+        assert!(fonts.is_empty());
+        assert_eq!(rewritten, html);
+        let standalone = format!(
+            "<a href=\"data:font/woff2;base64,{}\">font</a>",
+            B64.encode(b"wOF2font")
+        );
+        let (rewritten, fonts) = extract_and_rewrite(&standalone, tmp.path(), "x").unwrap();
+        assert!(fonts.is_empty());
+        assert_eq!(rewritten, standalone);
     }
 
     #[test]

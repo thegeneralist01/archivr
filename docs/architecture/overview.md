@@ -165,13 +165,34 @@ drives it from `CaptureTextRow` in `CaptureDialog.jsx`. The body is preserved by
 Web pages (`Source::WebPage`) take a longer path than yt-dlp or tweets:
 
 1. **Fetch URL selection.** If `via_freedium` is set and the locator isn't already a Freedium URL, the downloader fetches the page through `freedium-mirror.cfd` with no forwarded cookies. The canonical DB URL stays the original locator.
-2. **Browser capture.** `downloader/singlefile.rs` shells out to `single-file-cli` driving headless Chromium. Extensions (uBlock, cookie-consent) and injected browser scripts (modal closer, reader mode) attach per `CaptureConfig`.
+2. **Browser capture.** `downloader/singlefile.rs` shells out to `single-file-cli` driving headless Chromium. Extensions (uBlock, cookie-consent) and injected browser scripts (modal closer, reader mode) attach per `CaptureConfig`. The snapshot keeps page scripts (except with reader mode or Freedium cleanup) and hidden elements (`--remove-hidden-elements=false`), so responsive and click-to-open markup survives. An always-on browser script loads lazy iframes and images eagerly, swaps iframes sandboxed without `allow-same-origin` for unsandboxed clones (SingleFile cannot read opaque frames; the original `sandbox` value is restored in the saved file), marks elements page scripts add after `DOMContentLoaded` with `data-archivr-gen`, and tags `video`/`audio` sources for archiving.
 3. **Reader mode** (optional) concatenates Mozilla's `Readability.js` from `vendor/readability/` into the SingleFile browser script and stamps absolute URLs on lazy images so the serialised DOM points to fetchable sources.
 4. **Freedium cleanup** strips mirror UI (nav, footer, toaster, author header, download control) using multi-signal selectors so article-authored controls aren't hit.
 5. **Rust post-processing.** After SingleFile writes the HTML, a Rust pass fetches any images the browser couldn't inline (bounded reads, same-origin cookie forwarding) and embeds them as data URIs. Title extraction scans the full saved HTML (or the font-stripped rewrite in server captures), including `<title>` tags with attributes.
+6. **Fonts and media.** `downloader/font_extractor.rs` moves `@font-face` data URIs (any font MIME type, with or without parameters, sniffed by magic bytes for `application/octet-stream`) into deduplicated blobs. `downloader/page_media.rs` downloads tagged `video`/`audio` sources (512 MiB per file, 2 GiB per page) into `page_media` blobs; both are referenced as `/api/archives/{archive_id}/blobs/{sha256}`. Media that cannot be archived keeps its live URL.
 
-`capture::stage_web_page` (steps 1–5 plus font extraction) and `capture::record_web_page` (raw store, entry, favicon
-and font artifacts) are shared by single-page captures and crawls.
+`capture::stage_web_page` (steps 1–6) and `capture::record_web_page` (raw store, entry, favicon, font and
+`page_media` artifacts) are shared by single-page captures and crawls.
+
+## Viewing Archived Pages
+
+`serve_artifact` serves the primary HTML of `web`/`page` entries in **page mode** (`page_view::rewrite_for_view`,
+files up to 64 MiB) when the request is a browser navigation (`Sec-Fetch-Dest` `document`, `iframe` or `frame`).
+API clients such as the MCP server read the stored bytes, with `Range` support, under the static artifact policy.
+
+- The response's CSP starts with `sandbox` without `allow-same-origin`, so the page and its scripts run in an opaque
+  origin even when the URL is opened directly. They cannot read the archivr session cookie (`SameSite=Strict`) or call
+  the API; `connect-src` allows no remote hosts. `?scripts=0` serves the static snapshot (page scripts blocked).
+- A short-lived **view token** (`vt`, 6 h, scoped to the crawl root or the single page) is appended to every archivr
+  blob URL and to links between pages of the same crawl, because the sandboxed document carries no cookie. Token
+  requests are re-checked against the issuer's access and get `Access-Control-Allow-Origin: *` (fonts are CORS
+  requests from the opaque origin).
+- A bridge script, injected as the first `<head>` child (also into `srcdoc` frames), shims `localStorage`,
+  `sessionStorage` and `document.cookie`, removes `data-archivr-gen` nodes before the page's own `DOMContentLoaded`
+  handlers so re-run scripts do not duplicate them (restoring any the scripts did not regenerate), relays
+  `target="_top"` navigation from nested frames, and posts `{type: "archivr:page"}` to the preview so its toolbar
+  follows in-frame navigation (`IframePreview.jsx`).
+- `serve_blob` responses carry their own `sandbox` CSP, so an archived HTML blob opened directly cannot run either.
 
 ## Crawl Capture
 
@@ -187,9 +208,9 @@ and font artifacts) are shared by single-page captures and crawls.
   `robots.txt` (RFC 9309, product token `archivr`).
 - Progress is merged into `capture_jobs.notes_json.crawl` after every page (`database::merge_capture_job_notes`,
   SQLite `json_patch`). The cancel endpoint sets `notes_json.crawl.cancel_requested`; the crawl checks it between pages.
-- Archived pages are stored unmodified. `serve_artifact` rewrites links at serve time for children of a site
-  container (`crawl/rewrite.rs`): links to pages of the same crawl the caller may see point at their artifact URLs,
-  every other web link gets `target="_blank"`, and `<base>` is removed.
+- Archived pages are stored unmodified. Page mode (see [Viewing Archived Pages](#viewing-archived-pages)) rewrites
+  links of site-container children at serve time: links to pages of the same crawl the caller may see point at their
+  artifact URLs (with the view token), every other web link gets `target="_blank"`, and `<base>` is removed.
 
 ## Read Data Flow
 
@@ -395,8 +416,11 @@ fetch is in flight (`has_pending_subtitle_fetches`). Every one of these calls is
 | YouTube subtitles (track planning, yt-dlp args, staging) | `crates/archivr-core/src/downloader/ytdlp.rs` |
 | Subtitle artifacts, transcript reduction, track ranking, summary-time fetch | `crates/archivr-core/src/subtitles.rs` |
 | Pasted-text capture (staging, hashing, MIME allowlist) | `crates/archivr-core/src/downloader/text.rs` and `capture.rs` |
-| Crawl engine, scope/dedupe rules, robots.txt, archived-link rewriting | `crates/archivr-core/src/crawl/` |
-| Serve-time link rewriting of crawl pages, crawl capture body fields | `crates/archivr-server/src/routes.rs` (`serve_artifact`, `capture_handler`) |
+| Crawl engine, scope/dedupe rules, robots.txt | `crates/archivr-core/src/crawl/` |
+| Page-mode HTML rewrite (bridge script, view-token URLs, crawl links, `srcdoc` frames) | `crates/archivr-core/src/page_view.rs` |
+| Page-mode serving, view tokens, artifact/blob CSP, crawl capture body fields | `crates/archivr-server/src/routes.rs` (`serve_artifact`, `serve_blob`, `security_headers`, `capture_handler`) |
+| Page media (video/audio) archiving | `crates/archivr-core/src/downloader/page_media.rs` |
+| Sandboxed page preview, Scripts toggle, in-frame navigation | `apps/web/src/components/IframePreview.jsx` |
 | Crawl Stop endpoint | `crates/archivr-server/src/jobs.rs` (`cancel_capture_job_handler`) |
 | LLM summary providers, prompt, `PROMPT_VERSION`, input building | `crates/archivr-core/src/summarizer.rs` |
 | Local transcription engines, audio, job slot, `transcribe_entry` | `crates/archivr-core/src/transcriber.rs` |

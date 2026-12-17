@@ -77,11 +77,21 @@ pub(crate) struct MediaToken {
 }
 
 #[derive(Clone)]
+pub(crate) struct ViewToken {
+    archive_id: String,
+    scope_entry_uid: String,
+    /// None denotes an anonymous viewer, whose public access is rechecked.
+    user_uid: Option<String>,
+    expires_at: Instant,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub(crate) registry: Arc<ServerRegistry>,
     pub auth_db_path: Arc<std::path::PathBuf>,
     pub login_attempts: Arc<Mutex<HashMap<IpAddr, VecDeque<Instant>>>>,
     pub media_tokens: Arc<Mutex<HashMap<String, MediaToken>>>,
+    pub view_tokens: Arc<Mutex<HashMap<String, ViewToken>>>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -129,40 +139,45 @@ async fn security_headers(req: Request, next: Next) -> Response {
         axum::http::header::HeaderName::from_static("referrer-policy"),
         axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
-    headers.insert(
-        axum::http::header::HeaderName::from_static("permissions-policy"),
-        axum::http::HeaderValue::from_static(
-            "camera=(), microphone=(), geolocation=(), autoplay=()",
-        ),
-    );
-    if is_artifact {
-        // Artifact responses are iframed by the preview modal (sandboxed, no allow-scripts).
-        // When opened directly in a new tab scripts must still be blocked so archived
-        // pages cannot make same-origin API calls with the user's session.
-        // Only styles, images, fonts and media need to be relaxed for rendering.
+    // Page views set their own policy: archived pages may autoplay (browsers still
+    // require muted media or a user gesture), like the live page.
+    if !headers.contains_key("permissions-policy") {
         headers.insert(
-            axum::http::header::HeaderName::from_static("content-security-policy"),
+            axum::http::header::HeaderName::from_static("permissions-policy"),
             axum::http::HeaderValue::from_static(
-                "default-src 'none'; \
+                "camera=(), microphone=(), geolocation=(), autoplay=()",
+            ),
+        );
+    }
+    if is_artifact {
+        // Page views supply their own opaque-origin sandbox policy. Static
+        // artifacts keep the restrictive fallback policy.
+        if !headers.contains_key(axum::http::header::CONTENT_SECURITY_POLICY) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("content-security-policy"),
+                axum::http::HeaderValue::from_static(
+                    "default-src 'none'; \
                  script-src 'none'; \
                  style-src 'self' 'unsafe-inline' https:; \
                  img-src 'self' data: blob: https:; \
-                 font-src 'self' https:; \
+                 font-src 'self' data: https:; \
                  media-src 'self' blob:; \
                  connect-src 'none'; \
                  frame-ancestors 'self'",
-            ),
-        );
+                ),
+            );
+        }
     } else {
         headers.insert(
             axum::http::header::HeaderName::from_static("x-frame-options"),
             axum::http::HeaderValue::from_static("DENY"),
         );
         // Main app CSP — allow Google Fonts and external images for tweet previews
-        headers.insert(
-            axum::http::header::HeaderName::from_static("content-security-policy"),
-            axum::http::HeaderValue::from_static(
-                "default-src 'self'; \
+        if !headers.contains_key(axum::http::header::CONTENT_SECURITY_POLICY) {
+            headers.insert(
+                axum::http::header::HeaderName::from_static("content-security-policy"),
+                axum::http::HeaderValue::from_static(
+                    "default-src 'self'; \
                  script-src 'self' https://www.gstatic.com; \
                  style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
                  img-src 'self' data: blob: https:; \
@@ -171,8 +186,9 @@ async fn security_headers(req: Request, next: Next) -> Response {
                  connect-src 'self'; \
                  frame-src 'self'; \
                  frame-ancestors 'none'",
-            ),
-        );
+                ),
+            );
+        }
     }
     response
 }
@@ -479,6 +495,7 @@ pub fn app(registry: ServerRegistry, auth_db_path: std::path::PathBuf) -> Router
         auth_db_path: Arc::new(auth_db_path),
         login_attempts: Arc::new(Mutex::new(HashMap::new())),
         media_tokens: Arc::new(Mutex::new(HashMap::new())),
+        view_tokens: Arc::new(Mutex::new(HashMap::new())),
     };
     app_with_state(state)
 }
@@ -1065,10 +1082,13 @@ struct RunsPageQuery {
     offset: Option<String>,
 }
 const MEDIA_TOKEN_TTL: Duration = Duration::from_secs(2 * 60 * 60); // 2 h
+const VIEW_TOKEN_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Debug, serde::Deserialize, Default)]
 struct ArtifactQuery {
     token: Option<String>,
+    vt: Option<String>,
+    scripts: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -1102,11 +1122,26 @@ async fn serve_artifact(
     let mounted = mounted_archive(&state, &archive_id)?;
     let paths = archive::read_archive_paths(&mounted.archive_path)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
-    let token_valid = match token_issuer {
-        Some(issuer_uid) => media_token_issuer_can_view(&state, &conn, &issuer_uid, &entry_uid)?,
+    let token_valid = match token_issuer.as_deref() {
+        Some(issuer_uid) => media_token_issuer_can_view(&state, &conn, issuer_uid, &entry_uid)?,
         None => false,
     };
-    if !token_valid {
+    let view_token = lookup_view_token(&state, params.vt.as_deref(), &archive_id);
+    let view_authority = if let Some(token) = view_token {
+        let issuer_allowed = match token.user_uid.as_deref() {
+            Some(uid) => media_token_issuer_can_view(&state, &conn, uid, &entry_uid)?,
+            None => database::is_entry_publicly_accessible(&conn, &entry_uid)?,
+        };
+        if issuer_allowed && database::entry_in_scope(&conn, &entry_uid, &token.scope_entry_uid)? {
+            active_issuer_bits(&state, token.user_uid.as_deref())?.map(|bits| (token, bits))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let token_authenticated = token_valid || view_authority.is_some();
+    if !token_authenticated {
         if matches!(auth_user, AuthUser::Guest) {
             if !database::is_entry_publicly_accessible(&conn, &entry_uid)? {
                 return Err(ApiError::unauthorized("login required"));
@@ -1123,46 +1158,181 @@ async fn serve_artifact(
         .get(artifact_index)
         .ok_or(ApiError::not_found("artifact index out of range"))?;
     let file_path = archive::resolve_artifact_path(&paths.store_path, artifact)?;
-    if artifact.artifact_role == "primary_media"
+    // Only browser navigations (a tab or a frame) get page mode; API clients such as the
+    // MCP server read the stored bytes (with Range support) under the static policy.
+    let is_navigation = req
+        .headers()
+        .get("sec-fetch-dest")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|dest| matches!(dest, "document" | "iframe" | "frame"));
+    if is_navigation
+        && detail.summary.source_kind == "web"
+        && detail.summary.entity_kind == "page"
+        && artifact.artifact_role == "primary_media"
         && (artifact.relpath.ends_with(".html") || artifact.relpath.ends_with(".htm"))
-        && let Some(ctx) = archive::crawl_page_context(&conn, &entry_uid)?
-        && std::fs::metadata(&file_path).is_ok_and(|m| m.len() <= CRAWL_REWRITE_MAX_BYTES)
+        && std::fs::metadata(&file_path).is_ok_and(|m| m.len() <= PAGE_REWRITE_MAX_BYTES)
     {
-        let targets = crawl_link_target_map(
-            &conn,
-            &archive_id,
-            &ctx.root_entry_uid,
-            auth_to_caller_bits(&auth_user),
-        )?;
+        let context = archive::crawl_page_context(&conn, &entry_uid)?;
+        let scope_entry_uid = context
+            .as_ref()
+            .map_or(entry_uid.as_str(), |ctx| ctx.root_entry_uid.as_str());
+        let (issuer_uid, caller_bits) = if let Some((token, bits)) = &view_authority {
+            (token.user_uid.clone(), *bits)
+        } else if token_valid {
+            let uid = token_issuer.clone();
+            let bits = active_issuer_bits(&state, uid.as_deref())?
+                .ok_or_else(|| ApiError::unauthorized("login required"))?;
+            (uid, bits)
+        } else {
+            (
+                jobs::caller_user_uid(&state, &auth_user)?,
+                auth_to_caller_bits(&auth_user),
+            )
+        };
+        let scripts_off = params.scripts.as_deref() == Some("0");
+        let mut targets = match &context {
+            Some(ctx) => {
+                crawl_link_target_map(&conn, &archive_id, &ctx.root_entry_uid, caller_bits)?
+            }
+            None => HashMap::new(),
+        };
+        if scripts_off {
+            for target in targets.values_mut() {
+                target.push_str("?scripts=0");
+            }
+        }
+        let view_token = mint_view_token(&state, &archive_id, scope_entry_uid, issuer_uid);
+        let nonce = scripts_off.then(auth::generate_token);
+        let csp = page_view_csp(nonce.as_deref());
+        let metadata: serde_json::Value =
+            serde_json::from_str(&detail.source_metadata_json).unwrap_or_default();
+        let page_url = ["final_url", "canonical_locator"]
+            .into_iter()
+            .find_map(|key| metadata.get(key).and_then(|value| value.as_str()))
+            .or(detail.summary.original_url.as_deref())
+            .map(str::to_string);
+        let original_url = detail
+            .summary
+            .original_url
+            .clone()
+            .or_else(|| page_url.clone());
         let path = file_path.clone();
+        let rewrite_archive_id = archive_id.clone();
         let rewritten = tokio::task::spawn_blocking(move || {
             let html = std::fs::read_to_string(&path).ok()?;
-            crawl::rewrite::rewrite_page_links(&html, &ctx.page_url, &targets, &ctx.page_url).ok()
+            let opts = archivr_core::page_view::ViewRewrite {
+                page_url: page_url.as_deref(),
+                original_url: original_url.as_deref(),
+                link_targets: &targets,
+                archive_id: &rewrite_archive_id,
+                token: &view_token,
+                bridge_script: archivr_core::page_view::BRIDGE_SCRIPT,
+            };
+            match nonce.as_deref() {
+                Some(nonce) => {
+                    archivr_core::page_view::rewrite_for_view_with_nonce(&html, &opts, nonce)
+                }
+                None => archivr_core::page_view::rewrite_for_view(&html, &opts),
+            }
+            .ok()
         })
         .await
         .ok()
         .flatten();
-        // Not UTF-8 or not rewritable: serve the stored file unchanged.
         if let Some(body) = rewritten {
-            return Ok((
+            let response = (
                 [
-                    (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                    (axum::http::header::CACHE_CONTROL, "private, no-cache"),
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "text/html; charset=utf-8".to_string(),
+                    ),
+                    (
+                        axum::http::header::CACHE_CONTROL,
+                        "private, no-store".to_string(),
+                    ),
+                    (axum::http::header::CONTENT_SECURITY_POLICY, csp),
+                    (
+                        axum::http::header::HeaderName::from_static("permissions-policy"),
+                        "camera=(), microphone=(), geolocation=()".to_string(),
+                    ),
                 ],
                 body,
             )
-                .into_response());
+                .into_response();
+            return Ok(with_token_cors(response, token_authenticated));
         }
     }
-    Ok(ServeFile::new(&file_path)
+    let response = ServeFile::new(&file_path)
         .oneshot(req)
         .await
         .unwrap()
-        .into_response())
+        .into_response();
+    Ok(with_token_cors(response, token_authenticated))
 }
 
-/// Crawl pages larger than this are served without link rewriting.
-const CRAWL_REWRITE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Oversize or non-UTF-8 pages use the static artifact policy.
+const PAGE_REWRITE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn with_token_cors(mut response: Response, token_authenticated: bool) -> Response {
+    if token_authenticated {
+        response.headers_mut().insert(
+            axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            axum::http::HeaderValue::from_static("*"),
+        );
+    }
+    response
+}
+
+fn lookup_view_token(state: &AppState, token: Option<&str>, archive_id: &str) -> Option<ViewToken> {
+    state
+        .view_tokens
+        .lock()
+        .get(token?)
+        .filter(|token| token.archive_id == archive_id && token.expires_at > Instant::now())
+        .cloned()
+}
+
+fn mint_view_token(
+    state: &AppState,
+    archive_id: &str,
+    scope_entry_uid: &str,
+    user_uid: Option<String>,
+) -> String {
+    let token = auth::generate_token();
+    let now = Instant::now();
+    let mut tokens = state.view_tokens.lock();
+    tokens.retain(|_, token| token.expires_at > now);
+    tokens.insert(
+        token.clone(),
+        ViewToken {
+            archive_id: archive_id.to_string(),
+            scope_entry_uid: scope_entry_uid.to_string(),
+            user_uid,
+            expires_at: now + VIEW_TOKEN_TTL,
+        },
+    );
+    token
+}
+
+/// The no-page-scripts policy still permits the nonce-bearing bridge, so
+/// navigation reporting remains available without executing archived scripts.
+fn page_view_csp(bridge_nonce: Option<&str>) -> String {
+    let script_src = bridge_nonce.map_or_else(
+        || "'unsafe-inline' 'unsafe-eval' data: blob:".to_string(),
+        |nonce| format!("'nonce-{nonce}'"),
+    );
+    let worker_src = if bridge_nonce.is_some() {
+        "'none'"
+    } else {
+        "data: blob:"
+    };
+    format!(
+        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-forms allow-downloads; \
+         default-src 'none'; script-src {script_src}; style-src 'self' 'unsafe-inline' data: blob: https:; \
+         img-src 'self' data: blob: https:; font-src 'self' data: blob: https:; media-src 'self' data: blob: https:; \
+         frame-src 'self' data: blob:; connect-src data: blob:; worker-src {worker_src}; form-action 'none'; frame-ancestors 'self'"
+    )
+}
 
 /// `page_key` → archived artifact URL for every crawl child the caller can see.
 fn crawl_link_target_map(
@@ -1268,16 +1438,27 @@ async fn serve_blob(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path((archive_id, sha256)): Path<(String, String)>,
+    Query(params): Query<ArtifactQuery>,
     req: Request,
 ) -> Result<Response, ApiError> {
-    auth_user.require_auth()?;
     let mounted = mounted_archive(&state, &archive_id)?;
     let paths = archive::read_archive_paths(&mounted.archive_path)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
-    // Blobs are content-addressed and shared between entries: readable when the caller can
-    // see at least one entry that uses the blob (ADMIN/OWNER: any existing blob).
-    if !database::caller_can_access_blob(&conn, &sha256, auth_to_caller_bits(&auth_user))? {
-        return Err(ApiError::not_found("blob not found"));
+    let token = lookup_view_token(&state, params.vt.as_deref(), &archive_id);
+    let token_valid = if let Some(token) = token {
+        active_issuer_bits(&state, token.user_uid.as_deref())?.is_some()
+            && database::blob_in_entry_scope(&conn, &sha256, &token.scope_entry_uid)?
+            && (token.user_uid.is_some()
+                || database::blob_in_public_entry_scope(&conn, &sha256, &token.scope_entry_uid)?)
+    } else {
+        false
+    };
+    if !token_valid {
+        auth_user.require_auth()?;
+        // Cookie-authenticated blob access retains the existing visibility gate.
+        if !database::caller_can_access_blob(&conn, &sha256, auth_to_caller_bits(&auth_user))? {
+            return Err(ApiError::not_found("blob not found"));
+        }
     }
     let blob = database::get_blob_by_sha256(&conn, &sha256)?
         .ok_or(ApiError::not_found("blob not found"))?;
@@ -1292,11 +1473,20 @@ async fn serve_blob(
     if !canonical_file.starts_with(&canonical_store) {
         return Err(ApiError::not_found("blob not found"));
     }
-    Ok(ServeFile::new(&canonical_file)
+    let mut response = ServeFile::new(&canonical_file)
         .oneshot(req)
         .await
         .unwrap()
-        .into_response())
+        .into_response();
+    // A blob may itself contain HTML. Direct navigation must never grant it
+    // an authenticated same-origin execution context.
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(
+            "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
+        ),
+    );
+    Ok(with_token_cors(response, token_valid))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -3943,20 +4133,30 @@ fn media_token_issuer_can_view(
     issuer_uid: &str,
     entry_uid: &str,
 ) -> Result<bool, ApiError> {
-    let auth_conn = database::open_auth_db(&state.auth_db_path)?;
-    let Some(issuer_id) = database::get_user_id_by_uid(&auth_conn, issuer_uid)? else {
+    let Some(role_bits) = active_issuer_bits(state, Some(issuer_uid))? else {
         return Ok(false);
     };
-    if !database::user_is_active(&auth_conn, issuer_id)? {
-        return Ok(false);
-    }
-    let role_bits = database::compute_role_bits(&auth_conn, issuer_id)?;
     if role_bits & (ROLE_ADMIN | ROLE_OWNER) != 0 {
         return Ok(true);
     }
     Ok(database::caller_can_access_entry(
         conn, entry_uid, role_bits,
     )?)
+}
+
+/// Resolve current authority, never the roles cached when the token was minted.
+fn active_issuer_bits(state: &AppState, issuer_uid: Option<&str>) -> Result<Option<u32>, ApiError> {
+    let Some(issuer_uid) = issuer_uid else {
+        return Ok(Some(ROLE_GUEST));
+    };
+    let auth_conn = database::open_auth_db(&state.auth_db_path)?;
+    let Some(issuer_id) = database::get_user_id_by_uid(&auth_conn, issuer_uid)? else {
+        return Ok(None);
+    };
+    if !database::user_is_active(&auth_conn, issuer_id)? {
+        return Ok(None);
+    }
+    Ok(Some(database::compute_role_bits(&auth_conn, issuer_id)?))
 }
 
 /// Runs `change` (a mutation of collection memberships or their visibility touching `entry_uids`)
@@ -8213,6 +8413,7 @@ mod tests {
             auth_db_path: Arc::new(auth_path),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             media_tokens: Arc::new(Mutex::new(HashMap::new())),
+            view_tokens: Arc::new(Mutex::new(HashMap::new())),
         };
         let bad_creds = serde_json::json!({ "username": "nobody", "password": "wrong" });
         for _ in 0..LOGIN_MAX_ATTEMPTS {
@@ -8277,6 +8478,7 @@ mod tests {
             auth_db_path: Arc::new(auth_path),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             media_tokens: Arc::new(Mutex::new(HashMap::new())),
+            view_tokens: Arc::new(Mutex::new(HashMap::new())),
         };
         let bad_creds = serde_json::json!({ "username": "x", "password": "y" });
         for _ in 0..LOGIN_MAX_ATTEMPTS {
@@ -10512,6 +10714,7 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             auth_db_path: Arc::new(auth_path.clone()),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             media_tokens: Arc::new(Mutex::new(HashMap::new())),
+            view_tokens: Arc::new(Mutex::new(HashMap::new())),
         };
         let session_cookie = make_test_session(&auth_path);
 
@@ -11078,6 +11281,7 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             auth_db_path: Arc::new(auth_path),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             media_tokens: Arc::new(Mutex::new(HashMap::new())),
+            view_tokens: Arc::new(Mutex::new(HashMap::new())),
         };
         (state, entry.entry_uid, paths.archive_path, session_cookie)
     }
@@ -12399,19 +12603,17 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             (a.entry_uid, b.entry_uid, loose.entry_uid)
         };
 
-        let (status, body) = crate::test_support::send(
+        let (status, body) = page_navigation(
             &f.router,
-            "GET",
             &format!("/api/archives/test/entries/{page_a}/artifacts/0"),
-            Some(&owner),
-            None,
+            &owner,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = String::from_utf8(body).unwrap();
         assert!(
             body.contains(&format!(
-                r#"href="/api/archives/test/entries/{page_b}/artifacts/0#part""#
+                r#"href="/api/archives/test/entries/{page_b}/artifacts/0?vt="#
             )),
             "{body}"
         );
@@ -12425,15 +12627,654 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             r#"<meta name="archivr-original-url" content="https://docs.example.com/en/a.html">"#
         ));
 
+        let (status, body) = page_navigation(
+            &f.router,
+            &format!("/api/archives/test/entries/{loose}/artifacts/0"),
+            &owner,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains("<head><script>"), "{body}");
+        assert!(body.contains("archivr:page"), "{body}");
+        assert!(
+            body.contains(r#"href="https://docs.example.com/en/b.html#part""#),
+            "{body}"
+        );
+
+        // API clients (no Sec-Fetch-Dest navigation) read the stored bytes unchanged.
         let (status, body) = crate::test_support::send(
             &f.router,
             "GET",
-            &format!("/api/archives/test/entries/{loose}/artifacts/0"),
+            &format!("/api/archives/test/entries/{page_a}/artifacts/0"),
             Some(&owner),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(String::from_utf8(body).unwrap(), html);
+    }
+
+    /// GETs `uri` the way a browser loads a frame, which selects page mode for archived pages.
+    async fn page_navigation(router: &Router, uri: &str, cookie: &str) -> (StatusCode, Vec<u8>) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("cookie", cookie)
+                    .header("sec-fetch-dest", "iframe")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, bytes.to_vec())
+    }
+
+    struct PageViewWorld {
+        _dir: tempfile::TempDir,
+        state: AppState,
+        router: Router,
+        cookie: String,
+        archive_path: std::path::PathBuf,
+        site: String,
+        a: String,
+        b: String,
+        outside: String,
+        non_page: String,
+        font_sha: String,
+        outside_sha: String,
+    }
+
+    async fn page_view_world() -> PageViewWorld {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _, archive_path, cookie) = make_media_token_state(&dir).await;
+        // Mount the same bytes under a second archive id to test archive binding
+        // independently of file existence and content-addressed deduplication.
+        state.registry = Arc::new(ServerRegistry {
+            archives: vec![
+                MountedArchive {
+                    id: "test".into(),
+                    label: "Test".into(),
+                    archive_path: archive_path.clone(),
+                },
+                MountedArchive {
+                    id: "other".into(),
+                    label: "Other".into(),
+                    archive_path: archive_path.clone(),
+                },
+            ],
+            bind: None,
+            auth_db_path: None,
+        });
+        let store = archive::read_archive_paths(&archive_path)
+            .unwrap()
+            .store_path;
+        let conn = database::open_or_initialize(&archive_path).unwrap();
+        let user_id = database::ensure_default_user(&conn).unwrap();
+        let run = database::create_archive_run(&conn, user_id, 1).unwrap();
+        let site = crawl_html_entry(
+            &conn,
+            &store,
+            run.id,
+            user_id,
+            None,
+            "site",
+            "https://docs.example.com/",
+            "",
+        );
+        let font_sha = archivr_core::hash::hash_bytes(b"font bytes");
+        let html = format!(
+            r#"<html><head><script>archived()</script><title>A</title><style>@font-face{{src:url(/api/archives/test/blobs/{font_sha})}}</style></head><body><a href="b.html#part">B</a></body></html>"#
+        );
+        let a = crawl_html_entry(
+            &conn,
+            &store,
+            run.id,
+            user_id,
+            Some(site.id),
+            "page",
+            "https://docs.example.com/a.html",
+            &html,
+        );
+        let b = crawl_html_entry(
+            &conn,
+            &store,
+            run.id,
+            user_id,
+            Some(site.id),
+            "page",
+            "https://docs.example.com/b.html",
+            "<html><head><title>B</title></head><body>B</body></html>",
+        );
+        let outside = crawl_html_entry(
+            &conn,
+            &store,
+            run.id,
+            user_id,
+            None,
+            "page",
+            "https://other.example.com/",
+            "<p>outside</p>",
+        );
+        let non_page = crawl_html_entry(
+            &conn,
+            &store,
+            run.id,
+            user_id,
+            None,
+            "file",
+            "https://example.com/file.html",
+            "<head><script>file()</script></head><p>unchanged</p>",
+        );
+        let outside_sha = archivr_core::hash::hash_bytes(b"outside font");
+        for (entry, sha, bytes) in [
+            (&b, &font_sha, b"font bytes".as_slice()),
+            (&outside, &outside_sha, b"outside font".as_slice()),
+        ] {
+            let relpath = format!("raw/{}/{}/{sha}.woff2", &sha[..1], &sha[1..2]);
+            let path = store.join(&relpath);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+            let blob_id = database::upsert_blob(
+                &conn,
+                &database::BlobRecord {
+                    sha256: sha.clone(),
+                    byte_size: bytes.len() as i64,
+                    mime_type: Some("font/woff2".into()),
+                    extension: Some("woff2".into()),
+                    raw_relpath: relpath.clone(),
+                },
+            )
+            .unwrap();
+            database::add_entry_artifact(
+                &conn,
+                &database::NewArtifact {
+                    entry_id: entry.id,
+                    artifact_role: "font".into(),
+                    storage_area: "raw".into(),
+                    relpath,
+                    blob_id: Some(blob_id),
+                    logical_path: None,
+                    metadata_json: None,
+                },
+            )
+            .unwrap();
+        }
+        let router = app_with_state(state.clone());
+        PageViewWorld {
+            _dir: dir,
+            state,
+            router,
+            cookie,
+            archive_path,
+            site: site.entry_uid,
+            a: a.entry_uid,
+            b: b.entry_uid,
+            outside: outside.entry_uid,
+            non_page: non_page.entry_uid,
+            font_sha,
+            outside_sha,
+        }
+    }
+
+    async fn page_view_get(world: &PageViewWorld, path: &str, authenticated: bool) -> Response {
+        let mut request = Request::builder()
+            .uri(path)
+            .header("sec-fetch-dest", "iframe");
+        if authenticated {
+            request = request.header("cookie", &world.cookie);
+        }
+        world
+            .router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn page_view_body(response: Response) -> String {
+        String::from_utf8(
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    async fn page_view_issue(world: &PageViewWorld) -> (String, String) {
+        let response = page_view_get(
+            world,
+            &format!("/api/archives/test/entries/{}/artifacts/0", world.a),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = page_view_body(response).await;
+        let token = world
+            .state
+            .view_tokens
+            .lock()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        (token, body)
+    }
+
+    #[tokio::test]
+    async fn page_view_sandbox_bridge_tokens_and_sliding_renewal() {
+        let world = page_view_world().await;
+        let response = page_view_get(
+            &world,
+            &format!("/api/archives/test/entries/{}/artifacts/0", world.a),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let csp = response.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.starts_with("sandbox allow-scripts"));
+        assert!(!csp.contains("allow-same-origin"));
+        assert!(csp.contains("connect-src data: blob:"));
+        // Archived pages may autoplay like the live page; device APIs stay off.
+        assert_eq!(
+            response.headers()["permissions-policy"],
+            "camera=(), microphone=(), geolocation=()"
+        );
+        let body = page_view_body(response).await;
+        assert!(
+            body.contains(&format!(
+                "<head><script>{}</script><script>archived()</script>",
+                archivr_core::page_view::BRIDGE_SCRIPT
+            )),
+            "{body}"
+        );
+        let token = world
+            .state
+            .view_tokens
+            .lock()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        assert!(
+            body.contains(&format!(
+                "/api/archives/test/blobs/{}?vt={token}",
+                world.font_sha
+            )),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                r#"href="/api/archives/test/entries/{}/artifacts/0?vt={token}#part""#,
+                world.b
+            )),
+            "{body}"
+        );
+
+        let response = page_view_get(
+            &world,
+            &format!(
+                "/api/archives/test/entries/{}/artifacts/0?vt={token}",
+                world.b
+            ),
+            false,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "*"
+        );
+        assert!(page_view_body(response).await.contains("<title>B</title>"));
+        assert_eq!(world.state.view_tokens.lock().len(), 2);
+
+        let response = page_view_get(
+            &world,
+            &format!("/api/archives/test/blobs/{}?vt={token}", world.font_sha),
+            false,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "*"
+        );
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_SECURITY_POLICY],
+            "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+        );
+        assert_eq!(page_view_body(response).await, "font bytes");
+    }
+
+    #[tokio::test]
+    async fn page_view_scripts_off_allows_only_nonce_bridge_and_persists_on_links() {
+        let world = page_view_world().await;
+        let path = format!(
+            "/api/archives/test/entries/{}/artifacts/0?scripts=0",
+            world.a
+        );
+        let response = page_view_get(&world, &path, true).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let csp = response.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let nonce = csp
+            .split("script-src 'nonce-")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        assert!(!csp.contains("allow-same-origin"));
+        assert!(!csp.contains("script-src 'unsafe-inline'"));
+        assert!(csp.contains("worker-src 'none'"));
+        let body = page_view_body(response).await;
+        assert!(
+            body.contains(&format!(
+                "<head><script nonce=\"{nonce}\">window.__archivrStatic=true;{}",
+                archivr_core::page_view::BRIDGE_SCRIPT
+            )),
+            "{body}"
+        );
+        assert!(body.contains("<script>archived()</script>"), "{body}");
+        let token = world
+            .state
+            .view_tokens
+            .lock()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        let link = format!(
+            "/api/archives/test/entries/{}/artifacts/0?scripts=0&amp;vt={token}#part",
+            world.b
+        );
+        assert!(body.contains(&link), "{body}");
+        let response = page_view_get(&world, &path, true).await;
+        assert_ne!(
+            response.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap(),
+            csp
+        );
+        let response = page_view_get(
+            &world,
+            &link.split('#').next().unwrap().replace("&amp;", "&"),
+            false,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("script-src 'nonce-")
+        );
+    }
+
+    #[tokio::test]
+    async fn page_view_non_page_html_keeps_static_policy_and_body() {
+        let world = page_view_world().await;
+        let response = page_view_get(
+            &world,
+            &format!("/api/archives/test/entries/{}/artifacts/0", world.non_page),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let csp = response.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("script-src 'none'"));
+        assert!(csp.contains("font-src 'self' data: https:"));
+        assert!(!csp.contains("sandbox"));
+        assert_eq!(
+            page_view_body(response).await,
+            "<head><script>file()</script></head><p>unchanged</p>"
+        );
+        assert!(world.state.view_tokens.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn page_view_tokens_reject_outside_scope_expiry_and_other_archive() {
+        let world = page_view_world().await;
+        let (token, _) = page_view_issue(&world).await;
+        for path in [
+            format!(
+                "/api/archives/test/entries/{}/artifacts/0?vt={token}",
+                world.outside
+            ),
+            format!("/api/archives/test/blobs/{}?vt={token}", world.outside_sha),
+            format!(
+                "/api/archives/other/entries/{}/artifacts/0?vt={token}",
+                world.b
+            ),
+            format!("/api/archives/other/blobs/{}?vt={token}", world.font_sha),
+        ] {
+            assert_eq!(
+                page_view_get(&world, &path, false).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        world
+            .state
+            .view_tokens
+            .lock()
+            .get_mut(&token)
+            .unwrap()
+            .expires_at = Instant::now() - Duration::from_secs(1);
+        for path in [
+            format!(
+                "/api/archives/test/entries/{}/artifacts/0?vt={token}",
+                world.b
+            ),
+            format!("/api/archives/test/blobs/{}?vt={token}", world.font_sha),
+        ] {
+            assert_eq!(
+                page_view_get(&world, &path, false).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+            // An expired token must not break normal cookie access.
+            assert_eq!(
+                page_view_get(&world, &path, true).await.status(),
+                StatusCode::OK,
+                "{path}"
+            );
+        }
+        assert!(!world.state.view_tokens.lock().contains_key(&token));
+    }
+
+    #[tokio::test]
+    async fn page_view_standalone_tokens_stay_with_the_page_and_archive() {
+        let world = page_view_world().await;
+        let response = page_view_get(
+            &world,
+            &format!("/api/archives/test/entries/{}/artifacts/0", world.outside),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let token = world
+            .state
+            .view_tokens
+            .lock()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            world.state.view_tokens.lock()[&token].scope_entry_uid,
+            world.outside
+        );
+        let response = page_view_get(
+            &world,
+            &format!("/api/archives/test/blobs/{}?vt={token}", world.outside_sha),
+            false,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        for path in [
+            format!(
+                "/api/archives/test/entries/{}/artifacts/0?vt={token}",
+                world.a
+            ),
+            format!(
+                "/api/archives/other/entries/{}/artifacts/0?vt={token}",
+                world.outside
+            ),
+            format!("/api/archives/other/blobs/{}?vt={token}", world.outside_sha),
+        ] {
+            assert_eq!(
+                page_view_get(&world, &path, false).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn page_view_non_utf8_page_uses_static_fallback() {
+        let world = page_view_world().await;
+        let conn = database::open_or_initialize(&world.archive_path).unwrap();
+        let paths = archive::read_archive_paths(&world.archive_path).unwrap();
+        let detail = archive::get_entry_detail(&conn, &world.a).unwrap().unwrap();
+        let file = archive::resolve_artifact_path(&paths.store_path, &detail.artifacts[0]).unwrap();
+        std::fs::write(file, [0xff, 0xfe]).unwrap();
+        let response = page_view_get(
+            &world,
+            &format!("/api/archives/test/entries/{}/artifacts/0", world.a),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let csp = response.headers()[axum::http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("script-src 'none'"));
+        assert!(!csp.contains("sandbox"));
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .as_ref(),
+            &[0xff, 0xfe]
+        );
+    }
+
+    #[tokio::test]
+    async fn page_view_tokens_recheck_issuer_and_anonymous_visibility() {
+        let world = page_view_world().await;
+        let (token, _) = page_view_issue(&world).await;
+        let issuer = world.state.view_tokens.lock()[&token]
+            .user_uid
+            .clone()
+            .unwrap();
+        let auth_conn = database::open_auth_db(&world.state.auth_db_path).unwrap();
+        auth_conn
+            .execute(
+                "UPDATE users SET status = 'disabled' WHERE user_uid = ?1",
+                [&issuer],
+            )
+            .unwrap();
+        assert_eq!(
+            page_view_get(
+                &world,
+                &format!(
+                    "/api/archives/test/entries/{}/artifacts/0?vt={token}",
+                    world.b
+                ),
+                false
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            page_view_get(
+                &world,
+                &format!("/api/archives/test/blobs/{}?vt={token}", world.font_sha),
+                false
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let conn = database::open_or_initialize(&world.archive_path).unwrap();
+        let collection =
+            database::create_collection(&conn, "public", "public", ROLE_GUEST, false).unwrap();
+        let site_id: i64 = conn
+            .query_row(
+                "SELECT id FROM archived_entries WHERE entry_uid = ?1",
+                [&world.site],
+                |row| row.get(0),
+            )
+            .unwrap();
+        database::add_entry_to_collection(&conn, collection.id, site_id, ROLE_GUEST).unwrap();
+        let (_, body) = page_view_issue_anonymous(&world).await;
+        assert!(body.contains("archivr:page"));
+        let anonymous = world
+            .state
+            .view_tokens
+            .lock()
+            .iter()
+            .find(|(_, value)| value.user_uid.is_none())
+            .map(|(key, _)| key.clone())
+            .unwrap();
+        let path = format!("/api/archives/test/blobs/{}?vt={anonymous}", world.font_sha);
+        assert_eq!(
+            page_view_get(&world, &path, false).await.status(),
+            StatusCode::OK
+        );
+        conn.execute(
+            "UPDATE collections SET requires_auth = 1 WHERE id = ?1",
+            [collection.id],
+        )
+        .unwrap();
+        assert_eq!(
+            page_view_get(&world, &path, false).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            page_view_get(
+                &world,
+                &format!(
+                    "/api/archives/test/entries/{}/artifacts/0?vt={anonymous}",
+                    world.b
+                ),
+                false
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    async fn page_view_issue_anonymous(world: &PageViewWorld) -> (StatusCode, String) {
+        let response = page_view_get(
+            world,
+            &format!("/api/archives/test/entries/{}/artifacts/0", world.a),
+            false,
+        )
+        .await;
+        let status = response.status();
+        assert_eq!(status, StatusCode::OK);
+        (status, page_view_body(response).await)
     }
 }

@@ -28,6 +28,11 @@ its in-scope links are archived breadth-first as children of one `web`/`site` co
 unmodified and `serve_artifact` rewrites their links at serve time. Instance defaults are the `crawl_*` columns of
 `instance_settings`.
 
+Archived web pages keep their scripts and run them only in an opaque-origin sandbox: `serve_artifact` serves
+`web`/`page` HTML in page mode (`page_view.rs`) with a `sandbox` CSP and view-token (`vt`) URLs for blobs and crawl
+links. Never serve archived HTML with `allow-same-origin` together with scripts, and never relax the artifact or blob
+CSP without that sandbox.
+
 Pasted text takes a much shorter path: `perform_text_capture()` (`capture.rs`) skips source detection
 and every downloader shell-out — `downloader/text.rs` stages the body under `temp/`, hashes it, and the
 blob lands in `raw/` like any other artifact. Entrypoint is

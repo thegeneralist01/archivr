@@ -10,6 +10,7 @@ pub mod downloader;
 pub(crate) mod env_config;
 pub mod export;
 pub mod hash;
+pub mod page_view;
 pub(crate) mod process;
 pub mod subtitles;
 pub mod summarizer;

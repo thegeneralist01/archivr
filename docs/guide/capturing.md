@@ -190,6 +190,16 @@ copies inside the preview; every other link opens the live site in a new tab.
 - **CLI:** `archivr archive --crawl [--crawl-depth N] [--crawl-max-pages N] [--crawl-scope prefix|host]
   [--ignore-robots] [--crawl-no-files] [--crawl-max-file-mib N] <url>`.
 
+### What an archived page keeps
+
+Web page snapshots keep the page's own scripts, fonts, embedded frames (for example WordPress post cards), content
+that is only shown at other screen widths or after a click (menus, search boxes, dialogs), and its videos and audio
+(up to 512 MiB per file and 2 GiB per page; larger media keeps its live URL). When you view a page, its scripts run in
+an isolated sandbox: menus, toggles, copy buttons and players work, but the page cannot reach your archivr session,
+and anything it would load from the network at view time (search results, comments, analytics) is blocked. Untick
+**Scripts** in the preview toolbar to see the static snapshot exactly as it was captured. Reader-mode and Freedium
+captures stay static.
+
 ### Text notes
 
 Not every capture has a URL. **Add text** in the capture dialog takes a title and a body and turns them into a

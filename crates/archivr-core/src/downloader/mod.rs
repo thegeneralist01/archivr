@@ -5,6 +5,7 @@ pub mod http;
 pub mod js_runtime;
 pub mod local;
 pub mod metadata;
+pub mod page_media;
 pub mod singlefile;
 pub mod store;
 pub mod text;

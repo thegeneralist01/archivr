@@ -190,7 +190,7 @@ pub fn export_entries(
         .map(|s| model::load_entry(&conn, &paths.store_path, s, options.caller_bits, 0))
         .collect::<Result<Vec<_>>>()?;
     for entry in &mut entries {
-        localize_page_fonts(entry, &wpath)?;
+        localize_page_assets(entry, &wpath)?;
     }
 
     // 6. Generate posters when format requires them.
@@ -212,30 +212,34 @@ pub fn export_entries(
     })
 }
 
-/// Rewrite extracted-font API URLs in an export copy of each captured page.
-/// The page and its fonts are both placed directly under `assets/` in the ZIP.
-fn localize_page_fonts(entry: &mut model::ExportEntry, work_dir: &Path) -> Result<()> {
-    static FONT_URL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"url\(/api/archives/[^/)\s]+/blobs/([0-9a-f]{64})\)").unwrap()
+/// Rewrite page-asset API URLs in an export copy of each captured page.
+/// The page and its fonts/media are placed directly under `assets/` in the ZIP.
+fn localize_page_assets(entry: &mut model::ExportEntry, work_dir: &Path) -> Result<()> {
+    static PAGE_ASSET_URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?P<open>url\(|["'])/api/archives/[^/)"'\s]+/blobs/(?P<hash>[0-9a-f]{64})(?:\?vt=[^"'()\s]*)?(?P<close>\)|["'])"#,
+        )
+        .unwrap()
     });
 
     match &mut entry.body {
-        model::ExportBody::Page(page) if !entry.fonts.is_empty() => {
-            let font_names: HashMap<String, String> = entry
-                .fonts
+        model::ExportBody::Page(page) if !entry.page_assets.is_empty() => {
+            let asset_names: HashMap<String, String> = entry
+                .page_assets
                 .iter()
-                .filter_map(|font| {
-                    let (hash, _) = font.name.rsplit_once('.')?;
+                .filter_map(|asset| {
+                    let (hash, _) = asset.name.rsplit_once('.')?;
                     (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-                        .then(|| (hash.to_ascii_lowercase(), font.name.clone()))
+                        .then(|| (hash.to_ascii_lowercase(), asset.name.clone()))
                 })
                 .collect();
             let original = fs::read_to_string(&page.source)
                 .with_context(|| format!("failed to read page: {}", page.source.display()))?;
-            let rewritten = FONT_URL.replace_all(&original, |caps: &regex::Captures| {
-                font_names
-                    .get(&caps[1])
-                    .map_or_else(|| caps[0].to_string(), |name| format!("url(./{name})"))
+            let rewritten = PAGE_ASSET_URL.replace_all(&original, |caps: &regex::Captures| {
+                asset_names.get(&caps["hash"]).map_or_else(
+                    || caps[0].to_string(),
+                    |name| format!("{}./{name}{}", &caps["open"], &caps["close"]),
+                )
             });
             if rewritten != original {
                 let localized_name = format!(
@@ -256,7 +260,7 @@ fn localize_page_fonts(entry: &mut model::ExportEntry, work_dir: &Path) -> Resul
         }
         model::ExportBody::Container(children) => {
             for child in children {
-                localize_page_fonts(child, work_dir)?;
+                localize_page_assets(child, work_dir)?;
             }
         }
         _ => {}
@@ -583,8 +587,8 @@ fn collect_entry_assets(
     for sub in &entry.subtitles {
         out.push(sub.clone());
     }
-    for font in &entry.fonts {
-        out.push(font.clone());
+    for asset in &entry.page_assets {
+        out.push(asset.clone());
     }
     out
 }
@@ -675,8 +679,8 @@ fn collect_entry_assets_into(
     for sub in &entry.subtitles {
         out.push(sub.clone());
     }
-    for font in &entry.fonts {
-        out.push(font.clone());
+    for asset in &entry.page_assets {
+        out.push(asset.clone());
     }
 }
 
@@ -1235,6 +1239,94 @@ mod tests {
         let archived_page =
             std::fs::read_to_string(ctx.paths.store_path.join("raw").join(page_name)).unwrap();
         assert_eq!(archived_page, captured);
+    }
+
+    #[test]
+    fn page_media_is_localized_in_page_exports() {
+        let ctx = TestCtx::new();
+        let (uid, page_name, font_name, captured) = ctx.add_page_with_extracted_font();
+        let media = "ARCHIVED VIDEO";
+        let hash = crate::hash::hash_bytes(media.as_bytes());
+        let media_name = format!("{hash}.mp4");
+        let media_url = format!("/api/archives/test-archive/blobs/{hash}");
+        let font_url = format!(
+            "/api/archives/test-archive/blobs/{}",
+            font_name.trim_end_matches(".woff2"),
+        );
+        let captured = format!(
+            "{}<video src=\"{media_url}?vt=view-token\"></video><audio src='{media_url}'></audio>",
+            captured.replace(&font_url, &format!("{font_url}?vt=font-token")),
+        );
+        let page_path = ctx.paths.store_path.join("raw").join(page_name);
+        std::fs::write(&page_path, &captured).unwrap();
+        std::fs::write(ctx.paths.store_path.join("raw").join(&media_name), media).unwrap();
+        let conn = ctx.conn();
+        let entry_id: i64 = conn
+            .query_row(
+                "SELECT id FROM archived_entries WHERE entry_uid = ?1",
+                [&uid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        database::add_entry_artifact(
+            &conn,
+            &database::NewArtifact {
+                entry_id,
+                artifact_role: "page_media".to_string(),
+                storage_area: "raw".to_string(),
+                relpath: format!("raw/{media_name}"),
+                blob_id: None,
+                logical_path: None,
+                metadata_json: None,
+            },
+        )
+        .unwrap();
+        let localized = captured
+            .replace(
+                &format!("{media_url}?vt=view-token"),
+                &format!("./{media_name}"),
+            )
+            .replace(&media_url, &format!("./{media_name}"))
+            .replace(
+                &format!("{font_url}?vt=font-token"),
+                &format!("./{font_name}"),
+            );
+        let localized_name = format!("{}.html", crate::hash::hash_bytes(localized.as_bytes()));
+        let other_uid = ctx.add_text_entry("Other", "text");
+
+        for format in [ExportFormat::Html, ExportFormat::Markdown] {
+            for layout in [ExportLayout::Together, ExportLayout::Separate] {
+                let opts = ExportOptions {
+                    format,
+                    layout,
+                    include_credit: false,
+                    caller_bits: u32::MAX,
+                };
+                let uids = if layout == ExportLayout::Separate {
+                    vec![uid.clone(), other_uid.clone()]
+                } else {
+                    vec![uid.clone()]
+                };
+                let export = export_entries(&ctx.paths, &uids, &opts).unwrap();
+                let (file, _, _, _) = export.open().unwrap();
+                assert_eq!(
+                    read_zip_entry(
+                        file.try_clone().unwrap(),
+                        &format!("assets/{localized_name}")
+                    ),
+                    localized,
+                );
+                assert_eq!(
+                    read_zip_entry(file.try_clone().unwrap(), &format!("assets/{media_name}")),
+                    media,
+                );
+                assert_eq!(
+                    read_zip_entry(file, &format!("assets/{font_name}")),
+                    "WOFF2FAKEDATA",
+                );
+            }
+        }
+        assert_eq!(std::fs::read_to_string(page_path).unwrap(), captured);
     }
 
     #[test]

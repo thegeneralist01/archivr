@@ -999,6 +999,7 @@ pub(crate) struct StagedWebPage {
     /// Page title, with the Freedium suffix already stripped.
     pub title: Option<String>,
     pub fonts: Vec<downloader::font_extractor::ExtractedFont>,
+    pub media: Vec<downloader::page_media::ArchivedMedia>,
     /// `(hash, extension)` of the favicon staged next to the HTML.
     pub favicon: Option<(String, String)>,
     pub ublock_skipped: bool,
@@ -1007,7 +1008,7 @@ pub(crate) struct StagedWebPage {
 }
 
 /// Runs SingleFile and the post-processing every web-page capture shares
-/// (font extraction when `archive_id` is known, title extraction). Removes
+/// (font/media archiving when `archive_id` is known, title extraction). Removes
 /// `temp/<timestamp>` on failure.
 pub(crate) fn stage_web_page(
     store_path: &Path,
@@ -1052,25 +1053,54 @@ fn stage_web_page_inner(
     // Font extraction: rewrite the HTML in-place before hashing.
     // Only runs when archive_id is known (server context). CLI passes
     // None and keeps fonts embedded — no behaviour change for CLI.
-    let (html_hash, byte_size, fonts, html_title) = if let Some(aid) = archive_id {
+    let (fonts, html_title) = if let Some(aid) = archive_id {
         let content = fs::read_to_string(&temp_html)
             .with_context(|| format!("failed to read {}", temp_html.display()))?;
         let (rewritten, fonts) =
-            downloader::font_extractor::extract_and_rewrite(&content, store_path, aid)
-                .unwrap_or_else(|_| (content.clone(), vec![])); // non-fatal
+            match downloader::font_extractor::extract_and_rewrite(&content, store_path, aid) {
+                Ok(extracted) => extracted,
+                Err(e) => {
+                    eprintln!(
+                        "warn: failed to extract page fonts for {}: {e:#}",
+                        fetch.url
+                    );
+                    (content, vec![])
+                }
+            };
         // Extract from the rewritten snapshot that will be stored.
         let title = downloader::singlefile::extract_html_title_str(&rewritten);
         fs::write(&temp_html, rewritten.as_bytes())
             .with_context(|| "failed to write rewritten HTML")?;
-        let size = rewritten.len() as i64;
-        let new_hash = crate::hash::hash_bytes(rewritten.as_bytes());
-        (new_hash, size, fonts, title)
+        (fonts, title)
     } else {
-        let size = fs::metadata(&temp_html)
-            .with_context(|| format!("failed to stat {}", temp_html.display()))?
-            .len() as i64;
-        (result.html_hash.clone(), size, vec![], result.title.clone())
+        (vec![], result.title)
     };
+    let media_result = if let Some(aid) = archive_id {
+        downloader::page_media::archive_page_media(
+            &temp_html,
+            store_path,
+            aid,
+            timestamp,
+            fetch.cookies,
+        )
+    } else {
+        downloader::page_media::restore_live_page_media(&temp_html).map(|()| vec![])
+    };
+    let media = match media_result {
+        Ok(media) => media,
+        Err(e) => {
+            eprintln!(
+                "warn: failed to archive page media for {}: {e:#}",
+                fetch.url
+            );
+            vec![]
+        }
+    };
+    // Media rewriting must finish before measuring the primary HTML blob.
+    let html_hash = crate::hash::hash_file(&temp_html)?;
+    let byte_size = fs::metadata(&temp_html)
+        .with_context(|| format!("failed to stat {}", temp_html.display()))?
+        .len() as i64;
 
     // Strip mirror branding from the title when fetched via Freedium.
     let title = if fetch.freedium {
@@ -1091,6 +1121,7 @@ fn stage_web_page_inner(
         byte_size,
         title,
         fonts,
+        media,
         favicon: result.favicon_hash.zip(result.favicon_ext),
         ublock_skipped: result.ublock_skipped,
         cookie_ext_skipped: result.cookie_ext_skipped,
@@ -1099,7 +1130,7 @@ fn stage_web_page_inner(
 }
 
 /// Moves a staged page into `raw/` and records its entry with the favicon
-/// and font artifacts. Always removes the staging directory. Returns the
+/// and font/media artifacts. Always removes the staging directory. Returns the
 /// entry and the favicon's `(relpath, blob_id)` when one was stored.
 pub(crate) fn record_web_page(
     conn: &rusqlite::Connection,
@@ -1207,7 +1238,31 @@ pub(crate) fn record_web_page(
         }
     }
 
-    // 7. Store how many bytes this entry gets "for free" from earlier entries.
+    // 7. Register archived page media so blob access follows entry visibility.
+    for media in staged.media {
+        let media_blob = database::BlobRecord {
+            sha256: media.sha256,
+            byte_size: media.byte_size,
+            mime_type: media.mime_type,
+            extension: extension_without_dot(&media.ext),
+            raw_relpath: media.raw_relpath.clone(),
+        };
+        let blob_id = database::upsert_blob(conn, &media_blob)?;
+        database::add_entry_artifact(
+            conn,
+            &database::NewArtifact {
+                entry_id: entry.id,
+                artifact_role: "page_media".to_string(),
+                storage_area: "raw".to_string(),
+                relpath: media.raw_relpath,
+                blob_id: Some(blob_id),
+                logical_path: None,
+                metadata_json: None,
+            },
+        )?;
+    }
+
+    // 8. Store how many bytes this entry gets "for free" from earlier entries.
     database::refresh_entry_cached_bytes(conn, entry.id)?;
     Ok((entry, favicon_info))
 }
@@ -2692,6 +2747,7 @@ fn mime_for_font_ext(ext: &str) -> Option<String> {
         ".woff" => Some("font/woff".to_string()),
         ".ttf" => Some("font/ttf".to_string()),
         ".otf" => Some("font/otf".to_string()),
+        ".eot" => Some("application/vnd.ms-fontobject".to_string()),
         _ => None,
     }
 }
@@ -4427,6 +4483,113 @@ mod tests {
         assert_eq!(config.ublock_enabled, None);
         assert_eq!(config.cookie_ext_enabled, None);
         assert_eq!(config.modal_closer_enabled, None);
+    }
+
+    #[test]
+    fn webpage_records_media_and_eot_font_as_entry_blobs() {
+        use base64::Engine as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            archive::initialize_archive(dir.path(), &dir.path().join("store"), "page", false)
+                .unwrap();
+        let conn = database::open_or_initialize(&paths.archive_path).unwrap();
+        let user_id = database::ensure_default_user(&conn).unwrap();
+        let run = database::create_archive_run(&conn, user_id, 1).unwrap();
+        let locator = "https://example.com/page";
+        let item =
+            database::create_archive_run_item(&conn, run.id, None, 0, locator, None, "web", "page")
+                .unwrap();
+        let timestamp = "page-media-record";
+        let temp_dir = paths.store_path.join("temp").join(timestamp);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let media_bytes = b"archived audio";
+        let sha256 = crate::hash::hash_bytes(media_bytes);
+        let raw_relpath = format!("raw/{}/{}/{sha256}.mp3", &sha256[..1], &sha256[1..2]);
+        let raw_file = paths.store_path.join(&raw_relpath);
+        fs::create_dir_all(raw_file.parent().unwrap()).unwrap();
+        fs::write(&raw_file, media_bytes).unwrap();
+        let font_data = base64::engine::general_purpose::STANDARD.encode(b"EOT font");
+        let html = format!(
+            "<title>Media page</title><style>@font-face{{src:url(data:application/vnd.ms-fontobject;base64,{font_data})}}</style><audio src=\"/api/archives/archive/blobs/{sha256}\"></audio>"
+        );
+        let (html, fonts) =
+            downloader::font_extractor::extract_and_rewrite(&html, &paths.store_path, "archive")
+                .unwrap();
+        let temp_html = temp_dir.join(format!("{timestamp}.html"));
+        fs::write(&temp_html, &html).unwrap();
+        let staged = StagedWebPage {
+            timestamp: timestamp.to_string(),
+            temp_html,
+            html_hash: crate::hash::hash_bytes(html.as_bytes()),
+            byte_size: html.len() as i64,
+            title: Some("Media page".to_string()),
+            fonts,
+            media: vec![downloader::page_media::ArchivedMedia {
+                sha256: sha256.clone(),
+                ext: ".mp3".to_string(),
+                byte_size: media_bytes.len() as i64,
+                raw_relpath: raw_relpath.clone(),
+                mime_type: Some("audio/mpeg".to_string()),
+            }],
+            favicon: None,
+            ublock_skipped: false,
+            cookie_ext_skipped: false,
+            links: None,
+        };
+        let (entry, _) = record_web_page(
+            &conn,
+            &paths.store_path,
+            user_id,
+            &run,
+            &item,
+            locator,
+            locator,
+            staged,
+            None,
+            locator_source_metadata(locator, locator),
+        )
+        .unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT ea.artifact_role, b.mime_type, b.sha256, b.raw_relpath \
+             FROM entry_artifacts ea JOIN blobs b ON b.id = ea.blob_id \
+             WHERE ea.entry_id = ?1 ORDER BY ea.id",
+            )
+            .unwrap();
+        let artifacts = stmt
+            .query_map([entry.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(artifacts.len(), 3);
+        assert_eq!(artifacts[1].0, "font");
+        assert_eq!(
+            artifacts[1].1.as_deref(),
+            Some("application/vnd.ms-fontobject")
+        );
+        assert_eq!(
+            artifacts[2],
+            (
+                "page_media".to_string(),
+                Some("audio/mpeg".to_string()),
+                sha256,
+                raw_relpath,
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(paths.store_path.join(&artifacts[0].3)).unwrap(),
+            html,
+        );
+        assert!(!temp_dir.exists());
     }
 
     #[test]

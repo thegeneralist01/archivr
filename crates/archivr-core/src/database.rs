@@ -3764,6 +3764,55 @@ pub fn caller_can_access_entry(
     )
 }
 
+/// Whether an entry is the view-token scope or belongs directly to that scope.
+pub fn entry_in_scope(conn: &Connection, entry_uid: &str, scope_entry_uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM archived_entries e \
+         JOIN archived_entries scope ON scope.entry_uid = ?2 \
+         WHERE e.entry_uid = ?1 \
+         AND (e.id = scope.id OR e.parent_entry_id = scope.id OR e.root_entry_id = scope.id))",
+        params![entry_uid, scope_entry_uid],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether a blob is referenced by an artifact of the view-token scope or a child.
+pub fn blob_in_entry_scope(conn: &Connection, sha256: &str, scope_entry_uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM blobs b \
+         JOIN entry_artifacts a ON a.blob_id = b.id \
+         JOIN archived_entries e ON e.id = a.entry_id \
+         JOIN archived_entries scope ON scope.entry_uid = ?2 \
+         WHERE b.sha256 = ?1 \
+         AND (e.id = scope.id OR e.parent_entry_id = scope.id OR e.root_entry_id = scope.id))",
+        params![sha256, scope_entry_uid],
+        |row| row.get(0),
+    )?)
+}
+
+/// Anonymous view tokens may only read blobs belonging to a publicly readable
+/// entry inside their scope; guest visibility bits alone do not waive login.
+pub fn blob_in_public_entry_scope(
+    conn: &Connection,
+    sha256: &str,
+    scope_entry_uid: &str,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM blobs b \
+         JOIN entry_artifacts a ON a.blob_id = b.id \
+         JOIN archived_entries e ON e.id = a.entry_id \
+         JOIN archived_entries scope ON scope.entry_uid = ?2 \
+         WHERE b.sha256 = ?1 \
+         AND (e.id = scope.id OR e.parent_entry_id = scope.id OR e.root_entry_id = scope.id) \
+         AND EXISTS (SELECT 1 FROM collection_entries ce \
+                     JOIN collections c ON c.id = ce.collection_id \
+                     WHERE (ce.entry_id = e.id OR ce.entry_id = e.parent_entry_id) \
+                     AND c.requires_auth = 0 AND ce.visibility_bits & 1 != 0))",
+        params![sha256, scope_entry_uid],
+        |row| row.get(0),
+    )?)
+}
+
 /// True when a logged-in caller with `caller_bits` may read the blob `sha256`: ADMIN/OWNER can
 /// read any blob; everyone else needs at least one entry referencing the blob that they can
 /// see (blobs are content-addressed, so one blob can back several entries). A blob no entry

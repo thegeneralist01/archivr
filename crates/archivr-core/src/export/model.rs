@@ -77,8 +77,8 @@ pub(crate) struct ExportEntry {
     pub summary: EntrySummary,
     /// Subtitle `.vtt` and `.srt` assets in track order.
     pub subtitles: Vec<Asset>,
-    /// Fonts extracted from a captured page.
-    pub fonts: Vec<Asset>,
+    /// Fonts and media extracted from a captured page.
+    pub page_assets: Vec<Asset>,
     pub body: ExportBody,
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn load_entry(
             return Ok(ExportEntry {
                 summary,
                 subtitles: vec![],
-                fonts: vec![],
+                page_assets: vec![],
                 body: ExportBody::Empty,
             });
         }
@@ -142,7 +142,7 @@ pub(crate) fn load_entry(
     let mut asset_map: HashMap<String, Asset> = HashMap::new();
     let mut primary_media_artifact: Option<EntryArtifactSummary> = None;
     let mut subtitle_artifacts: Vec<EntryArtifactSummary> = Vec::new();
-    let mut font_artifacts: Vec<EntryArtifactSummary> = Vec::new();
+    let mut page_asset_artifacts: Vec<EntryArtifactSummary> = Vec::new();
     let mut raw_json_artifacts: Vec<EntryArtifactSummary> = Vec::new();
 
     for artifact in &detail.artifacts {
@@ -193,7 +193,7 @@ pub(crate) fn load_entry(
                 }
             }
             "subtitle" => subtitle_artifacts.push(artifact.clone()),
-            "font" => font_artifacts.push(artifact.clone()),
+            "font" | "page_media" => page_asset_artifacts.push(artifact.clone()),
             _ => {} // favicon, etc.
         }
     }
@@ -217,7 +217,7 @@ pub(crate) fn load_entry(
         })
         .collect();
 
-    let fonts: Vec<Asset> = font_artifacts
+    let page_assets: Vec<Asset> = page_asset_artifacts
         .iter()
         .filter_map(|a| {
             archive::resolve_artifact_path(store_path, a)
@@ -227,7 +227,7 @@ pub(crate) fn load_entry(
                     name: file_name_of(&a.relpath),
                 })
                 .map_err(|e| {
-                    eprintln!("warn: export: font not found: {e:#}");
+                    eprintln!("warn: export: page asset not found: {e:#}");
                     e
                 })
                 .ok()
@@ -273,7 +273,7 @@ pub(crate) fn load_entry(
     Ok(ExportEntry {
         summary,
         subtitles,
-        fonts,
+        page_assets,
         body,
     })
 }

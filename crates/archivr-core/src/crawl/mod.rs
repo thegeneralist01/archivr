@@ -987,6 +987,7 @@ mod tests {
                 byte_size: html.len() as i64,
                 title: Some(final_url.clone()),
                 fonts: Vec::new(),
+                media: vec![],
                 favicon: Some((crate::hash::hash_bytes(b"icon"), ".ico".to_string())),
                 ublock_skipped: false,
                 cookie_ext_skipped: false,
