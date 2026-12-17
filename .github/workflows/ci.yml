@@ -231,19 +231,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Upstream Nix: cache-nix-action cannot merge Determinate Nix's store database
+      # (its ValidPaths table has an extra column). Like before, the flake's nixConfig
+      # substituters are not trusted.
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
       # The store cache carries the crane dependency derivation, so PRs that leave
       # Cargo.lock alone skip compiling third-party crates. Only pushes to master
       # save (and purge the previous entry); PRs restore master's latest cache.
       - name: Restore Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'apps/web/bun.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-upstream-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'apps/web/bun.lock') }}
+          restore-prefixes-first-match: nix-upstream-${{ runner.os }}-
           save: ${{ github.event_name == 'push' }}
           purge: ${{ github.event_name == 'push' }}
-          purge-prefixes: nix-${{ runner.os }}-
+          purge-prefixes: nix-upstream-${{ runner.os }}-
           purge-created: 0
           purge-primary-key: never
       - name: Check flake
