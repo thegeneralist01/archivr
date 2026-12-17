@@ -57,9 +57,6 @@ jobs:
               - Cargo.lock
               - crates/**
               - vendor/readability/**
-            web_deps: &web_deps
-              - apps/web/package.json
-              - apps/web/bun.lock
             rust:
               - *ci
               - *rust_inputs
@@ -92,7 +89,8 @@ jobs:
               - .dockerignore
               - vendor/**
               - *rust_inputs
-              - *web_deps
+              # The image's first stage builds the web UI from apps/web.
+              - apps/web/**
             docs:
               - *ci
               - '**/*.md'
@@ -274,7 +272,9 @@ jobs:
           push: false
           tags: archivr-server:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Only master exports layers (13–60 s per run); PRs reuse master's cache and
+          # export nothing, which also keeps PR layers out of the 10 GB cache budget.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
 
   docs:
     name: Docs links
