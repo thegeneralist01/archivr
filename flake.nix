@@ -12,9 +12,16 @@
   };
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+  # Rust builds with a separate, cacheable dependency derivation.
+  inputs.crane.url = "github:ipetkov/crane";
 
   outputs =
-    { nixpkgs, self, ... }:
+    {
+      nixpkgs,
+      crane,
+      self,
+      ...
+    }:
     let
       lib = nixpkgs.lib;
       systems = [
@@ -194,30 +201,30 @@
               ./vendor/readability
             ];
           };
-          cargoLock = {
-            lockFile = ./Cargo.lock;
-          };
-          nativeBuildInputs = [ pkgs.pkg-config ];
+          craneLib = crane.mkLib pkgs;
           # One cargo build for both binaries, so shared dependencies compile once.
           # Tests are skipped here: CI's Rust job runs `cargo test --workspace --locked`
           # and the MCP job runs the end-to-end suite against these binaries.
-          archivr_unwrapped = pkgs.rustPlatform.buildRustPackage {
+          rustArgs = {
             pname = "archivr";
-            inherit
-              version
-              src
-              cargoLock
-              nativeBuildInputs
-              ;
+            inherit version src;
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ pkgs.openssl ];
-            cargoBuildFlags = [
-              "-p"
-              "archivr-cli"
-              "-p"
-              "archivr-server"
-            ];
+            cargoExtraArgs = "--locked -p archivr-cli -p archivr-server";
             doCheck = false;
           };
+          # Third-party crates only: crane swaps our sources for stubs, so this
+          # derivation changes only with Cargo.lock or Cargo.toml dependency edits.
+          # CI keeps it in its Nix store cache; ordinary code changes reuse it.
+          cargoArtifacts = craneLib.buildDepsOnly (
+            rustArgs
+            // {
+              # crane also runs `cargo check` by default; nothing here reuses its output.
+              buildPhaseCargoCommand = "cargo build --profile release ${rustArgs.cargoExtraArgs}";
+            }
+          );
+          archivr_unwrapped = craneLib.buildPackage (rustArgs // { inherit cargoArtifacts; });
           # Same derivation as archivr_unwrapped; only `nix run`'s default binary differs.
           # Plain `//` on purpose: overrideAttrs (lib.addMetaAttrs) would create a second build.
           withMainProgram =
