@@ -198,28 +198,11 @@
             lockFile = ./Cargo.lock;
           };
           nativeBuildInputs = [ pkgs.pkg-config ];
-          archivr_cli_unwrapped = pkgs.rustPlatform.buildRustPackage {
-            pname = "archivr-cli";
-            inherit
-              version
-              src
-              cargoLock
-              nativeBuildInputs
-              ;
-            buildInputs = [ pkgs.openssl ];
-            # The binary is `archivr`, not the pname; `nix run` reads this.
-            meta.mainProgram = "archivr";
-            cargoBuildFlags = [
-              "-p"
-              "archivr-cli"
-            ];
-            cargoTestFlags = [
-              "-p"
-              "archivr-cli"
-            ];
-          };
-          archivr_server_unwrapped = pkgs.rustPlatform.buildRustPackage {
-            pname = "archivr-server";
+          # One cargo build for both binaries, so shared dependencies compile once.
+          # Tests are skipped here: CI's Rust job runs `cargo test --workspace --locked`
+          # and the MCP job runs the end-to-end suite against these binaries.
+          archivr_unwrapped = pkgs.rustPlatform.buildRustPackage {
+            pname = "archivr";
             inherit
               version
               src
@@ -229,13 +212,24 @@
             buildInputs = [ pkgs.openssl ];
             cargoBuildFlags = [
               "-p"
-              "archivr-server"
-            ];
-            cargoTestFlags = [
+              "archivr-cli"
               "-p"
               "archivr-server"
             ];
+            doCheck = false;
           };
+          # Same derivation as archivr_unwrapped; only `nix run`'s default binary differs.
+          # Plain `//` on purpose: overrideAttrs (lib.addMetaAttrs) would create a second build.
+          withMainProgram =
+            name:
+            archivr_unwrapped
+            // {
+              meta = archivr_unwrapped.meta // {
+                mainProgram = name;
+              };
+            };
+          archivr_cli_unwrapped = withMainProgram "archivr";
+          archivr_server_unwrapped = withMainProgram "archivr-server";
           archivr = pkgs.stdenv.mkDerivation {
             pname = "archivr-wrapped";
             version = "0.1.0";
