@@ -12,5 +12,6 @@ date and is not updated afterwards, so file paths inside may predate the monorep
 | 2026-10-06 | [Chrome extension implementation](2026-10-06-chrome-extension-implementation.md) |
 | 2026-10-08 | [Server API extensions for the MCP server](2026-10-08-mcp-api-extensions.md) |
 | 2026-12-13 | [Crawl archiving (recursive same-site capture)](2026-12-13-crawl-archiving.md) |
+| 2026-12-17 | [Archived page fidelity: scripts, hidden content, frames, media, fonts](2026-12-17-archived-page-fidelity.md) |
 
 Write a new record before a large feature. Agent scratch plans belong in the ignored `docs/superpowers/`, not here.

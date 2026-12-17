@@ -175,8 +175,9 @@ const READER_MODE_SCRIPT: &str = concat!(
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-/// Injected at the top of the strip-scripts user-script when modal-closer is enabled.
-/// Bridges to the main JS world via an inline `<script>` element.  Best-effort: strict
+/// Injected at the top of the capture user-script when modal-closer is enabled.
+/// Bridges to the main JS world via an immediately removed inline `<script>` element.
+/// Best-effort: strict
 /// `script-src` CSP can block inline script execution entirely.  SingleFile injects
 /// `--browser-script` files in `worldName: SINGLE_FILE_WORLD_NAME`, so direct
 /// `window.alert = …` assignment would not reach page scripts; the `<script>` bridge
@@ -195,7 +196,8 @@ s.textContent="window.alert=function(){};window.confirm=function(){return true;}
 /// **Pass 1 — main-world `<script>` bridge (best-effort):** calls Bootstrap,
 /// jQuery, jQuery UI, and SweetAlert teardown APIs.  Framework globals live in the
 /// main world and cannot be reached from the isolated world; the bridge gets there
-/// but is blocked by strict `script-src` CSP.
+/// but is blocked by strict `script-src` CSP. Its script element is removed
+/// immediately, even when execution is blocked, so no bridge is archived.
 ///
 /// **Pass 2 — isolated-world direct DOM (always runs, CSP-immune):** Escape-key
 /// dispatch, Angular Material backdrop click, full CSS selector hiding, scroll-lock
@@ -243,6 +245,8 @@ var sels=['.cky-consent-container','.cky-popup-center','.cky-overlay','.cky-moda
 '[class*="dialog"][class*="open"]','[class*="overlay"][class*="visible"]',
 '.interstitial','.interstitial-wrapper','[class*="interstitial"]'];
 sels.forEach(function(sel){try{document.querySelectorAll(sel).forEach(function(el){
+// Controls that open dialogs (e.g. class "share-dialog-open") are not overlays.
+if(el.matches('button,a,input,select,textarea,summary,label,[role="button"],[role="link"]'))return;
 var cs=window.getComputedStyle(el);
 if(cs.display==='none'||cs.visibility==='hidden')return;
 el.style.display='none';el.style.visibility='hidden';el.style.opacity='0';el.style.pointerEvents='none';
@@ -505,8 +509,9 @@ fn save_with(
 
     let out_file = temp_dir.join(format!("{timestamp}.html"));
 
-    // Mandatory user script: strips <script> elements before SingleFile
-    // serialises so JS-applied CSS is captured without broken module imports.
+    // Mandatory user script: eagerly loads lazy content and annotates media.
+    // Preserve page scripts except for reader/Freedium DOM rewrites, where
+    // re-running the original scripts would fight the cleaned-up snapshot.
     // When cookie_ext is active, also resets overflow lockout and removes
     // consent overlays the extension may have missed.
     // When modal_closer is active, dialog overrides are prepended (main-world
@@ -515,6 +520,28 @@ fn save_with(
     // the interval and fires a final main-world pass before serialisation.
     let strip_scripts_path = temp_dir.join("sf-strip-scripts.js");
     let mut strip_scripts = String::new();
+    // Register before page listeners: distinguish the loaded snapshot's original
+    // elements from nodes page scripts generate afterwards, including in frames.
+    strip_scripts.push_str(
+        "var _arInitial=new WeakSet(),_arGeneratedObserver=null;\
+         document.addEventListener('DOMContentLoaded',function(){\
+           var els=document.getElementsByTagName('*');\
+           for(var i=0;i<els.length;i++)_arInitial.add(els[i]);\
+           _arGeneratedObserver=new MutationObserver(function(records){\
+             for(var i=0;i<records.length;i++){\
+               var nodes=records[i].addedNodes;\
+               for(var j=0;j<nodes.length;j++){\
+                 var n=nodes[j];if(n.nodeType!==1)continue;\
+                 if(!_arInitial.has(n))n.setAttribute('data-archivr-gen','');\
+                 var children=n.getElementsByTagName('*');\
+                 for(var k=0;k<children.length;k++)\
+                   if(!_arInitial.has(children[k]))children[k].setAttribute('data-archivr-gen','');\
+               }\
+             }\
+           });\
+           _arGeneratedObserver.observe(document,{childList:true,subtree:true});\
+         },true);",
+    );
     if modal_closer {
         // Must come before dispatchEvent so overrides are installed before any page
         // scripts fire.  Bridges to main world — see MODAL_CLOSER_DIALOG_OVERRIDES.
@@ -530,14 +557,63 @@ fn save_with(
         // interval is live before any page scripts run.
         strip_scripts.push_str(MODAL_CLOSER_POLLING_SETUP);
     }
-    strip_scripts.push_str("addEventListener('single-file-on-before-capture-request',()=>{");
+    // Runs from document start: lazy iframes/images load eagerly, and iframes
+    // sandboxed without allow-same-origin (opaque origin; SingleFile cannot read
+    // their content) are replaced by an unsandboxed clone before they load. The
+    // original sandbox value rides along in data-archivr-sandbox and is restored
+    // in the saved file by `restore_frame_sandboxes`.
+    strip_scripts.push_str(
+        "(function(){function frame(f){\
+           if(f.__archivrFrame)return f;f.__archivrFrame=true;\
+           var sb=f.getAttribute('sandbox');\
+           if(sb!==null&&!/(^|\\s)allow-same-origin(\\s|$)/.test(sb)&&f.parentNode){\
+             var c=f.cloneNode(true);c.__archivrFrame=true;\
+             if(_arInitial.has(f))_arInitial.add(c);\
+             c.setAttribute('data-archivr-sandbox',sb);c.removeAttribute('sandbox');\
+             if(c.hasAttribute('loading'))c.setAttribute('loading','eager');\
+             f.parentNode.replaceChild(c,f);return c;\
+           }\
+           if(f.hasAttribute('loading'))f.setAttribute('loading','eager');return f;\
+         }function scan(root){\
+           if(root.nodeType!==1)return;\
+           if(root.tagName==='IFRAME')frame(root);\
+           else if(root.tagName==='IMG'&&root.hasAttribute('loading'))root.setAttribute('loading','eager');\
+           var fs=root.querySelectorAll('iframe');for(var i=0;i<fs.length;i++)frame(fs[i]);\
+           var is=root.querySelectorAll('img[loading]');\
+           for(var k=0;k<is.length;k++)is[k].setAttribute('loading','eager');\
+         }\
+         new MutationObserver(function(records){\
+           for(var i=0;i<records.length;i++){\
+             var nodes=records[i].addedNodes;\
+             for(var j=0;j<nodes.length;j++)scan(nodes[j]);\
+           }\
+         }).observe(document,{childList:true,subtree:true});\
+         if(document.documentElement)scan(document.documentElement);})();",
+    );
+    strip_scripts.push_str(
+        "addEventListener('single-file-on-before-capture-request',()=>{\
+         if(_arGeneratedObserver)_arGeneratedObserver.disconnect();",
+    );
     if collect_links {
         strip_scripts.push_str(CRAWL_LINK_COLLECTOR);
     }
     strip_scripts.push_str(
-        "document.querySelectorAll('script:not([type=\"application/ld+json\"])')\
-           .forEach(el=>el.remove());",
+        "var _media=document.querySelectorAll('video,audio');\
+         for(var _mi=0;_mi<_media.length;_mi++){\
+           var _mel=_media[_mi],_msource=_mel.querySelector('source[src]');\
+           if(_mel.tagName==='VIDEO'&&!_mel.hasAttribute('poster'))\
+             _mel.setAttribute('data-archivr-no-poster','');\
+           var _msrc=_mel.currentSrc||_mel.src||(_msource&&_msource.src);\
+           if(typeof _msrc==='string'&&/^https?:/i.test(_msrc))\
+             _mel.setAttribute('data-archivr-media-src',_msrc);\
+         }",
     );
+    if reader_mode || freedium_cleanup {
+        strip_scripts.push_str(
+            "document.querySelectorAll('script:not([type=\"application/ld+json\"])')\
+               .forEach(function(el){el.remove();});",
+        );
+    }
     if cookie_ext.is_some() {
         // Reset overflow:hidden that consent modals inject on body/html.
         // Gate on cookie_ext so we never mutate pages where the feature is off.
@@ -794,6 +870,12 @@ fn save_with(
     // page resource cache (resources introduced via DOM manipulation at before-capture
     // time are not tracked). Browser script stamped data-archivr-src on those images.
     inline_archivr_img_srcs(&out_file, url, cookies);
+    if let Err(e) = restore_frame_sandboxes_in_file(&out_file) {
+        eprintln!("warn: restoring iframe sandbox attributes failed for {url}: {e:#}");
+    }
+    if let Err(e) = remove_video_link_overlays_in_file(&out_file) {
+        eprintln!("warn: removing single-file video link overlays failed for {url}: {e:#}");
+    }
     // Before hashing, so the stored snapshot never carries the collector's meta tag.
     let links = if collect_links {
         match take_crawl_links(&out_file) {
@@ -865,6 +947,122 @@ fn take_crawl_links(path: &Path) -> Result<Option<CollectedLinks>> {
     Ok(decoded)
 }
 
+/// Restores the `sandbox` attribute the capture script lifted from opaque-origin
+/// iframes (kept in `data-archivr-sandbox`), replacing the value SingleFile wrote
+/// for captured frames. Recurses into `srcdoc` documents, where nested frames
+/// were handled the same way.
+fn restore_frame_sandboxes_in_file(path: &Path) -> Result<()> {
+    let html = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if !html.contains("data-archivr-sandbox") {
+        return Ok(());
+    }
+    let restored = restore_frame_sandboxes(&html)?;
+    std::fs::write(path, restored.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+fn restore_frame_sandboxes(html: &str) -> Result<String> {
+    lol_html::rewrite_str(
+        html,
+        lol_html::RewriteStrSettings::new().append_element_content_handler(lol_html::element!(
+            "iframe, frame",
+            |el| {
+                if let Some(original) = el.get_attribute("data-archivr-sandbox") {
+                    el.remove_attribute("data-archivr-sandbox");
+                    el.set_attribute(
+                        "sandbox",
+                        &html_attr_decode(&original).replace('&', "&amp;"),
+                    )?;
+                }
+                if let Some(srcdoc) = el.get_attribute("srcdoc") {
+                    let inner = html_attr_decode(&srcdoc);
+                    if inner.contains("data-archivr-sandbox") {
+                        let restored = restore_frame_sandboxes(&inner)?;
+                        el.set_attribute("srcdoc", &restored.replace('&', "&amp;"))?;
+                    }
+                }
+                Ok(())
+            }
+        )),
+    )
+    .context("failed to parse saved HTML for iframe sandboxes")
+}
+
+/// Removes SingleFile's video download icons and their parent positioning,
+/// including in captured iframe documents. These are capture UI, not page UI.
+fn remove_video_link_overlays_in_file(path: &Path) -> Result<()> {
+    let html = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if !has_video_link_artifacts(&html) {
+        return Ok(());
+    }
+    let rewritten = remove_video_link_overlays(&html)?;
+    std::fs::write(path, rewritten.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+fn has_video_link_artifacts(html: &str) -> bool {
+    html.contains("z-index:2147483647!important") || html.contains("position:relative!important")
+}
+
+fn remove_video_link_overlays(html: &str) -> Result<String> {
+    lol_html::rewrite_str(
+        html,
+        lol_html::RewriteStrSettings::new()
+            // This full prefix is specific to SingleFile's insertVideoLinks;
+            // ordinary page-authored absolute-positioned links do not match.
+            .append_element_content_handler(lol_html::element!(
+                r#"a[style^="z-index:2147483647!important;position:absolute!important;top:8px!important;left:8px!important;width:16px!important"]"#,
+                |el| {
+                    el.remove();
+                    Ok(())
+                }
+            ))
+            .append_element_content_handler(lol_html::element!("[style]", |el| {
+                // Source offsets refer to the unmodified input, so lookahead
+                // excludes comments, text and intervening elements, not just
+                // preceding siblings selected by the parsed DOM.
+                let following = html[el.source_location().bytes().end..]
+                    .trim_start_matches([' ', '\t', '\n', '\r', '\u{000c}']);
+                if !following.get(..6).is_some_and(|tag| tag.eq_ignore_ascii_case("<video"))
+                    || !matches!(
+                        following.as_bytes().get(6),
+                        Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+                    )
+                {
+                    return Ok(());
+                }
+                let style = html_attr_decode(&el.get_attribute("style").unwrap_or_default());
+                if !style.split(';').any(|part| part.trim() == "position:relative!important") {
+                    return Ok(());
+                }
+                let remaining = style.split(';')
+                    .filter(|part| part.trim() != "position:relative!important")
+                    .collect::<Vec<_>>()
+                    .join(";");
+                let remaining = remaining.trim().trim_matches(';').trim();
+                if remaining.is_empty() {
+                    el.remove_attribute("style");
+                } else {
+                    el.set_attribute("style", &remaining.replace('&', "&amp;"))?;
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(lol_html::element!("iframe, frame", |el| {
+                if let Some(srcdoc) = el.get_attribute("srcdoc") {
+                    let inner = html_attr_decode(&srcdoc);
+                    if has_video_link_artifacts(&inner) {
+                        let rewritten = remove_video_link_overlays(&inner)?;
+                        el.set_attribute("srcdoc", &rewritten.replace('&', "&amp;"))?;
+                    }
+                }
+                Ok(())
+            })),
+    )
+    .context("failed to parse saved HTML for single-file video links")
+}
+
 /// Builds the single-file command that launches and manages Chrome itself.
 fn single_file_standalone_cmd(
     url: &str,
@@ -898,6 +1096,8 @@ fn base_single_file_cmd(
         .arg("--browser-wait-delay=2000")
         .arg("--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36")
         .arg("--remove-unused-styles=false")
+        .arg("--remove-hidden-elements=false")
+        .arg("--load-deferred-images-before-frames=true")
         .arg("--remove-alternative-medias=false")
         .arg("--block-scripts=false")
         .arg("--remove-unused-fonts=false")
@@ -1624,6 +1824,118 @@ mod tests {
         let enabled = "0";
         let is_disabled = enabled.eq_ignore_ascii_case("false") || enabled == "0";
         assert!(is_disabled);
+    }
+
+    #[test]
+    fn restore_frame_sandboxes_puts_back_original_value() {
+        let html = r#"<html><body><iframe data-archivr-sandbox="allow-scripts" sandbox="allow-popups allow-scripts allow-same-origin" srcdoc="<p>x</p>"></iframe><iframe src="https://e.com/"></iframe></body></html>"#;
+        let out = restore_frame_sandboxes(html).unwrap();
+        assert!(out.contains(r#"sandbox="allow-scripts""#), "{out}");
+        assert!(!out.contains("data-archivr-sandbox"), "{out}");
+        assert!(!out.contains("allow-same-origin"), "{out}");
+        assert!(
+            out.contains(r#"<iframe src="https://e.com/"></iframe>"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn restore_frame_sandboxes_recurses_into_srcdoc() {
+        let html = r#"<iframe srcdoc="<iframe data-archivr-sandbox=&quot;allow-scripts&quot; sandbox=&quot;allow-popups&quot; srcdoc=&quot;a &amp;amp; b&quot;></iframe>"></iframe>"#;
+        let out = restore_frame_sandboxes(html).unwrap();
+        let srcdoc_start = out.find("srcdoc=\"").unwrap() + 8;
+        let srcdoc = &out[srcdoc_start..out.rfind("\"></iframe>").unwrap()];
+        let inner = html_attr_decode(srcdoc);
+        assert!(inner.contains(r#"sandbox="allow-scripts""#), "{inner}");
+        assert!(!inner.contains("data-archivr-sandbox"), "{inner}");
+        // The grandchild srcdoc text survives one decode/encode round trip.
+        assert!(inner.contains(r#"srcdoc="a &amp; b""#), "{inner}");
+    }
+
+    fn singlefile_video_overlay() -> &'static str {
+        r#"<a href="https://example.com/movie.mp4" target="_blank" style="z-index:2147483647!important;position:absolute!important;top:8px!important;left:8px!important;width:16px!important;height:16px!important;min-width:16px!important;min-height:16px!important;max-width:16px!important;max-height:16px!important"><img src="data:image/png;base64,AAAA" style="width:16px!important;height:16px!important"></a>"#
+    }
+
+    #[test]
+    fn video_link_overlays_removed_and_parent_position_cleaned() {
+        let html = format!(
+            "<figure class=\"wp-block-video\" style=\"position:relative!important\">\
+             <video src=\"https://example.com/movie.mp4\"></video>{}</figure>",
+            singlefile_video_overlay()
+        );
+        let out = remove_video_link_overlays(&html).unwrap();
+        assert!(!out.contains("<a "), "{out}");
+        assert!(!out.contains("<img"), "{out}");
+        assert!(!out.contains("style="), "{out}");
+        assert!(out.contains(r#"class="wp-block-video""#), "{out}");
+        assert!(
+            out.contains(r#"<video src="https://example.com/movie.mp4"></video>"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn video_link_overlays_keep_page_authored_absolute_links() {
+        let html = r#"<a href="https://example.com/movie.mp4" target="_blank" style="position:absolute!important;top:8px!important;left:8px!important;width:16px!important"><img src="icon.png"></a>"#;
+        assert_eq!(remove_video_link_overlays(html).unwrap(), html);
+    }
+
+    #[test]
+    fn video_link_overlays_preserve_other_parent_styles() {
+        let html = "<figure style=\"width:640px;position:relative!important;background:black;\"> \n\t<video></video></figure>";
+        let out = remove_video_link_overlays(html).unwrap();
+        assert!(!out.contains("position:relative!important"), "{out}");
+        assert!(out.contains("width:640px"), "{out}");
+        assert!(out.contains("background:black"), "{out}");
+        assert!(!out.contains(";;"), "{out}");
+    }
+
+    #[test]
+    fn video_link_overlays_leave_non_immediate_video_parent_unchanged() {
+        for child in [
+            "<!-- caption -->",
+            "<span>caption</span>",
+            "caption",
+            "<videoplayer></videoplayer>",
+        ] {
+            let html = format!(
+                "<figure style=\"position:relative!important\">{child}<video></video></figure>"
+            );
+            assert_eq!(remove_video_link_overlays(&html).unwrap(), html);
+        }
+    }
+
+    #[test]
+    fn video_link_overlays_recurse_into_nested_srcdoc() {
+        fn encode_attr(value: &str) -> String {
+            value.replace('&', "&amp;").replace('"', "&quot;")
+        }
+        fn srcdoc(html: &str) -> String {
+            let mut value = None;
+            lol_html::rewrite_str(
+                html,
+                lol_html::RewriteStrSettings::new().append_element_content_handler(
+                    lol_html::element!("iframe", |el| {
+                        value = el.get_attribute("srcdoc");
+                        Ok(())
+                    }),
+                ),
+            )
+            .unwrap();
+            html_attr_decode(&value.unwrap())
+        }
+        let inner = format!(
+            "<figure style=\"color:red;position:relative!important\"><video src=\"https://example.com/movie.mp4?a=1&amp;b=2\"></video>{}</figure>",
+            singlefile_video_overlay()
+        );
+        let middle = format!("<iframe srcdoc=\"{}\"></iframe>", encode_attr(&inner));
+        let html = format!("<iframe srcdoc=\"{}\"></iframe>", encode_attr(&middle));
+        let out = remove_video_link_overlays(&html).unwrap();
+        let inner = srcdoc(&srcdoc(&out));
+        assert!(!inner.contains("<a "), "{inner}");
+        assert!(!inner.contains("position:relative!important"), "{inner}");
+        assert!(inner.contains("color:red"), "{inner}");
+        assert!(inner.contains("movie.mp4?a=1&amp;b=2"), "{inner}");
     }
 
     #[test]
