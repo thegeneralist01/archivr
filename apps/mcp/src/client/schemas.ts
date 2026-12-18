@@ -98,6 +98,7 @@ export const EntrySummaryRecordSchema = looseObject({
 /** GET /api/archives/:id/entries/:uid */
 export const EntryDetailSchema = looseObject({
   summary: EntrySummarySchema,
+  note: nullableString.optional(),
   structured_root_relpath: z.string(),
   source_metadata_json: z.string(),
   display_metadata_json: nullableString,
@@ -105,6 +106,9 @@ export const EntryDetailSchema = looseObject({
   latest_summary: EntrySummaryRecordSchema.nullable(),
   summary_attempt: EntrySummaryRecordSchema.nullable(),
 });
+
+/** PUT .../entries/:uid/note */
+export const EntryNoteResponseSchema = looseObject({ note: nullableString });
 
 /** GET .../entries/:uid/summary. `attempt` is omitted for guests. */
 export const EntrySummaryResponseSchema = looseObject({

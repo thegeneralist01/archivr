@@ -94,11 +94,11 @@ Two further restrictions apply:
 
 ## Tool catalogue
 
-There are 70 tools in total. 64 are registered by default and the 6 `credentials` tools are opt-in.
+There are 71 tools in total. 65 are registered by default and the 6 `credentials` tools are opt-in.
 
 Columns: **Role** is the minimum role for the tool to be shown. The server still enforces it. **Class** is `read`, `write` or `destructive`. `open-world` means the tool makes outbound requests to arbitrary URLs or to a configured LLM provider. Destructive tools require a literal `confirm: true` argument and refuse the call without it.
 
-### Core (13 tools, default on)
+### Core (14 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
@@ -107,9 +107,10 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `capture_options` | user | read | Show capture defaults and which helpers are available (ad-blocker, cookie-banner and modal-closer settings, browser extensions). |
 | `list_entries` | user | read | List archived root entries as compact rows, newest first. |
 | `search_entries` | user | read | Search entries with free text and prefix filters (`source:`, `type:`, `url:`, `title:`, `after:`, `before:`, `tag:`). |
-| `get_entry` | user | read | Get one entry; `include` adds tags, collections, summary, metadata or artifacts. |
+| `get_entry` | user | read | Get one entry, including its `note` (null if absent); `include` adds tags, collections, summary, metadata or artifacts. |
 | `list_entry_children` | user | read | List a container entry's direct children (playlist videos, thread posts) in display order, paged. |
 | `rename_entry` | user | write | Set an entry's title. |
+| `set_entry_note` | user | write | Set an entry's `note` (max 4000 Unicode characters after trimming); null or blank clears it. |
 | `reorder_children` | user | write | Set the display order of a parent entry's direct children. |
 | `delete_entry` | user | destructive | Permanently delete an entry with its child entries and its tag and collection links. |
 | `get_artifact` | user | read | Read an archived file by `entry_uid` and `artifact_index` (or blob sha256), with HTTP Range support. |
@@ -120,9 +121,9 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
-| `capture_url` | user | write, open-world | Archive a URL (web pages, tweets, YouTube, Reddit, Instagram, TikTok and more), optionally crawling linked same-site pages and files as a site snapshot. |
-| `capture_text` | user | write | Archive text as a new entry with the given title (max 2 MiB). |
-| `capture_file` | user | write | Upload a file from the directories in `ARCHIVR_MCP_UPLOAD_ROOTS` and archive it. |
+| `capture_url` | user | write, open-world | Archive a URL (web pages, tweets, YouTube, Reddit, Instagram, TikTok and more), optionally crawling linked same-site pages and files as a site snapshot. Accepts an optional `note`. |
+| `capture_text` | user | write | Archive text as a new entry with the given title (max 2 MiB). Accepts an optional `note`. |
+| `capture_file` | user | write | Upload a file from the directories in `ARCHIVR_MCP_UPLOAD_ROOTS` and archive it. Accepts an optional `note`. |
 | `probe_url` | user | read, open-world | Run yt-dlp against a URL to list the video qualities before capturing. |
 | `probe_playlist` | user | read, open-world | List the items of a YouTube playlist or channel, YouTube Music playlist, or Spotify album or playlist. |
 | `generate_text_title` | user | read, open-world | Ask a server-configured LLM to suggest a title for a text body (max 2 MiB). |
@@ -136,6 +137,8 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `write_summary` | user | write | Save an agent-written summary (tldr, summary, tags) as the entry's current summary; earlier summaries are kept. |
 | `generate_thread_title` | user | write, open-world | Name an X (Twitter) thread entry with an LLM and save it as the entry title (overwrites the current title). |
 | `list_transcription_engines` | user | read | List the local speech-to-text engines enabled on the server. |
+
+Capture notes explain why something is being archived or which part matters. They are stored with the entry and used as context for summaries and classification. Notes are trimmed, limited to 4000 Unicode characters and omitted from capture requests when blank. For playlists, channels and crawls, the note belongs to the top-level container. `get_entry` returns it as `note`; its untrusted-content warning is a separate `archived_data_notice` field.
 
 ### Organize (14 tools, default on)
 

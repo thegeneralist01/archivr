@@ -14,6 +14,7 @@ a{color:var(--link);text-decoration-thickness:1px;text-underline-offset:2px}
 .ax-title{margin:0;font:600 38px/1.12 var(--display);letter-spacing:.005em}
 h2.ax-title{font-size:30px}h3.ax-title{font-size:23px}
 .ax-meta{margin:12px 0 0;font:13px/1.5 var(--sans);color:var(--muted)}.ax-meta a{color:inherit}
+.ax-note{margin:14px 0 0;padding:8px 14px;border-left:2px solid var(--accent);font:15px/1.55 var(--serif);color:var(--ink)}
 .ax-masthead{padding-bottom:22px;margin-bottom:28px;border-bottom:1px solid var(--line)}
 .ax-entry+.ax-entry{margin-top:72px;padding-top:56px;border-top:1px solid var(--line)}
 .ax-collection{margin-bottom:56px}.ax-toc{margin:20px 0 0;padding-left:1.2em;font-size:16px}.ax-toc li{margin:4px 0}

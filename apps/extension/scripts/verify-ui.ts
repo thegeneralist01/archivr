@@ -327,6 +327,7 @@ try {
     async (page) => {
       await page.addScriptTag({ url: origin + "/content.js" });
       for (const requestKey of ["first", "second"]) {
+        const note = requestKey === "first" ? "  Keep section two\nfor reference.  " : " \n\t ";
         await page.evaluate(
           ({ items, requestKey }) =>
             (window as any).__listeners[0](
@@ -337,6 +338,10 @@ try {
           { items, requestKey },
         );
         await page.waitForSelector("dialog[open]");
+        const noteField = page.getByRole("textbox", { name: "Note", exact: true });
+        if (await noteField.inputValue() !== "")
+          failures.push(`${requestKey} capture reused the previous note`);
+        await noteField.fill(note);
         await page.locator(".capture-submit").click();
         await page.waitForFunction(() => {
           const shadow = document.querySelector(
@@ -351,6 +356,16 @@ try {
         });
         if (await page.locator(".toast--info").count())
           failures.push(`${requestKey} capture left persistent progress`);
+        const submittedNote = await page.evaluate(() => {
+          // The fixture bridge records these in-process requests above.
+          const fixtureWindow = window as unknown as {
+            __requests: { method: string; args: [string, { note?: string }] }[];
+          };
+          const requests = fixtureWindow.__requests.filter(request => request.method === "submitTextCapture");
+          return requests.at(-1)?.args[1].note;
+        });
+        if (submittedNote !== (note.trim() || undefined))
+          failures.push(`${requestKey} capture did not send the trimmed note or omit the blank note`);
       }
     },
   );
@@ -514,9 +529,12 @@ try {
         const button = document.querySelector("archivr-capture")?.shadowRoot?.querySelector(".capture-submit") as HTMLButtonElement | null;
         return button && !button.disabled;
       });
+      await page.getByRole("textbox", { name: "Note", exact: true }).fill("  Keep both sources  ");
       await submit.click();
       await page.waitForFunction(() => (window as any).__requests.filter((r: any) => r.method === "submitCapture").length === 2);
       const requests = await page.evaluate(() => (window as any).__requests.filter((r: any) => r.method === "submitCapture"));
+      if (requests.some((request: { args: [string, string, string, { note?: string }] }) => request.args[3].note !== "Keep both sources"))
+        failures.push("in-page-mixed-origins: capture note was omitted from a URL request");
       const byLocator = new Map(requests.map((request: any) => [request.args[1], request.args[3]?.browser_session]));
       if (byLocator.get(sameOrigin)?.local_storage?.pref !== "1")
         failures.push("in-page-mixed-origins: same-origin localStorage was omitted");

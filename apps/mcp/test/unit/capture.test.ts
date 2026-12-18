@@ -218,6 +218,37 @@ describe("capture_url", () => {
   });
 });
 
+describe("capture notes", () => {
+  for (const [tool, path, input] of [
+    [captureUrl, CAPTURES, { locator: "https://example.com" }],
+    [captureText, `${CAPTURES}/text`, { title: "Article", body: "Content" }],
+  ] as const) {
+    test(`${tool.name} forwards a trimmed note and omits blank or absent notes`, async () => {
+      const { api, direct } = setup();
+      api.on("POST", path, { status: 202, json: { job_uid: "job_1", status: "pending" } });
+      for (const extra of [{ note: "  Read the conclusion  " }, { note: " \n\t " }, {}]) {
+        const result = await callTool(tool, { ...input, ...extra, wait: false }, direct);
+        expect(result.isError).toBeUndefined();
+      }
+      const bodies = api.calls("POST", path).map((request) => request.json as Record<string, unknown>);
+      expect(bodies[0]?.note).toBe("Read the conclusion");
+      expect(bodies[1]).not.toHaveProperty("note");
+      expect(bodies[2]).not.toHaveProperty("note");
+    });
+
+    test(`${tool.name} counts Unicode characters after trimming and rejects an overlong note before posting`, async () => {
+      const { api, direct } = setup();
+      api.on("POST", path, { status: 202, json: { job_uid: "job_1", status: "pending" } });
+      const note = "😀".repeat(4000);
+      const accepted = await callTool(tool, { ...input, note: ` ${note} `, wait: false }, direct);
+      expect(accepted.isError).toBeUndefined();
+      expect(api.calls("POST", path)[0]?.json).toMatchObject({ note });
+      await expect(callTool(tool, { ...input, note: `${note}a`, wait: false }, direct)).rejects.toThrow("4000");
+      expect(api.calls("POST", path)).toHaveLength(1);
+    });
+  }
+});
+
 describe("capture_text", () => {
   test("posts title/body/mime and returns the finished job", async () => {
     const { api, direct } = setup();
@@ -283,7 +314,7 @@ describe("capture_file", () => {
     api.on("POST", CAPTURES, { status: 202, json: { job_uid: "job_1", status: "pending" } });
     api.on("GET", JOBS, { json: job("completed", { entry_uids: ["ent_f"], items: [] }) });
 
-    const result = await callTool(captureFile, { path: join(root, "note.txt"), quality: "best" }, direct);
+    const result = await callTool(captureFile, { path: join(root, "note.txt"), quality: "best", note: "  Keep the original file  " }, direct);
     expect(result.isError).toBeUndefined();
     expect(jsonOf(result)).toMatchObject({ status: "completed", entry_uids: ["ent_f"], uploaded: { filename: "note.txt", size: 12 } });
 
@@ -298,7 +329,7 @@ describe("capture_file", () => {
     expect(file.name).toBe("note.txt"); // the basename, never the local path
     expect(await file.text()).toBe("hello upload");
     expect(new TextDecoder().decode(uploaded?.bodyBytes)).not.toContain(root);
-    expect(api.calls("POST", CAPTURES)[0]?.json).toEqual({ locator: LOCATOR, quality: "best" });
+    expect(api.calls("POST", CAPTURES)[0]?.json).toEqual({ locator: LOCATOR, quality: "best", note: "Keep the original file" });
     expect(api.calls("DELETE", UPLOADS)).toHaveLength(0);
   });
 

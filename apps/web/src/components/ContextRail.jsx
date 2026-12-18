@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useContext } from 'react'
 import { fetchEntryTags, assignTag, removeTag, listEntryCollections, listCollections, addEntryToCollection, updateEntryTitle, generateThreadTitle, deleteEntry, rearchiveEntry, pollCaptureJob, fetchEntrySummary, requestEntrySummary, saveEntrySummary, fetchTranscriptionEngines, patchMe } from '../api'
 import { AuthContext } from '../App.jsx'
+import EntryNote from './EntryNote.jsx'
 import ExportDialog from './ExportDialog'
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath } from '../utils'
 
@@ -812,6 +813,14 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
               </svg>
             </h2>
           )}
+
+          {detail.summary.entry_uid === selectedEntry.entry_uid && <EntryNote
+            key={`${archiveId}:${selectedEntry.entry_uid}`}
+            archiveId={archiveId}
+            entryUid={selectedEntry.entry_uid}
+            note={detail.note}
+            canEdit={!isPublicSession && !!(currentUser?.role_bits & 2)}
+          />}
 
           {detail.summary.original_url && (
             <a

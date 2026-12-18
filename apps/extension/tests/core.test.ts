@@ -298,6 +298,15 @@ test("captureRequestOptions forwards only supported capture options", () => {
   });
 });
 
+test("captureRequestOptions forwards a typed note and omits blank or invalid notes", () => {
+  expect(captureRequestOptions({ note: "  Save this section\nfor later.  " })).toEqual({
+    note: "Save this section\nfor later.",
+  });
+  for (const note of ["", " \n\t ", null, 123, {}]) {
+    expect(captureRequestOptions({ note })).toEqual({});
+  }
+});
+
 test("captureRequestOptions drops wrong types and out-of-range numbers", () => {
   expect(captureRequestOptions({
     ublock_enabled: 1,

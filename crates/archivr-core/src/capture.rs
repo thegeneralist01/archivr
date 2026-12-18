@@ -121,6 +121,9 @@ pub struct CaptureConfig {
     pub browser_session: Option<crate::browser_session::BrowserSession>,
     /// Crawl the web page and its in-scope links instead of capturing one page.
     pub crawl: Option<crate::crawl::CrawlOptions>,
+    /// Optional user note explaining why the entry was captured or what matters.
+    /// Applied to the top-level entry produced by the capture.
+    pub note: Option<String>,
 }
 
 impl Default for CaptureConfig {
@@ -138,6 +141,7 @@ impl Default for CaptureConfig {
             job_uid: None,
             browser_session: None,
             crawl: None,
+            note: None,
         }
     }
 }
@@ -1655,6 +1659,27 @@ pub fn perform_capture(
     quality: Option<&str>,
     config: &CaptureConfig,
 ) -> Result<CaptureResult> {
+    let note = crate::entry_note::normalize(config.note.as_deref())?;
+    let result = perform_capture_inner(archive_paths, locator, archive_id, quality, config)?;
+    if let Some(note_text) = note.as_deref()
+        && let Err(e) = database::open_or_initialize(&archive_paths.archive_path)
+            .and_then(|conn| database::set_run_root_entry_notes(&conn, &result.run_uid, note_text))
+    {
+        eprintln!(
+            "warn: failed to set capture note for run {}: {e:#}",
+            result.run_uid
+        );
+    }
+    Ok(result)
+}
+
+fn perform_capture_inner(
+    archive_paths: &ArchivePaths,
+    locator: &str,
+    archive_id: Option<&str>,
+    quality: Option<&str>,
+    config: &CaptureConfig,
+) -> Result<CaptureResult> {
     let timestamp = new_capture_timestamp();
     let store_path = &archive_paths.store_path;
 
@@ -2485,7 +2510,7 @@ pub fn perform_text_capture(
     mime: &str,
     archive_id: Option<&str>,
 ) -> Result<CaptureResult> {
-    perform_text_capture_for_job(archive_paths, title, body, mime, archive_id, None)
+    perform_text_capture_for_job(archive_paths, title, body, mime, archive_id, None, None)
 }
 
 /// [`perform_text_capture`] for a capture job: links `job_uid` to the run as soon as it exists.
@@ -2496,7 +2521,9 @@ pub fn perform_text_capture_for_job(
     mime: &str,
     _archive_id: Option<&str>,
     job_uid: Option<&str>,
+    note: Option<&str>,
 ) -> Result<CaptureResult> {
+    let note = crate::entry_note::normalize(note)?;
     // Validate title
     let title = title.trim();
     if title.is_empty() {
@@ -2630,6 +2657,14 @@ pub fn perform_text_capture_for_job(
     database::complete_archive_run_item(&conn, item.id, entry.id)?;
     database::refresh_entry_cached_bytes(&conn, entry.id)?;
     database::finish_archive_run(&conn, run.id)?;
+    if let Some(note_text) = note.as_deref()
+        && let Err(e) = database::set_run_root_entry_notes(&conn, &run.run_uid, note_text)
+    {
+        eprintln!(
+            "warn: failed to set capture note for run {}: {e:#}",
+            run.run_uid
+        );
+    }
 
     Ok(CaptureResult {
         run_uid: run.run_uid.clone(),
@@ -3466,6 +3501,7 @@ mod tests {
             "text/plain",
             None,
             Some(&linked),
+            None,
         )
         .unwrap();
         // The job row was never moved out of `pending` (that is the server's job at the end of
@@ -3490,6 +3526,102 @@ mod tests {
         assert_eq!(job.run_uid.as_deref(), Some(result.run_uid.as_str()));
 
         let _ = fs::remove_dir_all(&base_path);
+    }
+
+    #[test]
+    fn text_capture_with_note_stores_normalized_note_on_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_paths =
+            archive::initialize_archive(dir.path(), &dir.path().join("store"), "note-test", false)
+                .unwrap();
+
+        let with_note = perform_text_capture_for_job(
+            &archive_paths,
+            "With Note",
+            "body one",
+            "text/plain",
+            None,
+            None,
+            Some("  key benchmark\non page 3  "),
+        )
+        .unwrap();
+        let blank_note = perform_text_capture_for_job(
+            &archive_paths,
+            "Blank Note",
+            "body two",
+            "text/plain",
+            None,
+            None,
+            Some("  \n\t "),
+        )
+        .unwrap();
+
+        let conn = database::open_or_initialize(&archive_paths.archive_path).unwrap();
+        let uid_for_run = |run_uid: &str| -> String {
+            conn.query_row(
+                "SELECT e.entry_uid FROM archived_entries e
+                 JOIN archive_runs r ON r.id = e.archive_run_id
+                 WHERE r.run_uid = ?1",
+                [run_uid],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        let detail_with = archive::get_entry_detail(&conn, &uid_for_run(&with_note.run_uid))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            detail_with.note.as_deref(),
+            Some("key benchmark\non page 3")
+        );
+
+        let detail_blank = archive::get_entry_detail(&conn, &uid_for_run(&blank_note.run_uid))
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail_blank.note, None);
+    }
+
+    #[test]
+    fn perform_capture_local_file_with_note_stores_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_paths = archive::initialize_archive(
+            dir.path(),
+            &dir.path().join("store"),
+            "local-note-test",
+            false,
+        )
+        .unwrap();
+        let sample = dir.path().join("sample.txt");
+        fs::write(&sample, "hello local archive").unwrap();
+        let config = CaptureConfig {
+            note: Some("  why this file matters  ".to_string()),
+            ..CaptureConfig::default()
+        };
+        let result = perform_capture(
+            &archive_paths,
+            sample.to_str().unwrap(),
+            None,
+            None,
+            &config,
+        )
+        .unwrap();
+        let conn = database::open_or_initialize(&archive_paths.archive_path).unwrap();
+        let entry_uid: String = conn
+            .query_row(
+                "SELECT e.entry_uid FROM archived_entries e
+                 JOIN archive_runs r ON r.id = e.archive_run_id
+                 WHERE r.run_uid = ?1",
+                [&result.run_uid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            database::get_entry_note(&conn, &entry_uid)
+                .unwrap()
+                .as_deref(),
+            Some("why this file matters")
+        );
     }
 
     #[test]

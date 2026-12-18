@@ -146,6 +146,26 @@ fn render_entry_body(
         url_part = url_part,
     );
 
+    if let Some(note) = entry
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let mut lines = note.lines();
+        if let Some(first) = lines.next() {
+            out.push_str(&format!("> **Note:** {first}\n"));
+            for line in lines {
+                if line.is_empty() {
+                    out.push_str(">\n");
+                } else {
+                    out.push_str(&format!("> {line}\n"));
+                }
+            }
+            out.push('\n');
+        }
+    }
+
     out.push_str(&render_body_md(&entry.body, level + 1, posters, &title));
     out.push('\n');
     out

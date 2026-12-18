@@ -635,6 +635,7 @@ mod tests {
             "text/plain",
             None,
             Some(&job_uid),
+            None,
         )
         .unwrap();
         hide_all_entries_from_users(&f.archive_path);

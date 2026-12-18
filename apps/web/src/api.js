@@ -260,6 +260,19 @@ export async function moveTag(archiveId, tagUid, parentUid) {
   return res.json();
 }
 
+export async function updateEntryNote(archiveId, entryUid, note) {
+  const res = await fetch(`/api/archives/${archiveId}/entries/${entryUid}/note`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: note?.trim() || null }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function fetchRuns(archiveId) {
   return getJson(`/api/archives/${archiveId}/runs`);
 }
@@ -279,6 +292,7 @@ export async function submitCapture(archiveId, locator, quality = null, extensio
     if (typeof extensions.modal_closer_enabled === 'boolean') payload.modal_closer_enabled = extensions.modal_closer_enabled
     if (typeof extensions.via_freedium === 'boolean') payload.via_freedium = extensions.via_freedium
     if (typeof extensions.download_subtitles === 'boolean') payload.download_subtitles = extensions.download_subtitles
+    if (extensions.note?.trim()) payload.note = extensions.note.trim()
     if (extensions.per_item_quality && typeof extensions.per_item_quality === 'object' && Object.keys(extensions.per_item_quality).length > 0) payload.per_item_quality = extensions.per_item_quality
     if (extensions.sync === true) payload.sync = true
     if (extensions.crawl === true) payload.crawl = true
@@ -304,8 +318,9 @@ export async function submitCapture(archiveId, locator, quality = null, extensio
   return res.json(); // { job_uid, status: "pending" }
 }
 
-export async function submitTextCapture(archiveId, {title, body, mime = 'text/markdown'}) {
+export async function submitTextCapture(archiveId, {title, body, mime = 'text/markdown', note}) {
   const payload = { title, body };
+  if (note?.trim()) payload.note = note.trim();
   if (mime && mime !== 'text/markdown') payload.mime = mime;
 
   const res = await fetch(`/api/archives/${archiveId}/captures/text`, {

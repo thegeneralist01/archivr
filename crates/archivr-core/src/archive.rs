@@ -47,6 +47,7 @@ pub use crate::database::EntrySummaryRecord as EntrySummaryView;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EntryDetail {
     pub summary: EntrySummary,
+    pub note: Option<String>,
     pub structured_root_relpath: String,
     pub source_metadata_json: String,
     pub display_metadata_json: Option<String>,
@@ -315,18 +316,25 @@ pub fn get_entry_detail(
     conn: &rusqlite::Connection,
     entry_uid: &str,
 ) -> Result<Option<EntryDetail>> {
-    let Some((entry_id, structured_root_relpath, source_metadata_json, display_metadata_json)) =
-        conn.query_row(
-            "SELECT id, structured_root_relpath, source_metadata_json, display_metadata_json
+    let Some((
+        entry_id,
+        note,
+        structured_root_relpath,
+        source_metadata_json,
+        display_metadata_json,
+    )) = conn
+        .query_row(
+            "SELECT id, note, structured_root_relpath, source_metadata_json, display_metadata_json
              FROM archived_entries
              WHERE entry_uid = ?1",
             [entry_uid],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             },
         )
@@ -361,6 +369,7 @@ pub fn get_entry_detail(
 
     Ok(Some(EntryDetail {
         summary,
+        note,
         structured_root_relpath,
         source_metadata_json,
         display_metadata_json,
@@ -940,7 +949,8 @@ pub fn search_entries(
         let term = format!("%{}%", q.to_lowercase());
         let n = params.len() + 1;
         sql.push_str(&format!(
-            " AND (LOWER(e.title) LIKE ?{n} OR LOWER(si.canonical_url) LIKE ?{n} \
+            " AND (LOWER(e.title) LIKE ?{n} OR LOWER(COALESCE(e.note, '')) LIKE ?{n} \
+             OR LOWER(si.canonical_url) LIKE ?{n} \
              OR LOWER(e.entry_uid) LIKE ?{n} OR LOWER(e.source_kind) LIKE ?{n} \
              OR LOWER(e.entity_kind) LIKE ?{n} OR LOWER(e.visibility) LIKE ?{n} \
              OR LOWER(COALESCE((\
@@ -2777,5 +2787,46 @@ mod tests {
         let mut expected = order.clone();
         expected.push(v4.entry_uid.clone());
         assert_eq!(uids(), expected);
+    }
+
+    #[test]
+    fn search_entries_matches_entry_note() {
+        let (conn, user_id, run_id) = make_tag_test_db();
+        let a = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "First Entry",
+            "https://example.com/1",
+        );
+        let _b = make_entry_in_db(
+            &conn,
+            user_id,
+            run_id,
+            None,
+            None,
+            "Second Entry",
+            "https://example.com/2",
+        );
+        database::update_entry_note(
+            &conn,
+            &a.entry_uid,
+            Some("Contains crucial benchmark table"),
+        )
+        .unwrap();
+
+        let query = SearchEntriesQuery {
+            q: Some("CRUCIAL".to_string()),
+            caller_bits: 12,
+            ..Default::default()
+        };
+        let hits = search_entries(&conn, &query).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry_uid, a.entry_uid);
+
+        database::update_entry_note(&conn, &a.entry_uid, None).unwrap();
+        assert!(search_entries(&conn, &query).unwrap().is_empty());
     }
 }
