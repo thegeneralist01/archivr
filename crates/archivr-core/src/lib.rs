@@ -7,6 +7,7 @@ pub mod capture_jobs;
 pub mod crawl;
 pub mod database;
 pub mod downloader;
+pub mod entry_note;
 pub(crate) mod env_config;
 pub mod export;
 pub mod hash;

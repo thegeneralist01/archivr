@@ -6,10 +6,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 const originalWindow = globalThis.window
 globalThis.window = { fetch: globalThis.fetch }
 const { default: CaptureDialog, CaptureTextRow } = await import('./CaptureDialog')
+const { submitCapture, submitTextCapture } = await import('../api')
 globalThis.window = originalWindow
 
 const originalStorage = globalThis.sessionStorage
-afterEach(() => { globalThis.sessionStorage = originalStorage })
+const originalFetch = globalThis.fetch
+afterEach(() => {
+  globalThis.sessionStorage = originalStorage
+  globalThis.fetch = originalFetch
+})
 
 function storage(values = {}) {
   return {
@@ -20,6 +25,41 @@ function storage(values = {}) {
 }
 
 describe('shared CaptureDialog', () => {
+  test('offers a compact optional Note for every capture mode', () => {
+    globalThis.sessionStorage = storage()
+    const markup = renderToStaticMarkup(<CaptureDialog open archiveId="personal" />)
+    expect(markup).toMatch(/<label class="capture-note">Note<textarea[^>]*rows="2"[^>]*maxLength="4000"/)
+    expect(markup).toContain('Why are you saving this? Which part matters?')
+  })
+
+  test('sends trimmed notes for URL, staged file and pasted text captures', async () => {
+    const calls = []
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body) })
+      return new Response('{"job_uid":"one","status":"pending"}')
+    }
+    const note = '  Why this matters\nKeep section two.  '
+    await submitCapture('personal', 'https://example.com', null, { note })
+    await submitCapture('personal', 'file://staged-upload', null, { note })
+    await submitTextCapture('personal', { title: 'Text', body: 'Body', note })
+    expect(calls.map(call => call.body.note)).toEqual(Array(3).fill(note.trim()))
+    expect(calls.map(call => call.url)).toEqual([
+      '/api/archives/personal/captures', '/api/archives/personal/captures', '/api/archives/personal/captures/text',
+    ])
+  })
+
+  test('omits blank notes from every capture request', async () => {
+    const bodies = []
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return new Response('{"job_uid":"one","status":"pending"}')
+    }
+    await submitCapture('personal', 'https://example.com', null, { note: ' \n\t ' })
+    await submitCapture('personal', 'file://staged-upload', null, { note: '  ' })
+    await submitTextCapture('personal', { title: 'Text', body: 'Body', note: '\n' })
+    expect(bodies.every(body => !Object.hasOwn(body, 'note'))).toBe(true)
+  })
+
   test('offers crawling for a web page but not a YouTube capture', () => {
     globalThis.sessionStorage = storage()
     const render = locator => renderToStaticMarkup(<CaptureDialog open archiveId="personal" requestKey={locator} initialItems={[{ locator }]} />)

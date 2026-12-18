@@ -35,7 +35,7 @@ use std::{
 };
 
 use archivr_core::{
-    archive, capture, crawl, database, downloader, summarizer, text_title, thread_title,
+    archive, capture, crawl, database, downloader, entry_note, summarizer, text_title, thread_title,
 };
 use axum::{
     Json, Router,
@@ -286,6 +286,10 @@ pub fn app_with_state(state: AppState) -> Router {
             get(entry_detail)
                 .patch(patch_entry_handler)
                 .delete(delete_entry_handler),
+        )
+        .route(
+            "/api/archives/{archive_id}/entries/{entry_uid}/note",
+            put(put_entry_note_handler),
         )
         .route(
             "/api/archives/{archive_id}/entries/{entry_uid}/children",
@@ -1692,6 +1696,25 @@ async fn patch_entry_handler(
     }
 }
 
+async fn put_entry_note_handler(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((archive_id, entry_uid)): Path<(String, String)>,
+    Json(body): Json<PutEntryNoteBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth_user.require_role(ROLE_USER)?;
+    let note = entry_note::normalize(body.note.as_deref())
+        .map_err(|e| ApiError::bad_request(&e.to_string()))?;
+    let mounted = mounted_archive(&state, &archive_id)?;
+    let conn = database::open_or_initialize(&mounted.archive_path)?;
+    ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
+    if database::update_entry_note(&conn, &entry_uid, note.as_deref())? {
+        Ok(Json(serde_json::json!({ "note": note })))
+    } else {
+        Err(ApiError::not_found("entry not found"))
+    }
+}
+
 async fn delete_entry_handler(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -2018,6 +2041,8 @@ struct CaptureBody {
     crawl_include_files: Option<bool>,
     /// 0 = no limit.
     crawl_max_file_mib: Option<u32>,
+    /// Optional user note stored on the top-level archived entry.
+    note: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -2026,6 +2051,8 @@ struct CaptureTextBody {
     body: String,
     /// MIME type: "text/plain" or "text/markdown" (defaults to "text/markdown")
     mime: Option<String>,
+    /// Optional user note stored on the archived entry.
+    note: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -2062,6 +2089,11 @@ struct CreateTokenBody {
 #[derive(Debug, serde::Deserialize)]
 struct PatchEntryBody {
     title: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PutEntryNoteBody {
+    note: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -2111,6 +2143,8 @@ async fn capture_handler(
     if body.locator.trim().is_empty() {
         return Err(ApiError::bad_request("locator must not be empty"));
     }
+    let note = entry_note::normalize(body.note.as_deref())
+        .map_err(|e| ApiError::bad_request(&e.to_string()))?;
     if let Some(q) = &body.quality {
         let valid = q == "best"
             || q == "audio"
@@ -2300,6 +2334,7 @@ async fn capture_handler(
         job_uid: Some(job_uid.clone()),
         browser_session: body.browser_session.clone(),
         crawl: crawl_options,
+        note,
     };
 
     // Spawn background capture.
@@ -2434,6 +2469,8 @@ async fn capture_text_handler(
             "unsupported MIME type: must be 'text/plain' or 'text/markdown'",
         ));
     }
+    let note = entry_note::normalize(body.note.as_deref())
+        .map_err(|e| ApiError::bad_request(&e.to_string()))?;
 
     let mounted = mounted_archive(&state, &archive_id)?;
     let archive_paths =
@@ -2474,6 +2511,7 @@ async fn capture_text_handler(
                 &mime_str,
                 Some(&archive_id_bg),
                 Some(&job_uid_bg),
+                note.as_deref(),
             )
         }) {
             Ok(result) => {
@@ -2713,6 +2751,7 @@ async fn rearchive_handler(
         // Rearchive has no browser session; browser data is only supplied for new captures.
         browser_session: None,
         crawl: None,
+        note: None,
     };
 
     let job_uid_bg = job_uid.clone();
@@ -9690,6 +9729,240 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn put_entry_note_requires_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        let entry = make_test_entry(&archive_path);
+        let response = app(registry, auth_path)
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/note",
+                        entry.entry_uid
+                    ))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"note":"Unauthorized"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn put_entry_note_sets_trims_clears_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        let session_cookie = make_test_session(&auth_path);
+        let entry = make_test_entry(&archive_path);
+
+        // Set + trim
+        let set_resp = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/note",
+                        entry.entry_uid
+                    ))
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(r#"{"note":"  Why this was saved  "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_resp.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(set_resp).await,
+            serde_json::json!({ "note": "Why this was saved" })
+        );
+
+        // Entry detail reflects top-level note
+        let detail_resp = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{}", entry.entry_uid))
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_resp.status(), StatusCode::OK);
+        assert_eq!(body_json(detail_resp).await["note"], "Why this was saved");
+
+        // Over 4000 chars -> 400
+        let too_long = serde_json::json!({ "note": "x".repeat(4001) });
+        let bad_resp = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/note",
+                        entry.entry_uid
+                    ))
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(too_long.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+        // Blank clears to null
+        let clear_resp = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/note",
+                        entry.entry_uid
+                    ))
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(r#"{"note":"   "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clear_resp.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(clear_resp).await,
+            serde_json::json!({ "note": null })
+        );
+
+        // Unknown UID -> 404
+        let missing_resp = app(registry, auth_path)
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/archives/test/entries/no-such-uid/note")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(r#"{"note":"Valid"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn capture_endpoints_validate_and_persist_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        let session_cookie = make_test_session(&auth_path);
+        let oversize = "é".repeat(4001);
+
+        // Oversize note on URL capture -> 400
+        let url_bad = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/captures")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "locator": "https://example.com/a",
+                            "note": oversize,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(url_bad.status(), StatusCode::BAD_REQUEST);
+
+        // Oversize note on text capture -> 400
+        let text_bad = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/captures/text")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "Oversize note",
+                            "body": "Body",
+                            "note": oversize,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text_bad.status(), StatusCode::BAD_REQUEST);
+
+        // Valid note on text capture persists and is searchable
+        let text_ok = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/archives/test/captures/text")
+                    .header("content-type", "application/json")
+                    .header("cookie", &session_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "Noted Text",
+                            "body": "Body content",
+                            "note": "  UniqueMarkerPhrase for table 4  ",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text_ok.status(), StatusCode::ACCEPTED);
+        let job_uid = body_json(text_ok).await["job_uid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let status = crate::test_support::wait_job(&archive_path, &job_uid).await;
+        assert_eq!(status, "completed");
+
+        let search_resp = app(registry.clone(), auth_path.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries/search?q=UniqueMarkerPhrase")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_resp.status(), StatusCode::OK);
+        let hits = body_json(search_resp).await;
+        let hit_uid = hits.as_array().unwrap()[0]["entry_uid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let detail_resp = app(registry, auth_path)
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/archives/test/entries/{hit_uid}"))
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_resp.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(detail_resp).await["note"],
+            "UniqueMarkerPhrase for table 4"
+        );
     }
 
     fn make_test_thread_entry(

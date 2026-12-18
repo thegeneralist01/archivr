@@ -238,6 +238,10 @@ Summaries are a **post-capture, manually triggered** subsystem. Nothing in `capt
 summarizer; a summary exists only because someone pressed generate in the Summary section of
 `ContextRail.jsx`.
 
+Entries may carry an optional user-written **capture note** (`archived_entries.note`, normalized and capped at 4000
+characters by `entry_note::normalize`). It is set on top-level entries at capture time (`CaptureConfig::note`,
+`perform_text_capture_for_job`) or edited via `PUT /api/archives/:id/entries/:uid/note`.
+
 `crates/archivr-core/src/summarizer.rs` defines one `SummaryProvider` trait with four implementations:
 Anthropic HTTP, OpenAI-compatible HTTP, the local `claude` CLI, and the local `codex` CLI. Each is
 built purely from environment variables (`provider_from_env`), so no key or model name is ever written
@@ -257,8 +261,9 @@ On startup the server marks interrupted `pending` or `running` attempts failed. 
 the prior completed summary stays visible until a replacement completes successfully. Public readers receive only
 completed summary content, never pending/failed state or diagnostic error text.
 
-The summary path is deliberately explicit: UI consent (`Include attached images`) → core selection → input digest and
-cache lookup → provider transport → `pending`/`running`/`completed` lifecycle. Text is the default. When consent is
+The summary path is deliberately explicit: UI consent (`Include attached images`) → core selection (plus any entry `note`
+as user context, included in `input_sha256` so note edits invalidate the cache) → input digest and cache lookup →
+provider transport → `pending`/`running`/`completed` lifecycle. Text is the default. When consent is
 present, `SummaryBuildOptions::include_images` admits only bounded `media` image candidates and the digest includes both
 the flag and selected blob identity, MIME type, and size. The core is still synchronous; the server owns the blocking
 boundary. Anthropic HTTP, OpenAI-compatible HTTP, and Codex can transport the selected image data; Claude CLI receives
@@ -469,7 +474,7 @@ The server both reads and writes archive data. Capture jobs are asynchronous: `P
 
 **Auth model.** A separate `archivr-auth.sqlite` (path derived from the server config directory) holds users, sessions, and API tokens. Role bits are `u32` flags (`GUEST`, `USER`, `ADMIN`, `OWNER`) so a single bitmask value covers assignment, checks, and visibility. The middleware stack is `setup_guard` → `login_rate_limit` → `security_headers`; route families are classified `READ / ADMIN / WRITE / STATIC` in `routes.rs`. Configurable per-action permissions are `u32` role masks on the auth `instance_settings` singleton (currently `reorder_children_role_bits`). Handlers read them per request and allow when `caller_bits & mask != 0`, so changes take effect without re-login. Only the Owner may change them, and masks may contain only existing non-guest role bits (`database::grantable_role_bits`).
 
-**Search** is server-side free-text filtering over entry fields and the latest completed summary. The summary JSON is
+**Search** is server-side free-text filtering over entry fields (including `note`) and the latest completed summary. The summary JSON is
 searched as text, so generated `tags` participate. Older completed summaries stay searchable while a newer request is
 pending or failed; rows with no completed summary contribute no summary-derived match.
 
@@ -479,7 +484,7 @@ pending or failed; rows with no completed summary contribute no summary-derived 
 
 **Capture job visibility.** `capture_jobs.created_by` stores the creator's `user_uid`. Job endpoints show a caller only jobs they created unless they hold ADMIN; rows with no creator are admin-only. `GET /api/archives/:id/runs` follows access: admins see all runs, other callers see runs whose job they created or that produced at least one entry they can see.
 
-**Entry visibility.** An entry is visible to a logged-in caller when ADMIN/OWNER, or when the caller's role bits overlap `collection_entries.visibility_bits` of one of its collections (or of its parent entry's). List and search use `database::entry_visible_to_caller_sql`; every by-uid endpoint (detail, artifacts, summary, tags, collections, media token, favicon, patch/delete, rearchive, thread title) calls `routes::ensure_entry_visible`, which answers `404` for a hidden entry so it cannot be told apart from a missing one. `/blobs/:sha256` applies the same rule through the entries that use the blob, and `list_tag_tree` counts only visible entries (tag names themselves stay visible to every signed-in user). Guests keep the separate `is_entry_publicly_accessible` rule. Signed-in role bits always include the guest bit, so custom roles start at bit 16. A non-admin cannot change or remove a collection membership in a way that leaves the entry invisible to their own roles (`apply_without_self_lockout`, `400`). A media token is re-checked on every use against the issuer's current status, roles and access to the entry, so hiding the entry or disabling/deleting the issuer stops it immediately; it still expires after two hours.
+**Entry visibility.** An entry is visible to a logged-in caller when ADMIN/OWNER, or when the caller's role bits overlap `collection_entries.visibility_bits` of one of its collections (or of its parent entry's). List and search use `database::entry_visible_to_caller_sql`; every by-uid endpoint (detail, artifacts, summary, tags, collections, media token, favicon, patch/note/delete, rearchive, thread title) calls `routes::ensure_entry_visible`, which answers `404` for a hidden entry so it cannot be told apart from a missing one. `/blobs/:sha256` applies the same rule through the entries that use the blob, and `list_tag_tree` counts only visible entries (tag names themselves stay visible to every signed-in user). Guests keep the separate `is_entry_publicly_accessible` rule. Signed-in role bits always include the guest bit, so custom roles start at bit 16. A non-admin cannot change or remove a collection membership in a way that leaves the entry invisible to their own roles (`apply_without_self_lockout`, `400`). A media token is re-checked on every use against the issuer's current status, roles and access to the entry, so hiding the entry or disabling/deleting the issuer stops it immediately; it still expires after two hours.
 
 **Capture job to run link.** `CaptureConfig.job_uid` is set by the server for API captures; the run is written onto `capture_jobs.run_uid` the moment it is created (`database::link_capture_job_run`), so the creator can see an in-progress run. Rearchive passes `None`.
 

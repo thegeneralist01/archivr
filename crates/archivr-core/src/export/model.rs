@@ -75,6 +75,7 @@ pub(crate) enum ExportBody {
 #[derive(Debug)]
 pub(crate) struct ExportEntry {
     pub summary: EntrySummary,
+    pub note: Option<String>,
     /// Subtitle `.vtt` and `.srt` assets in track order.
     pub subtitles: Vec<Asset>,
     /// Fonts and media extracted from a captured page.
@@ -131,6 +132,7 @@ pub(crate) fn load_entry(
         None => {
             return Ok(ExportEntry {
                 summary,
+                note: None,
                 subtitles: vec![],
                 page_assets: vec![],
                 body: ExportBody::Empty,
@@ -272,6 +274,7 @@ pub(crate) fn load_entry(
 
     Ok(ExportEntry {
         summary,
+        note: detail.note,
         subtitles,
         page_assets,
         body,

@@ -1260,6 +1260,31 @@ select {
   line-height: 1.55;
   resize: vertical;
 }
+.capture-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.capture-note-input {
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.capture-note-input::placeholder { color: var(--muted); }
+
+.rail-note-text {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.rail-note { margin: 16px 0; }
+
 .capture-text-body::placeholder,
 .capture-text-title::placeholder {
   color: var(--muted);

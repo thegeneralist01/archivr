@@ -1111,6 +1111,52 @@ mod tests {
     }
 
     #[test]
+    fn export_includes_entry_note_in_html_and_markdown() {
+        let ctx = TestCtx::new();
+        let uid = ctx.add_text_entry("Noted Entry", "body text");
+        let conn = database::open_or_initialize(&ctx.paths.archive_path).unwrap();
+        database::update_entry_note(&conn, &uid, Some("Line 1\nLine 2 & <tag>")).unwrap();
+
+        let html_export = export_entries(
+            &ctx.paths,
+            std::slice::from_ref(&uid),
+            &ExportOptions {
+                format: ExportFormat::Html,
+                layout: ExportLayout::Together,
+                include_credit: false,
+                caller_bits: u32::MAX,
+            },
+        )
+        .unwrap();
+        let (file, _, _, _) = html_export.open().unwrap();
+        let html = read_zip_entry(file, "index.html");
+        assert!(
+            html.contains(
+                r#"<p class="ax-note"><strong>Note:</strong> Line 1<br>Line 2 &amp; &lt;tag&gt;</p>"#
+            ),
+            "html missing escaped note: {html}"
+        );
+
+        let md_export = export_entries(
+            &ctx.paths,
+            &[uid],
+            &ExportOptions {
+                format: ExportFormat::Markdown,
+                layout: ExportLayout::Together,
+                include_credit: false,
+                caller_bits: u32::MAX,
+            },
+        )
+        .unwrap();
+        let (file, _, _, _) = md_export.open().unwrap();
+        let md = read_zip_entry(file, "index.md");
+        assert!(
+            md.contains("> **Note:** Line 1\n> Line 2 & <tag>\n\n"),
+            "markdown missing blockquote note: {md}"
+        );
+    }
+
+    #[test]
     fn markdown_export_fences_plain_text_but_keeps_markdown_source_raw() {
         let ctx = TestCtx::new();
         let source =

@@ -274,16 +274,32 @@ fn render_entry(
         _ => String::new(),
     };
 
+    let note_part = entry
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|note| {
+            let formatted = note
+                .split('\n')
+                .map(|line| esc(line.strip_suffix('\r').unwrap_or(line)))
+                .collect::<Vec<_>>()
+                .join("<br>");
+            format!(r#"<p class="ax-note"><strong>Note:</strong> {formatted}</p>"#)
+        })
+        .unwrap_or_default();
+
     let mut s = format!(
         r#"<article class="ax-entry"{id_attr}>
 <header class="ax-masthead"><p class="ax-eyebrow">{label}</p>
 <{heading} class="ax-title">{title}</{heading}>
-<p class="ax-meta">Archived <time datetime="{dt}">{date}</time>{url_part}</p></header>
+<p class="ax-meta">Archived <time datetime="{dt}">{date}</time>{url_part}</p>{note_part}</header>
 <div class="ax-body">"#,
         label = esc(&label),
         title = esc(&title),
         dt = esc(&entry.summary.archived_at),
         url_part = original_url_part,
+        note_part = note_part,
     );
 
     s.push_str(&render_body(

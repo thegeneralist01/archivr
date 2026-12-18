@@ -13,7 +13,7 @@ const USER_TOOLS = [
   "list_entries", "list_entry_children", "list_my_credentials", "list_runs", "list_tags",
   "list_transcription_engines", "probe_playlist", "probe_url", "rearchive_entry", "remove_from_collection",
   "rename_entry", "reorder_children", "revoke_other_sessions", "revoke_session", "revoke_token",
-  "search_entries", "set_entry_visibility", "summarize_entry", "tag_entry", "untag_entry", "update_collection",
+  "search_entries", "set_entry_note", "set_entry_visibility", "summarize_entry", "tag_entry", "untag_entry", "update_collection",
   "update_profile", "update_tag", "whoami", "write_summary",
 ];
 const ADMIN_ONLY_TOOLS = [
@@ -68,7 +68,7 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
     expect(byRole.admin.toolNames).toEqual([...USER_TOOLS, ...ADMIN_ONLY_TOOLS].sort());
     expect(byRole.owner.toolNames).toEqual([...USER_TOOLS, ...ADMIN_ONLY_TOOLS, ...OWNER_ONLY_TOOLS].sort());
     expect(byRole.guest.toolNames).toEqual(["list_archives", "whoami"]);
-    expect([byRole.owner, byRole.admin, byRole.user].map((s) => s.toolNames.length)).toEqual([70, 69, 50]);
+    expect([byRole.owner, byRole.admin, byRole.user].map((s) => s.toolNames.length)).toEqual([71, 70, 51]);
   });
 
   test("admin tools are hidden from a user and a call is refused by the MCP server", async () => {
@@ -82,7 +82,7 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
   test("default toolsets leave out the credentials tools; read-only mode registers only read-only tools", async () => {
     const dflt = await fx.mcp(fx.cast.owner.token);
     for (const name of CREDENTIAL_TOOLS) expect(dflt.toolNames).not.toContain(name);
-    expect(dflt.toolNames.length).toBe(64);
+    expect(dflt.toolNames.length).toBe(65);
 
     const ro = await fx.mcp(fx.cast.owner.token, { toolsets: ALL_TOOLSETS, readonly: true });
     const listed = await ro.client.listTools();
@@ -91,20 +91,26 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
     expect(ro.toolNames).not.toContain("capture_text");
     expect(ro.toolNames).not.toContain("export_entries");
     await expectRefused(ro.call("capture_text", { title: "x", body: "y" }));
+    await expectRefused(ro.call("set_entry_note", { entry_uid: "missing", note: "Context" }));
   });
 
   // ── 2. capture_text round trip ────────────────────────────────────────────
 
-  test("capture_text (wait) -> entry_uids -> get_entry / search_entries / get_artifact / rename / delete", async () => {
+  test("capture_text (wait) -> note round trip / search / artifact / rename / set-clear note / delete", async () => {
     const user = await fx.mcp(fx.cast.user.token);
-    const captured = obj(await user.call("capture_text", { title: "Round trip note", body: "# Hello\n\nunique-needle-body", wait: true }));
+    const captured = obj(await user.call("capture_text", {
+      title: "Round trip note", body: "# Hello\n\nunique-needle-body", note: "  unique-capture-context  ", wait: true,
+    }));
     expect(captured["status"]).toBe("completed");
     expect(captured["created_by"]).toBe(fx.cast.user.uid);
     const entryUid: string = captured["entry_uids"][0];
     expect(entryUid).toMatch(/^entry_/);
 
     const entry = obj(await user.call("get_entry", { entry_uid: entryUid }));
-    expect(entry).toMatchObject({ entry_uid: entryUid, title: "Round trip note", source_kind: "text", artifact_count: 1 });
+    expect(entry).toMatchObject({ entry_uid: entryUid, title: "Round trip note", source_kind: "text", artifact_count: 1, note: "unique-capture-context" });
+
+    const byNote = obj(await user.call("search_entries", { q: "unique-capture-context" }));
+    expect(byNote["items"].map((i: { entry_uid: string }) => i.entry_uid)).toContain(entryUid);
 
     const found = obj(await user.call("search_entries", { q: "Round trip" }));
     expect(found["items"].map((i: { entry_uid: string }) => i.entry_uid)).toContain(entryUid);
@@ -119,6 +125,19 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
     const renamed = obj(await user.call("rename_entry", { entry_uid: entryUid, title: "Renamed note" }));
     expect(renamed["title"]).toBe("Renamed note");
     expect(obj(await user.call("get_entry", { entry_uid: entryUid }))["title"]).toBe("Renamed note");
+
+    expect(obj(await user.call("set_entry_note", { entry_uid: entryUid, note: "  Updated context  " }))["note"]).toBe("Updated context");
+    expect(obj(await user.call("get_entry", { entry_uid: entryUid }))["note"]).toBe("Updated context");
+    const readToken = await fx.server.mintToken(fx.cast.user.cookie, "e2e-note-read", { scope: "read" });
+    const readOnly = await fx.mcp(readToken.token);
+    const deniedNote = await readOnly.call("set_entry_note", { entry_uid: entryUid, note: "Refused" });
+    expect(deniedNote.isError).toBe(true);
+    expect(deniedNote.text).toContain("403");
+    expect(obj(await user.call("get_entry", { entry_uid: entryUid }))["note"]).toBe("Updated context");
+    for (const note of [null, " \n\t "]) {
+      expect(obj(await user.call("set_entry_note", { entry_uid: entryUid, note }))["note"]).toBeNull();
+      expect(obj(await user.call("get_entry", { entry_uid: entryUid }))["note"]).toBeNull();
+    }
 
     // confirm is mandatory (rejected by the tool's input schema before any request is made).
     const refused = await user.client.callTool({ name: "delete_entry", arguments: { entry_uid: entryUid } }).catch((e: unknown) => e);

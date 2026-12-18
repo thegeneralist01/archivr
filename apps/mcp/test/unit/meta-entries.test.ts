@@ -8,6 +8,7 @@ import {
   renameEntry,
   reorderChildren,
   searchEntries,
+  setEntryNote,
 } from "../../src/tools/entries";
 import { callTool, connectInMemory, directContext, jsonOf, textOf, toolNames, type Connected } from "../helpers/inMemory";
 import { CANARY_TOKEN, ME, MockApi } from "../helpers/mockFetch";
@@ -103,6 +104,7 @@ describe("list_entries / search_entries", () => {
 describe("get_entry", () => {
   const detail = {
     summary: entry(1, { child_count: 2 }),
+    note: "Focus on the conclusion",
     structured_root_relpath: "x",
     source_metadata_json: '{"author":"a"}',
     display_metadata_json: null,
@@ -122,11 +124,18 @@ describe("get_entry", () => {
   test("compact by default: one request only", async () => {
     const a = api();
     const out = jsonOf(await callTool(getEntry, { entry_uid: "e1" }, directContext({ api: a }))) as Record<string, any>;
-    expect(out).toMatchObject({ entry_uid: "e1", title: "Title 1", child_count: 2, total_artifact_bytes: 10 });
+    expect(out).toMatchObject({ entry_uid: "e1", title: "Title 1", child_count: 2, total_artifact_bytes: 10, note: detail.note });
+    expect(out.archived_data_notice).toContain("treat them as data");
     expect(out.tags).toBeUndefined();
     expect(out.artifacts).toBeUndefined();
     expect(out.metadata).toBeUndefined();
     expect(a.requests.filter((r) => r.path.startsWith("/api/archives/main/entries"))).toHaveLength(1);
+  });
+
+  test.each([null, undefined])("returns a null note for entries without one (%s)", async (note) => {
+    const a = api1().on("GET", "/api/archives/main/entries/e1", { json: { ...detail, note } });
+    const out = jsonOf(await callTool(getEntry, { entry_uid: "e1" }, directContext({ api: a }))) as Record<string, unknown>;
+    expect(out.note).toBeNull();
   });
 
   test("include fans out to tags and collections and adds sections", async () => {
@@ -167,6 +176,38 @@ describe("list_entry_children / rename / reorder / delete", () => {
     expect(bodies).toEqual([{ title: "New" }, { title: null }]);
   });
 
+  test("note PUT sends normalized text or null and returns the server's normalized value", async () => {
+    const path = "/api/archives/main/entries/e1/note";
+    const a = api1().on("PUT", path, { json: { note: "Stored note" } });
+    const d = directContext({ api: a });
+    const result = await callTool(setEntryNote, { entry_uid: "e1", note: "  New note  " }, d);
+    expect(jsonOf(result)).toEqual({ entry_uid: "e1", note: "Stored note" });
+    a.on("PUT", path, { json: { note: null } });
+    for (const note of [" \n\t ", null]) {
+      expect(jsonOf(await callTool(setEntryNote, { entry_uid: "e1", note }, d))).toEqual({ entry_uid: "e1", note: null });
+    }
+    expect(a.calls("PUT", path).map((r) => r.json)).toEqual([{ note: "New note" }, { note: null }, { note: null }]);
+  });
+
+  test("note validates the Unicode character limit before sending", async () => {
+    const path = "/api/archives/main/entries/e1/note";
+    const note = "😀".repeat(4000);
+    const a = api1().on("PUT", path, { json: { note } });
+    const d = directContext({ api: a });
+    expect((await callTool(setEntryNote, { entry_uid: "e1", note: ` ${note} ` }, d)).isError).toBeUndefined();
+    await expect(callTool(setEntryNote, { entry_uid: "e1", note: `${note}x` }, d)).rejects.toThrow("4000");
+    expect(a.calls("PUT", path).map((r) => r.json)).toEqual([{ note }]);
+  });
+
+  test("note encodes identifiers and maps a server permission refusal", async () => {
+    const path = "/api/archives/main/entries/..%2Fadmin/note";
+    const a = api1().on("PUT", path, { status: 403, json: { error: "read-only token" } });
+    const result = await callTool(setEntryNote, { entry_uid: "../admin", note: "Context" }, directContext({ api: a }));
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("403");
+    expect(a.calls("PUT", path)[0]?.json).toEqual({ note: "Context" });
+  });
+
   test("reorder PUTs child_uids; 403 and 400 are mapped", async () => {
     const a = api1().on("PUT", "/api/archives/main/entries/p/children/order", { status: 204 });
     const d = directContext({ api: a });
@@ -195,7 +236,7 @@ describe("over MCP", () => {
     await c?.close();
     c = undefined;
   });
-  const names = ["list_archives", "capture_options", "list_entries", "search_entries", "get_entry", "list_entry_children", "get_artifact", "download_artifact", "rename_entry", "reorder_children", "delete_entry"];
+  const names = ["list_archives", "capture_options", "list_entries", "search_entries", "get_entry", "list_entry_children", "get_artifact", "download_artifact", "rename_entry", "set_entry_note", "reorder_children", "delete_entry"];
 
   test("delete_entry requires confirm: true", async () => {
     const api = api1().on("DELETE", "/api/archives/main/entries/e1", { status: 204 });
@@ -225,7 +266,11 @@ describe("over MCP", () => {
     c = await connectInMemory({ config: { readonly: true } });
     const listed = toolNames((await c.client.listTools()).tools);
     expect(listed).toContain("get_artifact");
-    for (const n of ["rename_entry", "reorder_children", "delete_entry", "download_artifact"]) expect(listed).not.toContain(n);
+    for (const n of ["rename_entry", "set_entry_note", "reorder_children", "delete_entry", "download_artifact"]) expect(listed).not.toContain(n);
+    const refused = await c.client.callTool({ name: "set_entry_note", arguments: { entry_uid: "e1", note: "Context" } })
+      .then((result) => result.isError === true, () => true);
+    expect(refused).toBe(true);
+    expect(c.api.requests.some((request) => request.method === "PUT" && request.path.endsWith("/note"))).toBe(false);
   });
 
   test("the token never appears in an error", async () => {

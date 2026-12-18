@@ -33,6 +33,13 @@ Archived web pages keep their scripts and run them only in an opaque-origin sand
 links. Never serve archived HTML with `allow-same-origin` together with scripts, and never relax the artifact or blob
 CSP without that sandbox.
 
+Capture notes (`entry_note.rs`, `archived_entries.note`, max 4000 trimmed Unicode chars) attach user context to
+top-level entries. `CaptureConfig::note` and `perform_text_capture_for_job` write them on the run's root entries via
+`database::set_run_root_entry_notes` (so playlists/crawls annotate the container, sync reuses update only when a new
+non-empty note is given, and note persistence warnings never fail a capture). `PUT /api/archives/:id/entries/:uid/note`
+updates/clears them; `EntryDetail.note`, free-text search, exports, and `summarizer.rs` (`SummaryRequest.note` +
+`summary_input_digest`) read them.
+
 Pasted text takes a much shorter path: `perform_text_capture()` (`capture.rs`) skips source detection
 and every downloader shell-out — `downloader/text.rs` stages the body under `temp/`, hashes it, and the
 blob lands in `raw/` like any other artifact. Entrypoint is

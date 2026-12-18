@@ -129,6 +129,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   useEffect(() => { archiveIdRef.current = archiveId }, [archiveId])
   const fileInputRef = useRef(null)
   const [dragOver, setDragOver] = useState(false)
+  const [note, setNote] = useState('')
   // Mirror of items state kept in a ref so the native 'close' event handler
   // can read the latest items without going stale. Updated every render.
   const itemsRef = useRef([])
@@ -176,6 +177,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       probeTimers.current.clear()
       requestRef.current = { requestKey, draftKey }
       setItems(loadItems(initialItems, draftKey, false))
+      setNote('')
       return
     }
     const drafts = items.filter(it => it.kind !== 'file')
@@ -349,6 +351,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     if (open) {
       if (!wasOpenRef.current && !isFirstRenderRef.current && initialItems == null && requestKey == null) {
         setItems([makeItem()])
+        setNote('')
       }
       wasOpenRef.current = true
       isFirstRenderRef.current = false
@@ -469,7 +472,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     // Text submission
     if (submission.type === 'text') {
       try {
-        const job = await apiRef.current.submitTextCapture(aid, { title: submission.title, body: submission.body, mime: submission.mime })
+        const job = await apiRef.current.submitTextCapture(aid, { title: submission.title, body: submission.body, mime: submission.mime, ...(submission.note ? { note: submission.note } : {}) })
         const locator = `text:${submission.title}`
         // Notify App to add skeleton + persist
         onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid })
@@ -494,6 +497,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       modal_closer_enabled: modalCloserEnabled,
       via_freedium: freediumEnabled,
       download_subtitles: downloadSubtitles,
+      ...(submission.note ? { note: submission.note } : {}),
       ...extraExtensions,
     }
     try {
@@ -541,12 +545,13 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       batchRef.current.set(batchId, { total: toSubmit.length, archived: 0, warnings: 0, failed: 0, failedLocators: [], warningLocators: [] })
     }
     // Capture all submission data before any state changes
+    const captureNote = note.trim()
     const submissions = toSubmit.map(it => {
       if (it.kind === 'file') {
-        return { type: 'file', locator: it.uploadLocator, quality: 'best', extraExtensions: {} }
+        return { type: 'file', locator: it.uploadLocator, quality: 'best', extraExtensions: {}, note: captureNote }
       }
       if (it.kind === 'text') {
-        return { type: 'text', title: it.title.trim(), body: it.body, mime: it.mime }
+        return { type: 'text', title: it.title.trim(), body: it.body, mime: it.mime, note: captureNote }
       }
       const locator = it.locator.trim()
       // Cookies are host-scoped; localStorage is scoped to the exact origin.
@@ -565,6 +570,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       return {
         type: 'url',
         locator,
+        note: captureNote,
         crawl,
         quality: it.playlistItems !== null ? null : (it.quality || 'best'),
         extraExtensions: {
@@ -589,6 +595,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     // synchronously and the handler checks this flag to skip staged-file cleanup.
     isSubmittingRef.current = true
     setItems([makeItem()])
+    setNote('')
     dialogRef.current?.close()
     // Submit each in background
     submissions.forEach(submission =>
@@ -953,6 +960,18 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
             Add text
           </button>
         </div>
+
+        <label className="capture-note">
+          Note
+          <textarea
+            className="capture-text-input capture-note-input"
+            rows={2}
+            maxLength={4000}
+            placeholder="Why are you saving this? Which part matters?"
+            value={note}
+            onChange={e => setNote(e.target.value)}
+          />
+        </label>
 
         {/* ── Use my cookies toggle ────────────────────────── */}
         {browserApplicable && (

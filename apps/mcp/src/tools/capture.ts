@@ -11,6 +11,7 @@ import {
 } from "../client/schemas";
 import { resolveUploadFile } from "../lib/files";
 import { openMultipartFile } from "../lib/multipart";
+import { entryNoteInput } from "../lib/note";
 import { jsonResult } from "../lib/output";
 import type { ToolContext } from "./context";
 import {
@@ -39,6 +40,7 @@ const qualityValue = z
   .regex(/^(best|audio|\d+p)$/, { error: 'must be "best", "audio" or a height like "1080p"' });
 
 const fileOptionInputs = {
+  note: entryNoteInput.optional(),
   quality: qualityValue.optional().describe('Video quality cap: "best" (default), "audio", or a height such as "1080p"'),
   ublock_enabled: z.boolean().optional().describe("Override the instance uBlock setting for this capture (web pages)"),
   reader_mode: z.boolean().optional().describe("Distil web pages to article content (Readability) before archiving"),
@@ -95,6 +97,7 @@ function captureBody(locator: string, args: Record<string, unknown>): Record<str
   for (const key of BODY_KEYS) {
     if (args[key] !== undefined) body[key] = args[key];
   }
+  if (typeof args.note === "string" && args.note !== "") body.note = args.note;
   return body;
 }
 
@@ -184,6 +187,7 @@ export const captureText = defineTool({
     ...archiveInput,
     title: z.string().min(1).describe("Entry title"),
     body: z.string().min(1).describe("The text to archive (max 2 MiB)"),
+    note: entryNoteInput.optional(),
     mime: z.enum(["text/plain", "text/markdown"]).default("text/markdown").describe("Text format (default text/markdown)"),
     ...waitInput(CAPTURE_WAIT_S),
   },
@@ -195,6 +199,7 @@ export const captureText = defineTool({
       title: args.title,
       body: args.body,
       mime: args.mime,
+      ...(args.note ? { note: args.note } : {}),
     });
     return finishCapture(ctx, archive, accepted, args);
   },

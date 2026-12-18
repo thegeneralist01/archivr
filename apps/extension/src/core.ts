@@ -319,6 +319,9 @@ export function captureRequestOptions(options: unknown): Record<string, unknown>
   const payload: Record<string, unknown> = {};
   if (typeof options !== "object" || options === null) return payload;
   const values = options as Record<string, unknown>;
+  if (typeof values.note === "string" && values.note.trim()) {
+    payload.note = values.note.trim();
+  }
   for (const key of [
     "ublock_enabled",
     "reader_mode",

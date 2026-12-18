@@ -150,6 +150,12 @@ async fn hidden_entry_is_not_found_on_every_by_uid_endpoint() {
             Some(json!({"kind": "agent", "summary": "x"})),
             StatusCode::CREATED,
         ),
+        (
+            "PUT",
+            "/note",
+            Some(json!({"note": "pwned"})),
+            StatusCode::OK,
+        ),
     ]);
     for (method, suffix, body, _) in &cases {
         let uri = entry_path(hidden, suffix);
@@ -161,15 +167,16 @@ async fn hidden_entry_is_not_found_on_every_by_uid_endpoint() {
 
     // Nothing was changed behind the 404s.
     let conn = database::open_or_initialize(&w.f.archive_path).unwrap();
-    let (title, tags): (String, i64) = conn
+    let (title, note, tags): (String, Option<String>, i64) = conn
         .query_row(
-            "SELECT title, (SELECT COUNT(*) FROM entry_tag_assignments) \
+            "SELECT title, note, (SELECT COUNT(*) FROM entry_tag_assignments) \
              FROM archived_entries WHERE entry_uid = ?1",
             [hidden],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .expect("entry must still exist");
     assert_eq!(title, "Hidden note");
+    assert_eq!(note, None);
     assert_eq!(tags, 0);
     let jobs: i64 = conn
         .query_row("SELECT COUNT(*) FROM capture_jobs", [], |r| r.get(0))
@@ -234,6 +241,15 @@ async fn visible_entry_can_be_written_by_whoever_sees_it() {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = send_json(
+            &w.f.router,
+            "PUT",
+            &entry_path(uid, "/note"),
+            Some(cookie),
+            Some(&json!({"note": format!("note for {title}")})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         let (status, _) = send_json(
             &w.f.router,
             "POST",

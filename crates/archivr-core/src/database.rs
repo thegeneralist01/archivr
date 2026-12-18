@@ -395,7 +395,8 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
             source_metadata_json TEXT NOT NULL DEFAULT '{}',
             display_metadata_json TEXT,
             cached_bytes INTEGER NOT NULL DEFAULT 0,
-            position INTEGER
+            position INTEGER,
+            note TEXT
         );
 
         CREATE TABLE IF NOT EXISTS blobs (
@@ -593,6 +594,9 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE entry_summaries ADD COLUMN resolved_model TEXT",
         [],
     );
+    // Migration: user-written capture note (`entry_note`). Silently ignored
+    // when the column already exists (idempotent).
+    let _ = conn.execute("ALTER TABLE archived_entries ADD COLUMN note TEXT", []);
     // Migration: add requires_auth column to existing collections tables.
     // Silently ignored when the column already exists (idempotent).
     let _ = conn.execute(
@@ -1390,6 +1394,44 @@ pub fn update_entry_title(conn: &Connection, entry_uid: &str, title: Option<&str
         params![title, entry_uid],
     )?;
     Ok(n > 0)
+}
+
+/// Sets or clears (`None`) an entry's capture note; callers normalize it with
+/// [`crate::entry_note::normalize`]. Returns `Ok(false)` if the entry_uid was not found.
+pub fn update_entry_note(conn: &Connection, entry_uid: &str, note: Option<&str>) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE archived_entries SET note = ?1 WHERE entry_uid = ?2",
+        params![note, entry_uid],
+    )?;
+    Ok(n > 0)
+}
+
+/// The capture note of an entry; `None` when it has none or does not exist.
+pub fn get_entry_note(conn: &Connection, entry_uid: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT note FROM archived_entries WHERE entry_uid = ?1",
+            [entry_uid],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Sets `note` on the top-level entries produced by run `run_uid`: a single
+/// item, or the container of a playlist/channel/crawl (children are skipped).
+/// Returns the number of entries updated.
+pub fn set_run_root_entry_notes(conn: &Connection, run_uid: &str, note: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE archived_entries SET note = ?1
+         WHERE parent_entry_id IS NULL
+           AND id IN (
+               SELECT i.produced_entry_id FROM archive_run_items i
+               JOIN archive_runs r ON r.id = i.run_id
+               WHERE r.run_uid = ?2 AND i.produced_entry_id IS NOT NULL
+           )",
+        params![note, run_uid],
+    )?)
 }
 
 /// Sets `title` only while the entry's title is still `expected` (compare-and-set), so a rename

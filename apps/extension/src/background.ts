@@ -420,6 +420,7 @@ async function invoke(
         title: input.title,
         body: input.body,
         mime: input.mime || "text/plain",
+        ...(typeof input.note === "string" && input.note.trim() ? { note: input.note.trim() } : {}),
       });
       await recordJob(config, data, sender.tab?.id);
       return data;
