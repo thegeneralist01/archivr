@@ -154,7 +154,7 @@ fn render_entry_body(
     {
         let mut lines = note.lines();
         if let Some(first) = lines.next() {
-            out.push_str(&format!("> **Note:** {first}\n"));
+            out.push_str(&format!("> **Purpose:** {first}\n"));
             for line in lines {
                 if line.is_empty() {
                     out.push_str(">\n");

@@ -285,7 +285,7 @@ fn render_entry(
                 .map(|line| esc(line.strip_suffix('\r').unwrap_or(line)))
                 .collect::<Vec<_>>()
                 .join("<br>");
-            format!(r#"<p class="ax-note"><strong>Note:</strong> {formatted}</p>"#)
+            format!(r#"<p class="ax-note"><strong>Purpose:</strong> {formatted}</p>"#)
         })
         .unwrap_or_default();
 

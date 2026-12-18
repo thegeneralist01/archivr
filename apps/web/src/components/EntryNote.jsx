@@ -19,10 +19,10 @@ export function EntryNoteForm({ archiveId, entryUid, draft, onDraftChange, onSav
     <form className="rail-summary-editor" onSubmit={handleSubmit} aria-busy={busy}>
       <textarea
         className="rail-summary-editor__textarea"
-        aria-label="Note"
+        aria-label="Purpose"
         rows={4}
         maxLength={4000}
-        placeholder="Why are you saving this? Which part matters?"
+        placeholder="Why did you save this? Which part matters?"
         value={draft}
         onChange={event => onDraftChange(event.target.value)}
         disabled={busy}
@@ -49,9 +49,10 @@ export default function EntryNote({ archiveId, entryUid, note, canEdit }) {
   useEffect(() => { setStoredNote(note) }, [note])
 
   if (!storedNote && !canEdit) return null
+  const showHeading = Boolean(storedNote || editing)
   return (
-    <section className="rail-note" aria-label="Note">
-      <h3 className="rail-section-heading">Note</h3>
+    <section className={`rail-note${showHeading ? '' : ' rail-note--empty'}`} aria-label="Purpose">
+      {showHeading && <h3 className="rail-section-heading">Purpose</h3>}
       {editing && canEdit ? (
         <EntryNoteForm archiveId={archiveId} entryUid={entryUid} draft={draft} onDraftChange={setDraft}
           onSaved={value => { setStoredNote(value); setEditing(false) }}
@@ -64,7 +65,7 @@ export default function EntryNote({ archiveId, entryUid, note, canEdit }) {
             setDraft(storedNote ?? '')
             setError('')
             setEditing(true)
-          }}>{storedNote ? 'Edit note' : 'Add note'}</button>}
+          }}>{storedNote ? 'Edit purpose' : 'Add purpose'}</button>}
         </>
       )}
     </section>

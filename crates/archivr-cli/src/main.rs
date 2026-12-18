@@ -23,9 +23,9 @@ enum Command {
     Archive {
         /// URL or Path to archive
         path: String,
-        /// Optional note explaining why this is being archived or which part matters (max 4000 chars)
-        #[arg(long, value_name = "TEXT")]
-        note: Option<String>,
+        /// Optional purpose explaining why this is being archived or which part matters (max 4000 chars)
+        #[arg(long, alias = "note", value_name = "TEXT")]
+        purpose: Option<String>,
         /// Skip downloading YouTube subtitles
         #[arg(long)]
         no_subtitles: bool,
@@ -160,7 +160,7 @@ fn main() -> Result<()> {
     match args.command {
         Command::Archive {
             ref path,
-            ref note,
+            ref purpose,
             no_subtitles,
             ref auto_title_providers,
             crawl,
@@ -173,7 +173,7 @@ fn main() -> Result<()> {
         } => {
             // Validated before capturing so a typo fails fast instead of after the download.
             let title_kinds = auto_title_kinds(auto_title_providers.as_deref())?;
-            let note = archivr_core::entry_note::normalize(note.as_deref())?;
+            let note = archivr_core::entry_note::normalize(purpose.as_deref())?;
             let crawl_options = if crawl {
                 if let Err(message) =
                     crawl::check_crawl_limits(crawl_depth, crawl_max_pages, crawl_max_file_mib)

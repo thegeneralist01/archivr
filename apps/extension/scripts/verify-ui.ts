@@ -338,7 +338,9 @@ try {
           { items, requestKey },
         );
         await page.waitForSelector("dialog[open]");
-        const noteField = page.getByRole("textbox", { name: "Note", exact: true });
+        const advToggle = page.getByRole("button", { name: "Advanced options" });
+        if (await advToggle.getAttribute("aria-expanded") !== "true") await advToggle.click();
+        const noteField = page.getByRole("textbox", { name: "Purpose", exact: true });
         if (await noteField.inputValue() !== "")
           failures.push(`${requestKey} capture reused the previous note`);
         await noteField.fill(note);
@@ -529,7 +531,9 @@ try {
         const button = document.querySelector("archivr-capture")?.shadowRoot?.querySelector(".capture-submit") as HTMLButtonElement | null;
         return button && !button.disabled;
       });
-      await page.getByRole("textbox", { name: "Note", exact: true }).fill("  Keep both sources  ");
+      const advToggle = page.getByRole("button", { name: "Advanced options" });
+      if (await advToggle.getAttribute("aria-expanded") !== "true") await advToggle.click();
+      await page.getByRole("textbox", { name: "Purpose", exact: true }).fill("  Keep both sources  ");
       await submit.click();
       await page.waitForFunction(() => (window as any).__requests.filter((r: any) => r.method === "submitCapture").length === 2);
       const requests = await page.evaluate(() => (window as any).__requests.filter((r: any) => r.method === "submitCapture"));

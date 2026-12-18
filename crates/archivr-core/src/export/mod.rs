@@ -1132,9 +1132,9 @@ mod tests {
         let html = read_zip_entry(file, "index.html");
         assert!(
             html.contains(
-                r#"<p class="ax-note"><strong>Note:</strong> Line 1<br>Line 2 &amp; &lt;tag&gt;</p>"#
+                r#"<p class="ax-note"><strong>Purpose:</strong> Line 1<br>Line 2 &amp; &lt;tag&gt;</p>"#
             ),
-            "html missing escaped note: {html}"
+            "html missing escaped purpose: {html}"
         );
 
         let md_export = export_entries(
@@ -1151,8 +1151,8 @@ mod tests {
         let (file, _, _, _) = md_export.open().unwrap();
         let md = read_zip_entry(file, "index.md");
         assert!(
-            md.contains("> **Note:** Line 1\n> Line 2 & <tag>\n\n"),
-            "markdown missing blockquote note: {md}"
+            md.contains("> **Purpose:** Line 1\n> Line 2 & <tag>\n\n"),
+            "markdown missing blockquote purpose: {md}"
         );
     }
 

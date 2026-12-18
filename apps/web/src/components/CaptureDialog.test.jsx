@@ -25,11 +25,11 @@ function storage(values = {}) {
 }
 
 describe('shared CaptureDialog', () => {
-  test('offers a compact optional Note for every capture mode', () => {
+  test('keeps Purpose tucked inside Advanced options by default', () => {
     globalThis.sessionStorage = storage()
     const markup = renderToStaticMarkup(<CaptureDialog open archiveId="personal" />)
-    expect(markup).toMatch(/<label class="capture-note">Note<textarea[^>]*rows="2"[^>]*maxLength="4000"/)
-    expect(markup).toContain('Why are you saving this? Which part matters?')
+    expect(markup).toContain('Advanced options')
+    expect(markup).not.toContain('capture-purpose-field')
   })
 
   test('sends trimmed notes for URL, staged file and pasted text captures', async () => {
