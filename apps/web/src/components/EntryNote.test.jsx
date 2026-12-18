@@ -39,22 +39,25 @@ describe('entry note', () => {
           detail={{ summary, artifacts: [], note: 'Read section two' }} isPublicSession={isPublicSession} />
       </AuthContext.Provider>,
     )
-    for (const role of [2, 6, 14]) expect(render(role)).toContain('Edit note')
+    for (const role of [2, 6, 14]) expect(render(role)).toContain('Edit purpose')
     for (const role of [0, 1, 4, 8]) {
       expect(render(role)).toContain('Read section two')
-      expect(render(role)).not.toContain('Edit note')
+      expect(render(role)).not.toContain('Edit purpose')
     }
     expect(render(null, true)).toContain('Read section two')
-    expect(render(null, true)).not.toContain('Edit note')
+    expect(render(null, true)).not.toContain('Edit purpose')
     expect(render(2, false, 'next-entry')).not.toContain('Read section two')
   })
 
-  test('preserves line breaks and escapes note content for read-only readers', () => {
+  test('preserves line breaks and omits heading when empty', () => {
     const markup = renderToStaticMarkup(<EntryNote note={'Why this matters\n<script>alert(1)</script>'} canEdit={false} />)
+    expect(markup).toContain('>Purpose</h3>')
     expect(markup).toContain('Why this matters\n&lt;script&gt;alert(1)&lt;/script&gt;')
-    expect(markup).not.toContain('Edit note')
+    expect(markup).not.toContain('Edit purpose')
     expect(renderToStaticMarkup(<EntryNote note={null} canEdit={false} />)).toBe('')
-    expect(renderToStaticMarkup(<EntryNote note={null} canEdit />)).toContain('Add note')
+    const emptyEditable = renderToStaticMarkup(<EntryNote note={null} canEdit />)
+    expect(emptyEditable).toContain('Add purpose')
+    expect(emptyEditable).not.toContain('>Purpose</h3>')
   })
 
   test('saves the typed draft and uses the normalized server response', async () => {

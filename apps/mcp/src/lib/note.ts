@@ -8,5 +8,5 @@ export const entryNoteInput = z.string().trim().refine((value) => {
   }
   return true;
 }, "note must not exceed 4000 characters").describe(
-  "Why this is being archived / which part matters; stored with the entry and used as context for summaries and classification. Maximum 4000 characters after trimming.",
+  "Purpose of archiving this (why it is saved / which part matters); stored with the entry (API field `note`) and used as context for summaries and classification. Maximum 4000 characters after trimming.",
 );

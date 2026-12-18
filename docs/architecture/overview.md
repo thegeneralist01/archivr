@@ -238,7 +238,7 @@ Summaries are a **post-capture, manually triggered** subsystem. Nothing in `capt
 summarizer; a summary exists only because someone pressed generate in the Summary section of
 `ContextRail.jsx`.
 
-Entries may carry an optional user-written **capture note** (`archived_entries.note`, normalized and capped at 4000
+Entries may carry an optional user-written **purpose** (`archived_entries.note`, normalized and capped at 4000
 characters by `entry_note::normalize`). It is set on top-level entries at capture time (`CaptureConfig::note`,
 `perform_text_capture_for_job`) or edited via `PUT /api/archives/:id/entries/:uid/note`.
 

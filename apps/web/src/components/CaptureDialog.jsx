@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState } from 'react'
+import { useId, useRef, useEffect, useState } from 'react'
 import * as defaultApi from '../api'
 import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError } from '../captureRequests'
 import { toRows, validateBrowserData, buildBrowserSessionPayload } from '../browserData.js'
@@ -130,6 +130,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   const fileInputRef = useRef(null)
   const [dragOver, setDragOver] = useState(false)
   const [note, setNote] = useState('')
+  const purposeId = useId()
+  const purposeDescId = useId()
   // Mirror of items state kept in a ref so the native 'close' event handler
   // can read the latest items without going stale. Updated every render.
   const itemsRef = useRef([])
@@ -961,18 +963,6 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           </button>
         </div>
 
-        <label className="capture-note">
-          Note
-          <textarea
-            className="capture-text-input capture-note-input"
-            rows={2}
-            maxLength={4000}
-            placeholder="Why are you saving this? Which part matters?"
-            value={note}
-            onChange={e => setNote(e.target.value)}
-          />
-        </label>
-
         {/* ── Use my cookies toggle ────────────────────────── */}
         {browserApplicable && (
           <BrowserSessionToggle
@@ -1002,6 +992,22 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           </button>
           {advancedOpen && (
             <div className="capture-advanced-panel">
+              <div className="capture-purpose-field">
+                <label className="capture-ext-name" htmlFor={purposeId}>Purpose</label>
+                <span id={purposeDescId} className="capture-ext-desc">
+                  Why you are saving this or which part matters — used for search and summaries
+                </span>
+                <textarea
+                  id={purposeId}
+                  aria-describedby={purposeDescId}
+                  className="capture-text-input capture-note-input"
+                  rows={2}
+                  maxLength={4000}
+                  placeholder="Optional context…"
+                  value={note}
+                  onChange={e => setNote(e.target.value)}
+                />
+              </div>
               <label className="capture-ext-row">
                 <span className="capture-ext-label">
                   <span className="capture-ext-name">uBlock Origin Lite</span>

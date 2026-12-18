@@ -200,22 +200,22 @@ and anything it would load from the network at view time (search results, commen
 **Scripts** in the preview toolbar to see the static snapshot exactly as it was captured. Reader-mode and Freedium
 captures stay static.
 
-### Capture notes
+### Capture purpose
 
-Every capture — URL, uploaded file, crawl, playlist/channel, or pasted text — accepts an optional **Note** (up to 4000
-characters after trimming) to record why something was saved or which part matters.
+Every capture — URL, uploaded file, crawl, playlist/channel, or pasted text — accepts an optional **Purpose** (up to
+4000 characters after trimming) to record why something was saved or which part matters.
 
-- **Web UI & extension:** the **Note** textarea in the capture dialog, or **Add note** / **Edit note** in the entry
-  detail panel (`Note`). Blank input clears the note.
+- **Web UI & extension:** **Advanced options → Purpose** in the capture dialog, or **Add purpose** / **Edit purpose**
+  in the entry detail panel (`Purpose`). Blank input clears it.
 - **API:** `"note": "..."` on `POST /api/archives/:id/captures` or `POST /api/archives/:id/captures/text`; `PUT
-  /api/archives/:id/entries/:uid/note` with `{"note": "..." | null}` sets or clears it later (returned on
+  /api/archives/:id/entries/:uid/note` with `{"note": "..." | null}` sets or clears it later (returned as `note` on
   `GET /api/archives/:id/entries/:uid`).
-- **CLI:** `archivr archive --note "..." <locator>`.
+- **CLI:** `archivr archive --purpose "..." <locator>` (`--note` also accepted).
 
-Notes are attached to the top-level entry (for playlists, channels, and crawls, the container entry). Re-archiving or
-syncing without a note leaves any existing note untouched; supplying a new non-empty note replaces it. Capture notes
-are matched by free-text search, included in HTML and Markdown exports, and passed as user context (never instructions)
-when generating an LLM summary.
+The purpose is attached to the top-level entry (for playlists, channels, and crawls, the container entry). Re-archiving
+or syncing without one leaves any existing purpose untouched; supplying a new non-empty one replaces it. It is matched
+by free-text search, included in HTML and Markdown exports, and passed as user context (never instructions) when
+generating an LLM summary.
 
 ### Text notes
 
