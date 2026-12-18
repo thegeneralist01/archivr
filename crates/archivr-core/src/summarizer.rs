@@ -45,10 +45,10 @@ pub const MAX_SUMMARY_IMAGE_TOTAL_BYTES: u64 = 12 * 1024 * 1024;
 /// User-safe copy for entries whose archived artifacts do not contain
 /// summarizable text. Keep this separate from provider and archive failures.
 pub const UNSUPPORTED_SUMMARY_CONTENT_HEADING: &str = "This entry can’t be summarized yet.";
-pub const UNSUPPORTED_SUMMARY_CONTENT_DETAIL: &str = "It doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and YouTube videos with subtitles. Other video, audio, and image-only entries need a transcript or text source.";
+pub const UNSUPPORTED_SUMMARY_CONTENT_DETAIL: &str = "It doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and video or audio entries with subtitles or a transcript. Image-only and untranscribed media entries need a transcript or text source.";
 pub const UNSUPPORTED_SUMMARY_CONTENT_MESSAGE: &str = concat!(
     "This entry can’t be summarized yet.\n\n",
-    "It doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and YouTube videos with subtitles. Other video, audio, and image-only entries need a transcript or text source."
+    "It doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and video or audio entries with subtitles or a transcript. Image-only and untranscribed media entries need a transcript or text source."
 );
 
 /// User-safe copy for YouTube videos with no usable subtitle track, neither
@@ -1148,11 +1148,11 @@ pub(crate) fn artifact_text_content(
     Ok(content)
 }
 
-/// Picks the single best usable `subtitle` track of a YouTube video and
+/// Picks the single best usable `subtitle` track of an entry and
 /// reduces it to a labelled transcript. Tracks are ordered by
 /// [`subtitles::subtitle_track_rank`], ties broken by artifact id, so the
 /// choice (and therefore the digest) is deterministic.
-fn youtube_transcript_content(
+fn transcript_content(
     conn: &rusqlite::Connection,
     store_path: &Path,
     entry_id: i64,
@@ -1339,9 +1339,19 @@ pub fn build_summary_input(
         .and_then(|n| crate::entry_note::normalize(Some(n)).ok().flatten());
 
     let content = if source_kind == "youtube" && entity_kind == "video" {
-        youtube_transcript_content(&conn, &paths.store_path, entry_id)?
+        transcript_content(&conn, &paths.store_path, entry_id)?
     } else {
-        artifact_text_content(&conn, &paths.store_path, entry_id, &entity_kind)?
+        match artifact_text_content(&conn, &paths.store_path, entry_id, &entity_kind) {
+            Ok(text) => text,
+            Err(e) if is_unsupported_summary_content_error(&e) => {
+                match transcript_content(&conn, &paths.store_path, entry_id) {
+                    Ok(transcript) => transcript,
+                    Err(sub_err) if is_no_subtitles_error(&sub_err) => return Err(e),
+                    Err(sub_err) => return Err(sub_err),
+                }
+            }
+            Err(e) => return Err(e),
+        }
     };
     // Truncate on a char boundary, then hash: the digest must describe the
     // bytes actually sent, or the cache would key on content the model never saw.
@@ -1372,14 +1382,14 @@ pub fn build_summary_input(
     })
 }
 
-/// Builds the summary input for a YouTube video that had no usable subtitles
-/// at preflight, in this order: subtitles fetched from the original video
-/// (a no-op for other entries or when a usable track is already archived),
-/// then — only if that still leaves none and `transcription` is given — a
-/// local transcription of the audio.
+/// Builds the summary input for a video or audio entry that had no usable
+/// subtitles/transcript at preflight, in this order: subtitles fetched from
+/// the original video (for YouTube videos; a no-op for other entries or when
+/// a usable track is already archived), then — only if that still leaves none
+/// and `transcription` is given — a local transcription of the audio.
 ///
-/// Without `transcription` this still returns the no-subtitles error when
-/// nothing usable could be fetched. With it, failures carry a
+/// Without `transcription` this returns `NoSubtitlesAvailable` (YouTube) or
+/// `UnsupportedSummaryContent` (other media). With it, failures carry a
 /// [`transcriber::TranscriptionUserMessage`].
 pub fn build_summary_input_with_subtitle_fetch(
     paths: &ArchivePaths,
@@ -1399,6 +1409,22 @@ pub fn build_summary_input_with_subtitle_fetch(
             Some(request) => request,
             None => return Err(e),
         },
+        Err(e) if is_unsupported_summary_content_error(&e) => match transcription {
+            Some(request) => {
+                let conn = database::open_or_initialize(&paths.archive_path)?;
+                let transcribable =
+                    database::entry_source_info(&conn, entry_uid)?.is_some_and(|info| {
+                        transcriber::entry_is_transcribable(&conn, &paths.store_path, &info)
+                            .unwrap_or(false)
+                    });
+                if transcribable {
+                    request
+                } else {
+                    return Err(e);
+                }
+            }
+            None => return Err(e),
+        },
         Err(e) => return Err(e),
     };
 
@@ -1406,15 +1432,18 @@ pub fn build_summary_input_with_subtitle_fetch(
         paths,
         entry_uid,
         request,
-        outcome.original_language.as_deref(),
-        cookie_rules,
+        &transcriber::TranscribeOptions {
+            language: outcome.original_language.as_deref(),
+            even_with_subtitles: false,
+            cookie_rules,
+            on_started: None,
+        },
     )?;
     match build_summary_input(paths, entry_uid, options) {
-        Err(e) if is_no_subtitles_error(&e) => {
-            Err(e.context(transcriber::TranscriptionUserMessage(
+        Err(e) if is_no_subtitles_error(&e) || is_unsupported_summary_content_error(&e) => Err(e
+            .context(transcriber::TranscriptionUserMessage(
                 NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE.to_string(),
-            )))
-        }
+            ))),
         other => other,
     }
 }
@@ -2378,7 +2407,7 @@ mod tests {
         assert!(!is_unsupported_summary_content_error(&read_error));
         assert_eq!(
             UNSUPPORTED_SUMMARY_CONTENT_MESSAGE,
-            "This entry can’t be summarized yet.\n\nIt doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and YouTube videos with subtitles. Other video, audio, and image-only entries need a transcript or text source."
+            "This entry can’t be summarized yet.\n\nIt doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and video or audio entries with subtitles or a transcript. Image-only and untranscribed media entries need a transcript or text source."
         );
 
         assert!(!is_unsupported_summary_content_error(&anyhow!(
@@ -2568,21 +2597,35 @@ mod tests {
     }
 
     #[test]
-    fn non_youtube_video_still_unsupported() {
-        let (_temp, paths, entry_uid, entry_id) = video_summary_fixture("tiktok");
-        // Subtitle artifacts are ignored outside YouTube videos.
-        add_subtitle_artifact(
-            &paths,
-            entry_id,
-            "manual.en.srt",
-            MANUAL_EN_SRT,
-            "en",
-            "manual",
-        );
+    fn non_youtube_video_without_transcript_is_unsupported() {
+        let (_temp, paths, entry_uid, _entry_id) = video_summary_fixture("tiktok");
         let err =
             build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap_err();
         assert!(is_unsupported_summary_content_error(&err));
         assert!(!is_no_subtitles_error(&err));
+    }
+
+    #[test]
+    fn non_youtube_video_with_transcript_is_summarizable() {
+        let (_temp, paths, entry_uid, entry_id) = video_summary_fixture("tiktok");
+        add_subtitle_artifact(
+            &paths,
+            entry_id,
+            "transcript.en.vtt",
+            MANUAL_EN_SRT,
+            "en",
+            "transcribed",
+        );
+        let input =
+            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
+        assert!(
+            input
+                .request
+                .content
+                .starts_with("Transcript (en, transcribed subtitles):"),
+            "got: {}",
+            input.request.content
+        );
     }
 
     #[test]

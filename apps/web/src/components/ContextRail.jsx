@@ -1,8 +1,10 @@
 import { useState, useEffect, useLayoutEffect, useRef, useContext } from 'react'
-import { fetchEntryTags, assignTag, removeTag, listEntryCollections, listCollections, addEntryToCollection, updateEntryTitle, generateThreadTitle, deleteEntry, rearchiveEntry, pollCaptureJob, fetchEntrySummary, requestEntrySummary, saveEntrySummary, fetchTranscriptionEngines, patchMe } from '../api'
+import { fetchEntryTags, assignTag, removeTag, listEntryCollections, listCollections, addEntryToCollection, updateEntryTitle, generateThreadTitle, deleteEntry, rearchiveEntry, pollCaptureJob, fetchEntrySummary, requestEntrySummary, saveEntrySummary, patchMe } from '../api'
 import { AuthContext } from '../App.jsx'
 import EntryNote from './EntryNote.jsx'
 import ExportDialog from './ExportDialog'
+import TranscriptView from './TranscriptView.jsx'
+import { useEntryTranscription } from '../useEntryTranscription'
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath } from '../utils'
 
 const VIS_LABEL = { 0: 'Private', 1: 'Public', 2: 'Users only', 3: 'Public' }
@@ -18,10 +20,9 @@ const SUMMARY_PROVIDERS = [
 const PROVIDER_LABEL = Object.fromEntries(SUMMARY_PROVIDERS.map(p => [p.value, p.label]))
 const SUMMARY_SOURCE_LABEL = { ...PROVIDER_LABEL, agent: 'Agent', manual: 'Edited by hand' }
 const SUMMARY_PROVIDER_KEY = 'archivr:summary:provider'
-const SUMMARY_TRANSCRIBE_ENGINE_KEY = 'archivr:summary:transcribe-engine'
 const SUMMARY_POLL_MS = 1500
 const UNSUPPORTED_SUMMARY_CONTENT_HEADING = 'This entry can’t be summarized yet.'
-const UNSUPPORTED_SUMMARY_CONTENT_DETAIL = 'It doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and YouTube videos with subtitles. Other video, audio, and image-only entries need a transcript or text source.'
+const UNSUPPORTED_SUMMARY_CONTENT_DETAIL = 'It doesn’t contain archived text that a summary provider can read. Summaries currently support text notes, web pages, X posts and threads, X Articles, and video or audio entries with subtitles or a transcript. Image-only and untranscribed media entries need a transcript or text source.'
 const UNSUPPORTED_SUMMARY_CONTENT_MESSAGE = `${UNSUPPORTED_SUMMARY_CONTENT_HEADING}\n\n${UNSUPPORTED_SUMMARY_CONTENT_DETAIL}`
 
 // Summaries are stored as the raw JSON string the model produced (normalized
@@ -107,13 +108,12 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     }
   }, [currentUser?.summary_provider])
   const [includeSummaryImages, setIncludeSummaryImages] = useState(false)
-  // Local transcription engines offered by the server ([] = feature off) and
-  // the one picked for YouTube videos without subtitles ('' = none).
-  const [transcriptionEngines, setTranscriptionEngines] = useState([])
-  const [transcribeEngine, setTranscribeEngine] = useState(() => {
-    try {
-      return sessionStorage.getItem(SUMMARY_TRANSCRIBE_ENGINE_KEY) || ''
-    } catch { return '' }
+  const transcription = useEntryTranscription({
+    archiveId,
+    entryUid: detail?.summary?.entry_uid ?? null,
+    detail,
+    isPublicSession,
+    onDetailRefresh,
   })
   const [editingSummary, setEditingSummary] = useState(false)
   const [summaryDraft, setSummaryDraft] = useState({ tldr: '', summary: '', tags: '' })
@@ -274,32 +274,8 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     summaryGenerateAbortRef.current?.abort()
   }, [])
 
-  useEffect(() => {
-    if (isPublicSession) {
-      setTranscriptionEngines([])
-      return
-    }
-    const controller = new AbortController()
-    fetchTranscriptionEngines({ signal: controller.signal }).then(list => {
-      if (controller.signal.aborted) return
-      const engines = Array.isArray(list) ? list : []
-      setTranscriptionEngines(engines)
-      setTranscribeEngine(current => {
-        if (!current || engines.some(t => t.kind === current)) return current
-        try { sessionStorage.removeItem(SUMMARY_TRANSCRIBE_ENGINE_KEY) } catch { /* private mode */ }
-        return ''
-      })
-    }).catch(() => {
-      if (!controller.signal.aborted) setTranscriptionEngines([])
-    })
-    return () => controller.abort()
-  }, [isPublicSession])
-
-  // The engine is only offered (and sent) for YouTube videos, so a stale
-  // session choice never reaches the server for other entries.
-  const transcribeAvailable = transcriptionEngines.length > 0 &&
-    detail?.summary?.source_kind === 'youtube' &&
-    detail?.summary?.entity_kind === 'video'
+  // Offered for any entry with transcribable audio/video (YouTube or local/archived media).
+  const transcribeAvailable = transcription.engines.length > 0 && transcription.transcribable
 
   async function handleGenerateSummary(force = false) {
     if (!archiveId || !detail?.summary?.entry_uid || summaryBusy) return
@@ -316,7 +292,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
         provider: summaryProvider,
         force,
         includeImages: includeSummaryImages,
-        transcribeEngine: transcribeAvailable ? transcribeEngine : '',
+        transcribeEngine: transcribeAvailable ? transcription.selectedEngine : '',
         signal: controller.signal,
       })
       if (controller.signal.aborted || summarySelectionRef.current !== selectionKey) return
@@ -381,10 +357,6 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     }
   }
 
-  function handleTranscribeEngineChange(value) {
-    setTranscribeEngine(value)
-    try { sessionStorage.setItem(SUMMARY_TRANSCRIBE_ENGINE_KEY, value) } catch { /* private mode */ }
-  }
 
   // Fetch available collections whenever archiveId is available
   useEffect(() => {
@@ -842,7 +814,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
             </button>
           )}
           {isPreviewable && onOpenPreview && (
-            <button className="rail-preview-btn" data-shortcut="open" onClick={onOpenPreview}>
+            <button className="rail-preview-btn" data-shortcut="open" onClick={() => onOpenPreview()}>
               Preview
             </button>
           )}
@@ -985,16 +957,16 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
                       <>
                         <select
                           className="rail-summary-select"
-                          value={transcribeEngine}
-                          onChange={e => handleTranscribeEngineChange(e.target.value)}
+                          value={transcription.selectedEngine}
+                          onChange={e => transcription.setSelectedEngine(e.target.value)}
                           aria-label="Local transcription if no subtitles"
                         >
                           <option value="">No local transcription</option>
-                          {transcriptionEngines.map(t => (
+                          {transcription.engines.map(t => (
                             <option key={t.kind} value={t.kind}>{t.label}{t.english_only ? ' (English only)' : ''}</option>
                           ))}
                         </select>
-                        <p className="rail-summary-transcribe-note">Used only if this video has no subtitles. Transcription runs on this server and can take several minutes.</p>
+                        <p className="rail-summary-transcribe-note">Used only if this entry has no subtitles or transcript. Transcription runs on this server and can take several minutes.</p>
                       </>
                     )}
                     <div className={`rail-summary-image-option${summaryProvider === 'claude_cli' ? ' rail-summary-image-option--disabled' : ''}`}>
@@ -1025,6 +997,36 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
               </div>
             )
           })()}
+
+          {(transcription.tracks.length > 0 ||
+            (!isPublicSession && (transcription.transcribable || transcription.attempt || transcription.latestTranscription))) && (
+            <div className="rail-section rail-transcript">
+              <div className="rail-section-heading">Transcript</div>
+              <TranscriptView
+                archiveId={archiveId}
+                entryUid={detail.summary.entry_uid}
+                tracks={transcription.tracks}
+                transcribable={transcription.transcribable}
+                attempt={transcription.attempt}
+                latestTranscription={transcription.latestTranscription}
+                engines={transcription.engines}
+                selectedEngine={transcription.selectedEngine}
+                onEngineChange={transcription.setSelectedEngine}
+                busy={transcription.busy}
+                errorText={transcription.errorText}
+                onTranscribe={transcription.startTranscription}
+                isPublicSession={isPublicSession}
+                onSeek={secs => {
+                  if (isAudio && onPlay) {
+                    onPlay(primaryMediaUrl, selectedEntry, secs)
+                  } else {
+                    onOpenPreview?.(secs)
+                  }
+                }}
+                compact
+              />
+            </div>
+          )}
 
           <div className="meta-list">
             {metaRows.filter(([, v]) => v != null && v !== '').map(([label, value]) => (

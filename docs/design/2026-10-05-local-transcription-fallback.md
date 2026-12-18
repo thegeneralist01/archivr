@@ -872,3 +872,19 @@ The implementation follows this spec except where listed. Order of the summary p
 
 - **Phonon-2 (`fermion-research` 0.2.9, MLX backend on Apple silicon, 2026-10-05).** `fermion transcribe phonon-2 <wav> --json` prints one JSON object with the keys `text`, `model` (`"FermionResearch/Phonon-2"`), `profile`, `backend`, `engine`, `duration_seconds`, `decode_seconds`, `wall_seconds`, `segment_count`, `segments` (`[{id, start, end, text}]`), `words` (`[{text, start, end}]`) and `truncated` (bool). The first run downloaded and verified the weights into `~/.cache/fermion/speech/…`. The package metadata declares no licence, so the CLI licence is still [UNKNOWN].
 - **whisper.cpp flags and the `result.language` JSON key** are pinned by unit tests and checked during the orchestrator's live smoke run against nixpkgs `whisper-cpp` 1.8.3.
+
+---
+
+## Follow-up: standalone transcription and generalized media support
+
+The initial implementation above only ran local transcription as a summary-time fallback for `youtube` `video` entries. A follow-up extends the same engines (`whisper`, `parakeet`, `phonon2`) to work **standalone** and across **any archived video or audio entry**:
+
+- **Eligibility (`transcriber::entry_is_transcribable`, `entry_may_be_transcribable`):** covers any entry with a `primary_media` or `media` video/audio artifact (local uploads, direct media URLs, YouTube, X/Twitter tweets with video, TikTok, Instagram, Reddit) as well as yt-dlp media entries that may not have downloaded media locally (`download_audio_for_transcription`).
+- **Persistence & startup recovery (`entry_transcriptions`):** standalone runs are tracked in `entry_transcriptions` (`pending` → `running` → `completed` | `failed`) with an atomic single-active-job guard per entry (`409 Conflict` on duplicate start) and startup cleanup in `fail_stalled_entry_transcriptions`.
+- **Server endpoints & detail payload:**
+  - `GET /api/archives/:id/entries/:uid` includes `subtitle_tracks` (best-first, with `artifact_index`, `language`, `kind`, `format`, `engine`, `model`), `latest_transcription`, `transcription_attempt`, and `transcribable` (redacted for guests).
+  - `GET /api/archives/:id/entries/:uid/transcription` returns `{ entry_uid, transcribable, tracks, transcription, attempt }`.
+  - `POST /api/archives/:id/entries/:uid/transcription` (`ROLE_USER`) accepts `{ engine, language? }`, runs `transcriber::transcribe_entry` in the background (with `even_with_subtitles: true`), registers the resulting `.vtt` subtitle artifact (`kind: "transcribed"`, `origin: "transcription"`), and returns `202 Accepted`.
+  - `serve_artifact` serves `.vtt` artifacts as `text/vtt; charset=utf-8` so HTML5 `<track>` elements work cleanly.
+- **Summarization:** `summarizer::build_summary_input` and `build_summary_input_with_subtitle_fetch` now summarize any video or audio entry that has archived subtitles or a local transcript, and summary-time fallback works on all `entry_is_transcribable` entries.
+- **Web UI & MCP:** the web UI renders an interactive `Transcript` section in `ContextRail` and a toggleable transcript drawer alongside `VideoPreview` (with `<track>` captions and click-to-seek) and `AudioBar`; the MCP server exposes `get_transcription` and `transcribe_entry`.

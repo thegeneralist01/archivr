@@ -102,15 +102,22 @@ fn safe_cases() -> Vec<Case> {
     vec![
         ("GET", "", None, StatusCode::OK),
         ("GET", "/summary", None, StatusCode::OK),
+        ("GET", "/transcription", None, StatusCode::OK),
         ("GET", "/artifacts/0", None, StatusCode::OK),
         ("POST", "/artifacts/0/media-token", None, StatusCode::OK),
         ("GET", "/tags", None, StatusCode::OK),
         ("GET", "/collections", None, StatusCode::OK),
-        // Provider "bogus" is a 400 once the entry gate has passed.
+        // Provider/engine "bogus" is a 400 once the entry gate has passed.
         (
             "POST",
             "/summary",
             Some(json!({"provider": "bogus"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/transcription",
+            Some(json!({"engine": "bogus"})),
             StatusCode::BAD_REQUEST,
         ),
         (

@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { toToolContext } from "../../src/tools/context";
-import { generateThreadTitle, getSummary, listTranscriptionEngines, summarizeEntry, writeSummary } from "../../src/tools/summaries";
+import {
+  generateThreadTitle,
+  getSummary,
+  getTranscription,
+  listTranscriptionEngines,
+  summarizeEntry,
+  transcribeEntry,
+  writeSummary,
+} from "../../src/tools/summaries";
 import { callTool, directContext, textOf } from "../helpers/inMemory";
 import { installFakeClock, sequence, type FakeClock } from "../helpers/fakeClock";
 import { CANARY_PASSWORD, CANARY_TOKEN, MockApi } from "../helpers/mockFetch";
@@ -209,6 +217,111 @@ describe("generate_thread_title and transcription engines", () => {
     api.on("GET", "/api/summary/transcription-engines", { json: [{ kind: "whisper", label: "Whisper", english_only: false, languages: ["en"] }] });
     const result = await callTool(listTranscriptionEngines, {}, direct);
     expect(JSON.parse(textOf(result))).toEqual({ engines: [{ kind: "whisper", label: "Whisper", english_only: false, languages: ["en"] }] });
+  });
+});
+
+describe("get_transcription and transcribe_entry", () => {
+  const TRANSCRIPTION = `/api/archives/${A}/entries/ent_1/transcription`;
+  const trRecord = (status: string, extra: Record<string, unknown> = {}) => ({
+    transcription_uid: "trn_1",
+    entry_uid: "ent_1",
+    engine_kind: "whisper",
+    engine_model: "ggml-base.en.bin",
+    language: "en",
+    status,
+    artifact_relpath: status === "completed" ? "raw/sub.vtt" : null,
+    error_text: null,
+    created_at: "t0",
+    updated_at: "t1",
+    completed_at: status === "completed" ? "t2" : null,
+    ...extra,
+  });
+  const track = {
+    artifact_index: 1,
+    relpath: "raw/sub.vtt",
+    language: "en",
+    kind: "transcribed",
+    format: "vtt",
+    engine: "whisper",
+    model: "ggml-base.en.bin",
+  };
+
+  test("get_transcription returns tracks and fetches reduced text when include_text=true", async () => {
+    const { api, direct } = setup();
+    api.on("GET", TRANSCRIPTION, {
+      json: {
+        entry_uid: "ent_1",
+        transcribable: true,
+        tracks: [track],
+        transcription: trRecord("completed"),
+        attempt: trRecord("completed"),
+      },
+    });
+    api.on("GET", `/api/archives/${A}/entries/ent_1/artifacts/1`, {
+      text: "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello <b>world</b>.\n\n00:00:02.000 --> 00:00:04.000\nSecond line.\n",
+      headers: { "content-type": "text/vtt; charset=utf-8" },
+    });
+    const res = parse(await callTool(getTranscription, { entry_uid: "ent_1", include_text: true }, direct));
+    expect(res["transcribable"]).toBe(true);
+    expect(res["tracks"]).toHaveLength(1);
+    expect(res["transcript"]).toMatchObject({
+      artifact_index: 1,
+      language: "en",
+      text: "Hello world.\nSecond line.",
+      truncated: false,
+    });
+  });
+
+  test("transcribe_entry 202 polls pending -> running -> completed", async () => {
+    const { api, direct } = setup();
+    api.on("POST", TRANSCRIPTION, {
+      status: 202,
+      json: { transcription_uid: "trn_1", entry_uid: "ent_1", engine_kind: "whisper", status: "pending" },
+    });
+    api.on(
+      "GET",
+      TRANSCRIPTION,
+      sequence([
+        { json: { entry_uid: "ent_1", transcribable: true, tracks: [], transcription: null, attempt: trRecord("running") } },
+        { json: { entry_uid: "ent_1", transcribable: true, tracks: [track], transcription: trRecord("completed"), attempt: trRecord("completed") } },
+      ]),
+    );
+    const res = await callTool(transcribeEntry, { entry_uid: "ent_1", engine: "whisper", language: "en" }, direct);
+    expect(res.isError).toBeUndefined();
+    const body = parse(res);
+    expect(body).toMatchObject({ transcription_uid: "trn_1", status: "completed", artifact_relpath: "raw/sub.vtt" });
+    expect(api.calls("POST", TRANSCRIPTION)[0]?.json).toEqual({ engine: "whisper", language: "en" });
+  });
+
+  test("transcribe_entry marks failed jobs as tool errors", async () => {
+    const { api, direct } = setup();
+    api.on("POST", TRANSCRIPTION, {
+      status: 202,
+      json: { transcription_uid: "trn_1", entry_uid: "ent_1", engine_kind: "whisper", status: "pending" },
+    });
+    api.on("GET", TRANSCRIPTION, {
+      json: {
+        entry_uid: "ent_1",
+        transcribable: true,
+        tracks: [],
+        transcription: null,
+        attempt: trRecord("failed", { error_text: "audio extraction error" }),
+      },
+    });
+    const res = await callTool(transcribeEntry, { entry_uid: "ent_1", engine: "whisper" }, direct);
+    expect(res.isError).toBe(true);
+    expect(parse(res)["error_text"]).toBe("audio extraction error");
+  });
+
+  test("transcribe_entry wait=false returns immediately", async () => {
+    const { api, direct } = setup();
+    api.on("POST", TRANSCRIPTION, {
+      status: 202,
+      json: { transcription_uid: "trn_1", entry_uid: "ent_1", engine_kind: "whisper", status: "pending" },
+    });
+    const res = await callTool(transcribeEntry, { entry_uid: "ent_1", engine: "whisper", wait: false }, direct);
+    expect(JSON.parse(textOf(res))).toMatchObject({ status: "pending", transcription_uid: "trn_1" });
+    expect(api.calls("GET", TRANSCRIPTION)).toHaveLength(0);
   });
 });
 

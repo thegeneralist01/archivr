@@ -1,11 +1,15 @@
 import { z } from "zod";
+import { ToolUserError } from "../client/errors";
 import { seg } from "../client/http";
 import {
   EntrySummaryRecordSchema,
   EntrySummaryResponseSchema,
+  EntryTranscriptionResponseSchema,
+  RequestTranscriptionResponseSchema,
   ThreadTitleResponseSchema,
   TranscriptionEngineListSchema,
   type EntrySummaryRecord,
+  type EntryTranscriptionRecord,
 } from "../client/schemas";
 import { jsonResult, untrustedText } from "../lib/output";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -19,6 +23,9 @@ const TITLE_TIMEOUT_MS = 3 * 60 * 1000;
 
 const summaryPath = (archive: string, entryUid: string): string =>
   `/api/archives/${seg(archive)}/entries/${seg(entryUid)}/summary`;
+
+const transcriptionPath = (archive: string, entryUid: string): string =>
+  `/api/archives/${seg(archive)}/entries/${seg(entryUid)}/transcription`;
 
 function summaryView(record: EntrySummaryRecord): Record<string, unknown> {
   return {
@@ -110,7 +117,7 @@ export const summarizeEntry = defineTool({
     "immediately when the same content/provider was already summarized (unless force=true); otherwise generation runs in the " +
     "background and, with wait=true (default), this polls until it completes or fails. A timeout returns {status:'running'} " +
     "(not an error): use get_summary later. A 400 error names the missing server environment variable or the unsupported content. " +
-    "YouTube videos without subtitles can be transcribed locally with transcribe_engine (see list_transcription_engines).",
+    "Video and audio entries without subtitles can be transcribed locally with transcribe_engine (see list_transcription_engines).",
   toolset: "capture",
   minRole: "user",
   annotations: openWorld(WRITE),
@@ -124,7 +131,7 @@ export const summarizeEntry = defineTool({
       .string()
       .min(1)
       .optional()
-      .describe("Local transcription engine kind from list_transcription_engines; used only for YouTube videos without subtitles"),
+      .describe("Local transcription engine kind from list_transcription_engines; used when a video or audio entry has no subtitles or transcript"),
     ...waitInput(SUMMARY_WAIT_S),
   },
   async handler(args, ctx) {
@@ -246,7 +253,7 @@ export const listTranscriptionEngines = defineTool({
   title: "List transcription engines",
   description:
     "List the local speech-to-text engines enabled on the Archivr server (kind, label, languages). An empty list means " +
-    "transcription is off. Pass a kind as summarize_entry transcribe_engine.",
+    "transcription is off. Pass a kind as transcribe_entry `engine` or summarize_entry `transcribe_engine`.",
   toolset: "capture",
   minRole: "user",
   annotations: READ,
@@ -259,10 +266,239 @@ export const listTranscriptionEngines = defineTool({
   },
 });
 
+function transcriptionView(record: EntryTranscriptionRecord): Record<string, unknown> {
+  return {
+    transcription_uid: record.transcription_uid,
+    status: record.status,
+    engine_kind: record.engine_kind,
+    engine_model: record.engine_model,
+    language: record.language,
+    artifact_relpath: record.artifact_relpath,
+    error_text: record.error_text,
+    created_at: record.created_at,
+    completed_at: record.completed_at,
+  };
+}
+
+const VTT_TIMING_RE =
+  /^\s*(?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*-->\s*(?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{1,3}/;
+
+/** Reduce a WebVTT or SRT document into deduplicated plain transcript lines. */
+export function reduceSubtitleText(raw: string): string {
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const linesOut: string[] = [];
+  let recent: string[] = [];
+  for (const rawBlock of normalized.split("\n\n")) {
+    const lines = rawBlock.split("\n");
+    const timingIdx = lines.findIndex((line) => VTT_TIMING_RE.test(line));
+    if (timingIdx === -1) continue;
+    for (const rawLine of lines.slice(timingIdx + 1)) {
+      const cleaned = rawLine
+        .replace(/<[^>]*>/g, "")
+        .replace(/\{\\[^}]*\}/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleaned) continue;
+      if (recent.includes(cleaned)) continue;
+      if (recent.length > 0 && cleaned.startsWith(recent[recent.length - 1]!)) {
+        recent[recent.length - 1] = cleaned;
+        if (linesOut.length > 0) {
+          linesOut[linesOut.length - 1] = cleaned;
+          continue;
+        }
+      } else {
+        recent = [...recent.slice(-1), cleaned];
+      }
+      linesOut.push(cleaned);
+    }
+  }
+  return linesOut.join("\n");
+}
+
+export const getTranscription = defineTool({
+  name: "get_transcription",
+  title: "Get entry transcription and subtitle tracks",
+  description:
+    "Inspect whether a video or audio entry is transcribable, list its archived subtitle/transcript tracks (sorted best-first with " +
+    "artifact_index, language, kind, format, engine, model), and read the latest completed transcription job and active/latest attempt. " +
+    "Set include_text=true to fetch and extract plain transcript text from the best (or selected artifact_index) subtitle track.",
+  toolset: "capture",
+  minRole: "user",
+  annotations: READ,
+  input: {
+    ...archiveInput,
+    entry_uid: z.string().min(1).describe("Entry uid"),
+    include_text: z.boolean().default(false).describe("Also fetch the subtitle artifact and include reduced plain transcript text"),
+    artifact_index: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("Optional subtitle track artifact_index (when include_text=true); defaults to the best track"),
+    max_chars: z
+      .number()
+      .int()
+      .min(100)
+      .max(200_000)
+      .default(40_000)
+      .describe("Maximum plain transcript characters returned when include_text=true"),
+  },
+  async handler(args, ctx) {
+    const archive = await ctx.archive(args);
+    const res = await ctx.client.request("GET", transcriptionPath(archive, args.entry_uid), {
+      schema: EntryTranscriptionResponseSchema,
+    });
+    const tracks = res.tracks ?? [];
+    let transcript: Record<string, unknown> | null = null;
+    if (args.include_text && tracks.length > 0) {
+      const track =
+        args.artifact_index === undefined
+          ? tracks[0]!
+          : tracks.find((t) => t.artifact_index === args.artifact_index);
+      if (!track) {
+        throw new ToolUserError(`No subtitle track with artifact_index ${args.artifact_index} on entry ${args.entry_uid}.`);
+      }
+      const raw = await ctx.client.request<string>(
+        "GET",
+        `/api/archives/${seg(archive)}/entries/${seg(args.entry_uid)}/artifacts/${seg(track.artifact_index)}`,
+        { as: "text" },
+      );
+      const plain = reduceSubtitleText(raw);
+      const truncated = plain.length > args.max_chars;
+      transcript = {
+        artifact_index: track.artifact_index,
+        language: track.language,
+        kind: track.kind,
+        format: track.format,
+        text: truncated ? plain.slice(0, args.max_chars) : plain,
+        truncated,
+        total_chars: plain.length,
+      };
+    }
+    return summaryResult({
+      entry_uid: res.entry_uid,
+      transcribable: res.transcribable ?? false,
+      tracks,
+      transcription: res.transcription ? transcriptionView(res.transcription) : null,
+      attempt: res.attempt ? transcriptionView(res.attempt) : null,
+      ...(args.include_text ? { transcript } : {}),
+    });
+  },
+});
+
+async function waitForTranscription(
+  ctx: ToolContext,
+  archive: string,
+  entryUid: string,
+  transcriptionUid: string,
+  timeoutS: number,
+): Promise<CallToolResult> {
+  const finalRecord = (
+    res: z.output<typeof EntryTranscriptionResponseSchema>,
+  ): EntryTranscriptionRecord | undefined => {
+    if (
+      res.attempt?.transcription_uid === transcriptionUid &&
+      res.attempt.status !== "pending" &&
+      res.attempt.status !== "running"
+    ) {
+      return res.attempt;
+    }
+    if (res.transcription?.transcription_uid === transcriptionUid && res.transcription.status === "completed") {
+      return res.transcription;
+    }
+    return undefined;
+  };
+  const outcome = await waitFor(
+    ctx,
+    timeoutS,
+    (signal) =>
+      ctx.client.request("GET", transcriptionPath(archive, entryUid), {
+        schema: EntryTranscriptionResponseSchema,
+        signal,
+      }),
+    (res) => finalRecord(res) !== undefined,
+    () => "transcription pending",
+  );
+  if (outcome.kind === "done") {
+    const record = finalRecord(outcome.value);
+    if (record === undefined) return jsonResult({ status: "pending", transcription_uid: transcriptionUid });
+    return summaryResult(
+      { entry_uid: entryUid, tracks: outcome.value.tracks ?? [], ...transcriptionView(record) },
+      record.status === "failed",
+    );
+  }
+  if (outcome.kind === "aborted") {
+    return jsonResult({
+      status: "aborted",
+      entry_uid: entryUid,
+      transcription_uid: transcriptionUid,
+      hint: "Polling was cancelled. Transcription is NOT cancelled: it continues on the server. Check it with get_transcription.",
+    });
+  }
+  return jsonResult({
+    status: "running",
+    entry_uid: entryUid,
+    transcription_uid: transcriptionUid,
+    hint: `Still transcribing after ${timeoutS}s; it continues on the server. Call get_transcription for this entry_uid later.`,
+  });
+}
+
+export const transcribeEntry = defineTool({
+  name: "transcribe_entry",
+  title: "Transcribe entry",
+  description:
+    "Transcribe any archived video or audio entry (uploads, direct media URLs, X/Twitter videos, YouTube, etc.) locally using " +
+    "a speech-to-text engine from list_transcription_engines. Saves a WebVTT subtitle track artifact that appears in the UI and " +
+    "makes the entry summarizable. With wait=true (default), polls until completion or failure; a timeout returns {status:'running'}.",
+  toolset: "capture",
+  minRole: "user",
+  annotations: openWorld(WRITE),
+  input: {
+    ...archiveInput,
+    entry_uid: z.string().min(1).describe("Entry uid"),
+    engine: z.string().min(1).describe("Local transcription engine kind from list_transcription_engines"),
+    language: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("Optional BCP-47/ISO language hint (e.g. 'en', 'de'); omitted uses auto-detection"),
+    ...waitInput(SUMMARY_WAIT_S),
+  },
+  async handler(args, ctx) {
+    const archive = await ctx.archive(args);
+    const body = await ctx.client.request("POST", transcriptionPath(archive, args.entry_uid), {
+      json: {
+        engine: args.engine,
+        ...(args.language === undefined ? {} : { language: args.language }),
+      },
+      schema: RequestTranscriptionResponseSchema,
+    });
+    if (!args.wait) {
+      return jsonResult({
+        status: "pending",
+        entry_uid: args.entry_uid,
+        transcription_uid: body.transcription_uid,
+        engine_kind: body.engine_kind,
+        hint: "Transcription started. Call get_transcription for this entry_uid to read the result.",
+      });
+    }
+    return waitForTranscription(
+      ctx,
+      archive,
+      args.entry_uid,
+      body.transcription_uid,
+      Math.min(args.wait_timeout_s, MAX_WAIT_S),
+    );
+  },
+});
+
 export const summariesTools: ToolModule = () => [
   getSummary,
   summarizeEntry,
   writeSummary,
   generateThreadTitle,
   listTranscriptionEngines,
+  getTranscription,
+  transcribeEntry,
 ];

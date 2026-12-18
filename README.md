@@ -26,7 +26,7 @@ Content is stored in SQLite with SHA3-256 blob deduplication, hierarchical tags,
 - **Multiple archives** — one server mounts any number of archives from a TOML config
 - **Role-based auth** — Guest / User / Admin / Owner and custom roles; session cookies and scoped, expiring API tokens; Argon2 passwords
 - **Quality selection** — video quality or audio-only per capture, populated by a live metadata probe
-- **LLM summaries** — manual, regenerable per-entry summaries via the Anthropic API, an OpenAI-compatible API, the `claude` CLI or the `codex` CLI; YouTube videos are summarized from subtitles, with optional local transcription
+- **LLM summaries & transcripts** — manual, regenerable per-entry summaries via the Anthropic API, an OpenAI-compatible API, the `claude` CLI or the `codex` CLI; standalone local transcription (`whisper`, `parakeet`, `phonon2`) for archived video and audio entries with synced WebVTT playback and cue-seeking in the UI
 - **Cookie rules** — global, wildcard or regex rules inject cookies into capture requests
 - **Browser extension** — capture pages, X posts and threads, YouTube videos and selected text from Chrome
 - **MCP server** — let AI clients search, capture and organize an archive through the API

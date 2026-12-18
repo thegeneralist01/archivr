@@ -28,7 +28,8 @@ const SETTINGS_TABS = ['profile','tokens','sessions','instance','cookies','exten
 
 // Detect /preview/:archiveId/:entryUid at load time (static — no navigation)
 const PREVIEW_ROUTE = (() => {
-  const m = window.location.pathname.match(/^\/preview\/([^/]+)\/([^/]+)/)
+  const path = typeof window !== 'undefined' ? window.location?.pathname ?? '' : ''
+  const m = path.match(/^\/preview\/([^/]+)\/([^/]+)/)
   return m ? { archiveId: m[1], entryUid: m[2] } : null
 })()
 
@@ -687,14 +688,29 @@ export default function App() {
   }, [])
 
   const [previewEntryUid, setPreviewEntryUid] = useState(null)
+  const [previewSeek, setPreviewSeek] = useState(null)
   const [currentAudio, setCurrentAudio] = useState(null)
 
-  const handleOpenPreview = useCallback(() => {
-    if (selectedEntry) setPreviewEntryUid(selectedEntry.entry_uid)
+  const handleOpenPreview = useCallback((seekSecs = null) => {
+    if (!selectedEntry) return
+    setPreviewSeek(
+      typeof seekSecs === 'number' && Number.isFinite(seekSecs)
+        ? { time: seekSecs, seq: Date.now() }
+        : null
+    )
+    setPreviewEntryUid(selectedEntry.entry_uid)
   }, [selectedEntry])
-  const handleClosePreview = useCallback(() => setPreviewEntryUid(null), [])
-  const handlePlay = useCallback((src, entry) => {
-    setCurrentAudio({ src, entry })
+  const handleClosePreview = useCallback(() => {
+    setPreviewEntryUid(null)
+    setPreviewSeek(null)
+  }, [])
+  const handlePlay = useCallback((src, entry, seekTo = null) => {
+    setCurrentAudio({
+      src,
+      entry,
+      seekTo: typeof seekTo === 'number' && Number.isFinite(seekTo) ? seekTo : null,
+      seekSeq: Date.now(),
+    })
   }, [])
   const handleCloseAudio = useCallback(() => setCurrentAudio(null), [])
 
@@ -704,6 +720,7 @@ export default function App() {
   // Close stale modal when selection changes (audio persists intentionally),
   // unless the selection moved from inside the preview.
   useEffect(() => {
+    setPreviewSeek(null)
     if (keepPreviewRef.current && selectedEntry) {
       keepPreviewRef.current = false
       setPreviewEntryUid(selectedEntry.entry_uid)
@@ -1136,6 +1153,9 @@ export default function App() {
             entry={selectedEntry}
             detail={entryDetail}
             onClose={handleClosePreview}
+            onDetailRefresh={handleDetailRefresh}
+            initialSeek={previewSeek}
+            isPublicSession={!currentUser}
           />
         )}
         {currentAudio && (
@@ -1143,6 +1163,8 @@ export default function App() {
             entry={currentAudio.entry}
             src={currentAudio.src}
             archiveId={archiveId}
+            seekTo={currentAudio.seekTo ?? null}
+            seekSeq={currentAudio.seekSeq ?? 0}
             onClose={handleCloseAudio}
           />
         )}

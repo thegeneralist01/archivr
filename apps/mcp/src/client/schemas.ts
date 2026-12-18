@@ -95,6 +95,30 @@ export const EntrySummaryRecordSchema = looseObject({
   completed_at: nullableString,
 });
 
+export const SubtitleTrackInfoSchema = looseObject({
+  artifact_index: z.number(),
+  relpath: z.string(),
+  language: nullableString,
+  kind: z.string(),
+  format: z.string(),
+  engine: nullableString.optional(),
+  model: nullableString.optional(),
+});
+
+export const EntryTranscriptionRecordSchema = looseObject({
+  transcription_uid: z.string(),
+  entry_uid: z.string(),
+  engine_kind: z.string(),
+  engine_model: nullableString,
+  language: nullableString,
+  status: SummaryStatusSchema,
+  artifact_relpath: nullableString,
+  error_text: nullableString,
+  created_at: z.string(),
+  updated_at: z.string(),
+  completed_at: nullableString,
+});
+
 /** GET /api/archives/:id/entries/:uid */
 export const EntryDetailSchema = looseObject({
   summary: EntrySummarySchema,
@@ -103,6 +127,10 @@ export const EntryDetailSchema = looseObject({
   source_metadata_json: z.string(),
   display_metadata_json: nullableString,
   artifacts: z.array(EntryArtifactSummarySchema),
+  subtitle_tracks: z.array(SubtitleTrackInfoSchema).optional(),
+  latest_transcription: EntryTranscriptionRecordSchema.nullable().optional(),
+  transcription_attempt: EntryTranscriptionRecordSchema.nullable().optional(),
+  transcribable: z.boolean().optional(),
   latest_summary: EntrySummaryRecordSchema.nullable(),
   summary_attempt: EntrySummaryRecordSchema.nullable(),
 });
@@ -119,6 +147,25 @@ export const EntrySummaryResponseSchema = looseObject({
 
 /** POST .../entries/:uid/summary: 200 (cached completed row) or 202 (pending row). */
 export const RequestSummaryResponseSchema = EntrySummaryRecordSchema;
+
+/** GET .../entries/:uid/transcription. `transcription` and `attempt` are omitted for guests. */
+export const EntryTranscriptionResponseSchema = looseObject({
+  entry_uid: z.string(),
+  transcribable: z.boolean().optional(),
+  tracks: z.array(SubtitleTrackInfoSchema).optional(),
+  transcription: EntryTranscriptionRecordSchema.nullable().optional(),
+  attempt: EntryTranscriptionRecordSchema.nullable().optional(),
+});
+
+/** POST .../entries/:uid/transcription: 202 Accepted. */
+export const RequestTranscriptionResponseSchema = looseObject({
+  transcription_uid: z.string(),
+  entry_uid: z.string(),
+  engine_kind: z.string().optional(),
+  engine_model: nullableString.optional(),
+  language: nullableString.optional(),
+  status: SummaryStatusSchema,
+});
 
 export const TranscriptionEngineSchema = looseObject({
   kind: z.string(),
@@ -532,6 +579,8 @@ export type MountedArchive = z.infer<typeof MountedArchiveSchema>;
 export type EntrySummary = z.infer<typeof EntrySummarySchema>;
 export type EntryDetail = z.infer<typeof EntryDetailSchema>;
 export type EntrySummaryRecord = z.infer<typeof EntrySummaryRecordSchema>;
+export type SubtitleTrackInfo = z.infer<typeof SubtitleTrackInfoSchema>;
+export type EntryTranscriptionRecord = z.infer<typeof EntryTranscriptionRecordSchema>;
 export type Tag = z.infer<typeof TagSchema>;
 export type CollectionSummary = z.infer<typeof CollectionSummarySchema>;
 export type CollectionDetail = z.infer<typeof CollectionDetailSchema>;

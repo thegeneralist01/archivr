@@ -101,19 +101,18 @@ Videos captured without subtitles can still be summarized; see [LLM providers](c
 
 #### Local transcription (optional)
 
-When a YouTube video has no subtitles at summary time, Archivr can transcribe its audio on the server. The order is
-fixed and transcription never runs if an earlier step yields usable subtitles:
+Archivr can transcribe any archived video or audio entry locally on the server — both **standalone** (via the **Transcript** section in the context rail or preview drawer, or `POST /api/archives/:id/entries/:uid/transcription`) and as a **summary-time fallback** when a video or audio entry has no subtitles yet. For summaries, the order is fixed and transcription never runs if an earlier step yields usable subtitles:
 
-1. archived subtitles;
-2. subtitles fetched from the original video (subtitles only, no media);
+1. archived subtitles or an existing transcript;
+2. subtitles fetched from the original URL (subtitles only, no media, for yt-dlp sources);
 3. local transcription with the engine chosen in the Summary panel;
 4. the no-subtitles error (or a transcription-specific error if step 3 ran and failed).
 
 The feature is off until `ARCHIVR_TRANSCRIBE_ENGINES` lists at least one configured engine (env vars in
-[Local transcription env](configuration.md#local-transcription)). Then the Summary panel shows a second selector on YouTube videos —
-**No local transcription** (default) or an enabled engine — remembered for the browser session. The API field is
-`"transcribe_engine": "<kind>"` in the summary POST body; an unknown or unconfigured engine is a 400. Enabled engines
-are listed by `GET /api/summary/transcription-engines`.
+[Local transcription env](configuration.md#local-transcription)). Once enabled:
+
+- Any transcribable video or audio entry (local uploads, direct media files, X/Twitter videos, YouTube, TikTok, Instagram, Reddit) shows a **Transcript** panel with engine/language controls, synced timestamped cues, search/filter, copy, and VTT download.
+- In the **Summary** panel on transcribable entries, the second selector — **No local transcription** (default) or an enabled engine — is remembered for the browser session (`"transcribe_engine": "<kind>"` in the summary POST body). Enabled engines are listed by `GET /api/summary/transcription-engines`.
 
 | Engine (`kind`) | Languages | Runs on | Install |
 |---|---|---|---|

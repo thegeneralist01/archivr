@@ -43,6 +43,8 @@ pub struct EntrySummary {
 /// step to keep in sync. The `View` name exists because `EntrySummary` in this
 /// module is the *entry listing* row, an unrelated thing.
 pub use crate::database::EntrySummaryRecord as EntrySummaryView;
+pub use crate::database::EntryTranscriptionRecord as EntryTranscriptionView;
+pub use crate::subtitles::SubtitleTrackInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EntryDetail {
@@ -58,6 +60,14 @@ pub struct EntryDetail {
     /// Latest non-completed generation attempt, kept separate so a replacement
     /// never displaces readable completed content.
     pub summary_attempt: Option<EntrySummaryView>,
+    /// Archived subtitle and transcript tracks, ordered best-first.
+    pub subtitle_tracks: Vec<SubtitleTrackInfo>,
+    /// Latest completed standalone transcription job.
+    pub latest_transcription: Option<EntryTranscriptionView>,
+    /// Latest non-completed transcription attempt (pending, running, or failed).
+    pub transcription_attempt: Option<EntryTranscriptionView>,
+    /// Whether this entry has audio/video that can be locally transcribed.
+    pub transcribable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -366,6 +376,12 @@ pub fn get_entry_detail(
 
     let latest_summary = database::latest_completed_entry_summary(conn, entry_id)?;
     let summary_attempt = database::latest_entry_summary_attempt(conn, entry_id)?;
+    let subtitle_tracks = crate::subtitles::list_entry_subtitle_tracks(conn, entry_id)?;
+    let latest_transcription = database::latest_completed_entry_transcription(conn, entry_id)?;
+    let transcription_attempt = database::latest_entry_transcription_attempt(conn, entry_id)?;
+    let transcribable = database::entry_source_info(conn, entry_uid)?.is_some_and(|info| {
+        crate::transcriber::entry_may_be_transcribable(conn, &info).unwrap_or(false)
+    });
 
     Ok(Some(EntryDetail {
         summary,
@@ -376,6 +392,10 @@ pub fn get_entry_detail(
         artifacts,
         latest_summary,
         summary_attempt,
+        subtitle_tracks,
+        latest_transcription,
+        transcription_attempt,
+        transcribable,
     }))
 }
 

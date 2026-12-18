@@ -44,6 +44,35 @@ export async function fetchTranscriptionEngines({ signal } = {}) {
   return getJson('/api/summary/transcription-engines', { signal });
 }
 
+export async function fetchEntryTranscription(archiveId, entryUid, { signal } = {}) {
+  return getJson(`/api/archives/${archiveId}/entries/${entryUid}/transcription`, { signal });
+}
+
+export async function requestEntryTranscription(archiveId, entryUid, { engine, language, signal } = {}) {
+  const payload = { engine };
+  if (typeof language === 'string' && language.trim()) {
+    payload.language = language.trim();
+  }
+  const resp = await fetch(
+    `/api/archives/${archiveId}/entries/${entryUid}/transcription`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    }
+  );
+  if (!resp.ok) {
+    const detail = await resp.text();
+    let message = detail.trim();
+    try { message = JSON.parse(detail).error || message } catch { /* non-JSON body */ }
+    const err = new Error(message || `Transcription request failed (${resp.status})`);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.json();
+}
+
 // Kicks off generation. Resolves to either an existing completed summary (200)
 // or a freshly claimed pending row (202) — both carry a summary_uid, so the
 // caller polls fetchEntrySummary either way.

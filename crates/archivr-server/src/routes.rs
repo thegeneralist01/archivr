@@ -322,6 +322,10 @@ pub fn app_with_state(state: AppState) -> Router {
                 .put(put_entry_summary_handler),
         )
         .route(
+            "/api/archives/{archive_id}/entries/{entry_uid}/transcription",
+            get(entry_transcription_handler).post(request_entry_transcription_handler),
+        )
+        .route(
             "/api/summary/transcription-engines",
             get(transcription_engines_handler),
         )
@@ -642,6 +646,9 @@ async fn entry_detail(
             .ok_or(ApiError::not_found("entry not found"))?;
         detail.latest_summary = database::latest_completed_entry_summary(&conn, entry_id)?;
         detail.summary_attempt = None;
+        detail.latest_transcription = None;
+        detail.transcription_attempt = None;
+        detail.transcribable = false;
     }
     Ok(Json(detail))
 }
@@ -788,6 +795,7 @@ async fn request_entry_summary_handler(
     let provider_kind = provider.kind().to_string();
     let provider_model = provider.model().map(str::to_string);
     let force = body.force;
+    let has_transcribe_engine = transcription.is_some();
     enum PreflightOutcome {
         Cached(database::EntrySummaryRecord),
         Pending {
@@ -813,6 +821,30 @@ async fn request_entry_summary_handler(
             Err(e) if summarizer::is_no_subtitles_error(&e) => {
                 // The real digest is unknown until subtitles are fetched, so
                 // there is no cache key to look up yet.
+                let summary_uid = database::upsert_pending_entry_summary(
+                    &conn,
+                    entry_id,
+                    &provider_kind,
+                    provider_model.as_deref(),
+                    summarizer::PROMPT_VERSION,
+                    summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256,
+                )?;
+                return Ok(PreflightOutcome::FetchSubtitles { summary_uid });
+            }
+            Err(e)
+                if has_transcribe_engine
+                    && summarizer::is_unsupported_summary_content_error(&e)
+                    && database::entry_source_info(&conn, &preflight_uid)?.is_some_and(
+                        |info| {
+                            archivr_core::transcriber::entry_is_transcribable(
+                                &conn,
+                                &preflight_paths.store_path,
+                                &info,
+                            )
+                            .unwrap_or(false)
+                        },
+                    ) =>
+            {
                 let summary_uid = database::upsert_pending_entry_summary(
                     &conn,
                     entry_id,
@@ -1011,6 +1043,260 @@ async fn transcription_engines_handler(
 ) -> Result<Json<Vec<archivr_core::transcriber::TranscriberInfo>>, ApiError> {
     auth_user.require_role(ROLE_USER)?;
     Ok(Json(archivr_core::transcriber::available_transcribers()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct TranscriptionRequestBody {
+    engine: String,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+fn normalize_transcription_language(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    if !archivr_core::downloader::ytdlp::is_safe_language_code(trimmed) {
+        return Err(ApiError::bad_request(
+            "invalid language code (expected e.g. 'en' or 'de')",
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn transcription_failure_error_text(error: &anyhow::Error) -> String {
+    if let Some(copy) = archivr_core::transcriber::transcription_user_message(error) {
+        copy
+    } else {
+        format!("{error:#}")
+    }
+}
+
+fn record_background_transcription_failure(
+    archive_path: &std::path::Path,
+    transcription_uid: &str,
+    error: &anyhow::Error,
+) {
+    if let Ok(conn) = database::open_or_initialize(archive_path)
+        && let Ok(Some(row)) = database::get_entry_transcription_by_uid(&conn, transcription_uid)
+        && row.status != "failed"
+    {
+        database::update_entry_transcription_status(
+            &conn,
+            transcription_uid,
+            "failed",
+            Some(&transcription_failure_error_text(error)),
+        )
+        .ok();
+    }
+}
+
+/// `GET /api/archives/:id/entries/:uid/transcription`
+///
+/// Read-only view of an entry's archived subtitle/transcript tracks and any
+/// standalone transcription job status. Guests may inspect public entries'
+/// tracks only (`attempt` and `transcription` are omitted).
+async fn entry_transcription_handler(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((archive_id, entry_uid)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mounted = mounted_archive(&state, &archive_id)?;
+    let paths = archive::read_archive_paths(&mounted.archive_path).map_err(ApiError::from)?;
+    let conn = database::open_or_initialize(&mounted.archive_path)?;
+    let is_guest = matches!(auth_user, AuthUser::Guest);
+    if is_guest && !database::is_entry_publicly_accessible(&conn, &entry_uid)? {
+        return Err(ApiError::unauthorized("login required"));
+    }
+    ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
+    let info = database::entry_source_info(&conn, &entry_uid)?
+        .ok_or(ApiError::not_found("entry not found"))?;
+    let tracks = archivr_core::subtitles::list_entry_subtitle_tracks(&conn, info.entry_id)?;
+    if is_guest {
+        return Ok(Json(serde_json::json!({
+            "entry_uid": entry_uid,
+            "transcribable": false,
+            "tracks": tracks,
+        })));
+    }
+    let transcribable =
+        archivr_core::transcriber::entry_is_transcribable(&conn, &paths.store_path, &info)?;
+    let transcription = database::latest_completed_entry_transcription(&conn, info.entry_id)?;
+    let attempt = database::latest_entry_transcription_attempt(&conn, info.entry_id)?;
+    Ok(Json(serde_json::json!({
+        "entry_uid": entry_uid,
+        "transcribable": transcribable,
+        "tracks": tracks,
+        "transcription": transcription,
+        "attempt": attempt,
+    })))
+}
+
+/// `POST /api/archives/:id/entries/:uid/transcription`
+///
+/// Queues a local audio/video transcription job for any transcribable entry.
+/// Returns 202 with `{ transcription_uid, status: "pending", ... }`, or 409 if
+/// a transcription is already pending/running for this entry.
+async fn request_entry_transcription_handler(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((archive_id, entry_uid)): Path<(String, String)>,
+    Json(body): Json<TranscriptionRequestBody>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth_user.require_role(ROLE_USER)?;
+    let mounted = mounted_archive(&state, &archive_id)?;
+    // A hidden entry is not found: it must not probe transcription engine config.
+    ensure_entry_visible(
+        &database::open_or_initialize(&mounted.archive_path)?,
+        &auth_user,
+        &entry_uid,
+    )?;
+    let archive_paths =
+        archive::read_archive_paths(&mounted.archive_path).map_err(ApiError::from)?;
+    let request = std::sync::Arc::new(
+        archivr_core::transcriber::request_from_env(body.engine.trim())
+            .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?,
+    );
+    let language = normalize_transcription_language(body.language.as_deref())?;
+
+    let engine_kind = request.transcriber.kind().to_string();
+    let engine_model = archivr_core::subtitles::sanitize_model_name(request.transcriber.model());
+
+    enum Preflight {
+        NotFound,
+        NotTranscribable,
+        UnsupportedLanguage(String),
+        Conflict,
+        Accepted(String),
+    }
+
+    let preflight_paths = archive_paths.clone();
+    let preflight_uid = entry_uid.clone();
+    let preflight_lang = language.clone();
+    let preflight_kind = engine_kind.clone();
+    let preflight_model = engine_model.clone();
+    let preflight_req = request.clone();
+    let preflight = tokio::task::spawn_blocking(move || -> anyhow::Result<Preflight> {
+        let conn = database::open_or_initialize(&preflight_paths.archive_path)?;
+        if !database::caller_can_access_entry(
+            &conn,
+            &preflight_uid,
+            auth_to_caller_bits(&auth_user),
+        )? {
+            return Ok(Preflight::NotFound);
+        }
+        let Some(info) = database::entry_source_info(&conn, &preflight_uid)? else {
+            return Ok(Preflight::NotFound);
+        };
+        if !archivr_core::transcriber::entry_is_transcribable(
+            &conn,
+            &preflight_paths.store_path,
+            &info,
+        )? {
+            return Ok(Preflight::NotTranscribable);
+        }
+        if let Some(lang) = preflight_lang.as_deref()
+            && !preflight_req.transcriber.supports_language(Some(lang))
+        {
+            let msg = archivr_core::transcriber::transcription_language_unsupported_message(
+                preflight_req.transcriber.label(),
+                lang,
+                preflight_req
+                    .transcriber
+                    .supported_languages()
+                    .unwrap_or_default(),
+            );
+            return Ok(Preflight::UnsupportedLanguage(msg));
+        }
+        let Some(uid) = database::try_insert_pending_entry_transcription(
+            &conn,
+            info.entry_id,
+            &preflight_kind,
+            Some(&preflight_model),
+            preflight_lang.as_deref(),
+        )?
+        else {
+            return Ok(Preflight::Conflict);
+        };
+        Ok(Preflight::Accepted(uid))
+    })
+    .await
+    .map_err(|e| ApiError::internal(&format!("transcription preflight failed: {e}")))?
+    .map_err(ApiError::from)?;
+
+    let transcription_uid = match preflight {
+        Preflight::NotFound => return Err(ApiError::not_found("entry not found")),
+        Preflight::NotTranscribable => {
+            return Err(ApiError::bad_request(
+                archivr_core::transcriber::NOT_TRANSCRIBABLE_MESSAGE,
+            ));
+        }
+        Preflight::UnsupportedLanguage(msg) => return Err(ApiError::bad_request(&msg)),
+        Preflight::Conflict => {
+            return Err(ApiError::conflict(
+                "A transcription is already in progress for this entry.",
+            ));
+        }
+        Preflight::Accepted(uid) => uid,
+    };
+
+    let archive_path = mounted.archive_path.clone();
+    let auth_db_path = state.auth_db_path.clone();
+    let entry_uid_bg = entry_uid.clone();
+    let trn_uid_bg = transcription_uid.clone();
+    let lang_bg = language.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let run = || -> anyhow::Result<()> {
+            let cookie_rules = match database::open_auth_db(&auth_db_path) {
+                Ok(conn) => database::list_cookie_rules(&conn).unwrap_or_default(),
+                Err(_) => vec![],
+            };
+            let on_started = || {
+                if let Ok(conn) = database::open_or_initialize(&archive_path) {
+                    let _ = database::update_entry_transcription_status(
+                        &conn,
+                        &trn_uid_bg,
+                        "running",
+                        None,
+                    );
+                }
+            };
+            archivr_core::transcriber::transcribe_entry(
+                &archive_paths,
+                &entry_uid_bg,
+                &request,
+                &archivr_core::transcriber::TranscribeOptions {
+                    language: lang_bg.as_deref(),
+                    even_with_subtitles: true,
+                    cookie_rules: &cookie_rules,
+                    on_started: Some(&on_started),
+                },
+            )?;
+            let conn = database::open_or_initialize(&archive_path)?;
+            database::update_entry_transcription_status(&conn, &trn_uid_bg, "completed", None)?;
+            Ok(())
+        };
+        if let Err(e) = catch_job_panic("transcription", &trn_uid_bg, run) {
+            eprintln!("warn: transcription {trn_uid_bg}: {e:#}");
+            record_background_transcription_failure(&archive_path, &trn_uid_bg, &e);
+        }
+    });
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "transcription_uid": transcription_uid,
+            "status": "pending",
+            "entry_uid": entry_uid,
+            "engine_kind": engine_kind,
+            "engine_model": engine_model,
+            "language": language,
+        })),
+    ))
 }
 
 /// Runs the body of a detached background job, converting a panic into an error so
@@ -1266,11 +1552,17 @@ async fn serve_artifact(
             return Ok(with_token_cors(response, token_authenticated));
         }
     }
-    let response = ServeFile::new(&file_path)
+    let mut response = ServeFile::new(&file_path)
         .oneshot(req)
         .await
         .unwrap()
         .into_response();
+    if artifact.artifact_role == "subtitle" && artifact.relpath.ends_with(".vtt") {
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/vtt; charset=utf-8"),
+        );
+    }
     Ok(with_token_cors(response, token_authenticated))
 }
 
@@ -12589,6 +12881,222 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             ))
             .context("outer");
         assert_eq!(summary_failure_error_text(&error), copy);
+    }
+
+    #[tokio::test]
+    async fn transcription_get_and_post_validation_and_role_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        let entry = make_test_entry(&archive_path);
+        let guest_or_user = make_test_session(&auth_path);
+        let router = app(registry, auth_path);
+
+        // GET requires auth on private entries
+        let uri = format!(
+            "/api/archives/test/entries/{}/transcription",
+            entry.entry_uid
+        );
+        let resp = router
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Non-media entry reports transcribable: false and rejects POST with 400
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&uri)
+                    .header("cookie", &guest_or_user)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["transcribable"], false);
+        assert_eq!(body["tracks"].as_array().unwrap().len(), 0);
+
+        let _env = transcribe_env(&[
+            ("ARCHIVR_TRANSCRIBE_ENGINES", "whisper"),
+            ("ARCHIVR_WHISPER_CLI", "/bin/true"),
+            ("ARCHIVR_WHISPER_MODEL", "/models/ggml-tiny.bin"),
+        ]);
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("cookie", &guest_or_user)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"engine":"whisper"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn standalone_transcription_transcribes_non_youtube_video_and_updates_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        let conn = database::open_or_initialize(&archive_path).unwrap();
+        let user_id = database::ensure_default_user(&conn).unwrap();
+        let run = database::create_archive_run(&conn, user_id, 1).unwrap();
+        let source_id = database::upsert_source_identity(
+            &conn,
+            "local",
+            "file",
+            None,
+            Some("file:///tmp/demo.mp4"),
+            "file:///tmp/demo.mp4",
+        )
+        .unwrap();
+        let entry = database::create_archived_entry(
+            &conn,
+            &database::NewEntry {
+                source_identity_id: source_id,
+                archive_run_id: run.id,
+                parent_entry_id: None,
+                root_entry_id: None,
+                created_by_user_id: user_id,
+                owned_by_user_id: user_id,
+                source_kind: "local".to_string(),
+                entity_kind: "file".to_string(),
+                title: Some("Local demo video".to_string()),
+                visibility: "private".to_string(),
+                representation_kind: "file".to_string(),
+                source_metadata_json: "{}".to_string(),
+                display_metadata_json: None,
+            },
+        )
+        .unwrap();
+        add_summary_test_artifact(
+            &archive_path,
+            entry.id,
+            "raw/demo.mp4",
+            "primary_media",
+            "video/mp4",
+            b"video fixture",
+        );
+
+        let bin = tempfile::tempdir().unwrap();
+        let ffmpeg = write_transcribe_stub(
+            bin.path(),
+            "ffmpeg",
+            "#!/bin/sh\nfor a; do last=\"$a\"; done\nhead -c 3244 /dev/zero > \"$last\"\n",
+        );
+        let whisper = write_transcribe_stub(
+            bin.path(),
+            "whisper-cli",
+            "#!/bin/sh\nprefix=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-of\" ]; then prefix=\"$2\"; shift; fi\n  shift\ndone\nprintf 'WEBVTT\\n\\n00:00:00.000 --> 00:00:02.000\\nhello from uploaded video\\n' > \"$prefix.vtt\"\nprintf '{\"result\":{\"language\":\"en\"}}' > \"$prefix.json\"\n",
+        );
+        let _env = transcribe_env(&[
+            ("ARCHIVR_TRANSCRIBE_ENGINES", "whisper"),
+            ("ARCHIVR_FFMPEG", ffmpeg.to_str().unwrap()),
+            ("ARCHIVR_WHISPER_CLI", whisper.to_str().unwrap()),
+            ("ARCHIVR_WHISPER_MODEL", "/models/ggml-tiny.bin"),
+        ]);
+
+        let session_cookie = make_test_session(&auth_path);
+        let router = app(registry, auth_path);
+        let uri = format!(
+            "/api/archives/test/entries/{}/transcription",
+            entry.entry_uid
+        );
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("cookie", &session_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"engine":"whisper"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let accepted: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let trn_uid = accepted["transcription_uid"].as_str().unwrap().to_string();
+
+        // Poll until completed
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let final_state = loop {
+            let poll_resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(&uri)
+                        .header("cookie", &session_cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(poll_resp.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(poll_resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            if body["attempt"].is_null() && body["transcription"]["status"] == "completed" {
+                break body;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "transcription did not finish: {body}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        };
+
+        assert_eq!(final_state["transcription"]["transcription_uid"], trn_uid);
+        let tracks = final_state["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0]["kind"], "transcribed");
+        assert_eq!(tracks[0]["engine"], "whisper");
+        assert_eq!(tracks[0]["model"], "ggml-tiny.bin");
+        assert_eq!(tracks[0]["format"], "vtt");
+
+        // Serving the VTT artifact sets text/vtt; charset=utf-8
+        let idx = tracks[0]["artifact_index"].as_u64().unwrap();
+        let vtt_resp = router
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/archives/test/entries/{}/artifacts/{idx}",
+                        entry.entry_uid
+                    ))
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vtt_resp.status(), StatusCode::OK);
+        assert_eq!(
+            vtt_resp.headers().get("content-type").unwrap(),
+            "text/vtt; charset=utf-8"
+        );
     }
 
     #[tokio::test]
