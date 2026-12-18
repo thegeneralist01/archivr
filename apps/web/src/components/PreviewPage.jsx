@@ -29,11 +29,15 @@ export default function PreviewPage({ archiveId, entryUid }) {
     }
   }, [xArticle])
 
-  useEffect(() => {
-    setXArticle(false)
+  const loadDetail = () => {
     fetchEntryDetail(archiveId, entryUid)
       .then(d => { setDetail(d); setLoading(false) })
       .catch(e => { setError(e?.message || 'Failed to load entry'); setLoading(false) })
+  }
+
+  useEffect(() => {
+    setXArticle(false)
+    loadDetail()
   }, [archiveId, entryUid])
 
   const title = detail?.summary?.title || entryUid
@@ -106,6 +110,7 @@ export default function PreviewPage({ archiveId, entryUid }) {
             detail={detail}
             fullPage
             onXArticle={setXArticle}
+            onDetailRefresh={loadDetail}
           />
         )}
       </div>

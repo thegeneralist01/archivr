@@ -295,7 +295,7 @@ pub struct YtDlpDownload {
 
 /// True for language codes safe to hand to `--sub-langs` (which yt-dlp treats
 /// as regexes; a leading `-` means "exclude").
-pub(crate) fn is_safe_language_code(code: &str) -> bool {
+pub fn is_safe_language_code(code: &str) -> bool {
     let mut chars = code.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')

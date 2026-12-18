@@ -1,9 +1,13 @@
+import { useEffect, useRef, useState } from 'react';
 import VideoPreview from './VideoPreview';
 import IframePreview from './IframePreview';
 import ImagePreview from './ImagePreview';
 import TweetPreview from './TweetPreview';
 import TextPreview from './TextPreview';
 import SitePreview from './SitePreview';
+import TranscriptView from './TranscriptView';
+import { trackDisplayLabel } from '../transcripts';
+import { useEntryTranscription } from '../useEntryTranscription';
 
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'ogv']);
 const AUDIO_EXTS = new Set(['mp3', 'ogg', 'm4a', 'opus', 'wav', 'flac', 'aac']);
@@ -14,7 +18,55 @@ const CONTENT_TYPES = {
   mkv: 'video/x-matroska', avi: 'video/x-msvideo', m4v: 'video/mp4', ogv: 'video/ogg',
 };
 
-export default function PreviewPanel({ archiveId, entry, detail, fullPage, onXArticle }) {
+export default function PreviewPanel({
+  archiveId,
+  entry,
+  detail,
+  fullPage,
+  onXArticle,
+  onDetailRefresh,
+  initialSeek = null,
+  isPublicSession = false,
+}) {
+  const [currentTime, setCurrentTime] = useState(null);
+  const [seekTarget, setSeekTarget] = useState(initialSeek);
+  const [transcriptOpen, setTranscriptOpen] = useState(null);
+  const audioRef = useRef(null);
+
+  const activeEntryUid = entry?.entry_uid ?? null;
+  const transcription = useEntryTranscription({
+    archiveId,
+    entryUid: activeEntryUid,
+    detail,
+    isPublicSession,
+    onDetailRefresh,
+  });
+
+  useEffect(() => {
+    setCurrentTime(null);
+    setTranscriptOpen(null);
+  }, [archiveId, activeEntryUid]);
+
+  useEffect(() => {
+    if (initialSeek && Number.isFinite(initialSeek.time)) {
+      setSeekTarget(initialSeek);
+    }
+  }, [initialSeek]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || !seekTarget || !Number.isFinite(seekTarget.time)) return;
+    const applySeek = () => {
+      el.currentTime = seekTarget.time;
+      el.play?.().catch?.(() => {});
+    };
+    if (el.readyState >= 1) {
+      applySeek();
+      return;
+    }
+    el.addEventListener('loadedmetadata', applySeek, { once: true });
+    return () => el.removeEventListener('loadedmetadata', applySeek);
+  }, [seekTarget]);
 
   if (!entry) {
     return (
@@ -94,14 +146,81 @@ export default function PreviewPanel({ archiveId, entry, detail, fullPage, onXAr
   const primaryMediaUrl = `/api/archives/${archiveId}/entries/${entryUid}/artifacts/${primaryMediaIndex}`;
   const ext = primaryArtifact.relpath.split('.').pop().toLowerCase();
 
+  const showTranscriptDrawer =
+    transcription.tracks.length > 0 ||
+    (!isPublicSession && (transcription.transcribable || transcription.attempt || transcription.latestTranscription));
+  const defaultOpen =
+    transcription.tracks.length > 0 ||
+    transcription.attempt?.status === 'pending' ||
+    transcription.attempt?.status === 'running' ||
+    transcription.attempt?.status === 'failed';
+  const drawerOpen = showTranscriptDrawer && (transcriptOpen ?? defaultOpen);
+
+  const vttTracks = transcription.tracks
+    .filter(t => t.format === 'vtt')
+    .map(t => ({
+      src: `/api/archives/${archiveId}/entries/${entryUid}/artifacts/${t.artifact_index}`,
+      language: t.language,
+      label: trackDisplayLabel(t),
+    }));
+
+  const handleSeek = (seconds) => {
+    setSeekTarget({ time: seconds, seq: Date.now() });
+  };
+
   // 3. Video
   if (VIDEO_EXTS.has(ext)) {
     return (
-      <div className="preview-panel">
-        <VideoPreview
-          src={primaryMediaUrl}
-          contentType={CONTENT_TYPES[ext] || 'video/mp4'}
-        />
+      <div className={`preview-panel${showTranscriptDrawer ? ' preview-panel--media' : ''}`}>
+        <div className="preview-media-shell">
+          <div className="preview-media-stage">
+            <VideoPreview
+              src={primaryMediaUrl}
+              contentType={CONTENT_TYPES[ext] || 'video/mp4'}
+              tracks={vttTracks}
+              seekTarget={seekTarget}
+              onTimeUpdate={setCurrentTime}
+            />
+            {showTranscriptDrawer && (
+              <div className="preview-media-bar">
+                <span className="preview-media-bar__meta">
+                  {transcription.tracks.length > 0
+                    ? `${transcription.tracks.length} transcript track${transcription.tracks.length === 1 ? '' : 's'}`
+                    : 'No transcript yet'}
+                </span>
+                <button
+                  type="button"
+                  className="preview-transcript-toggle"
+                  onClick={() => setTranscriptOpen(!drawerOpen)}
+                >
+                  {drawerOpen ? 'Hide transcript' : 'Transcript'}
+                </button>
+              </div>
+            )}
+          </div>
+          {drawerOpen && (
+            <aside className="preview-transcript-pane" aria-label="Transcript">
+              <div className="preview-transcript-pane__title">Transcript</div>
+              <TranscriptView
+                archiveId={archiveId}
+                entryUid={entryUid}
+                tracks={transcription.tracks}
+                transcribable={transcription.transcribable}
+                attempt={transcription.attempt}
+                latestTranscription={transcription.latestTranscription}
+                engines={transcription.engines}
+                selectedEngine={transcription.selectedEngine}
+                onEngineChange={transcription.setSelectedEngine}
+                busy={transcription.busy}
+                errorText={transcription.errorText}
+                onTranscribe={transcription.startTranscription}
+                isPublicSession={isPublicSession}
+                currentTime={currentTime}
+                onSeek={handleSeek}
+              />
+            </aside>
+          )}
+        </div>
       </div>
     );
   }
@@ -109,12 +228,53 @@ export default function PreviewPanel({ archiveId, entry, detail, fullPage, onXAr
   // 4. Audio — inline player (AudioBar handles persistent playback via rail Play button)
   if (AUDIO_EXTS.has(ext)) {
     return (
-      <div className="preview-panel preview-panel--audio" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px', padding: '24px', fontFamily: 'var(--sans)' }}>
-        <span style={{ fontSize: '2rem' }}>🎵</span>
-        <span style={{ color: 'var(--ink)', fontSize: '0.95rem', fontWeight: 600 }}>
-          {summary.title || entryUid}
-        </span>
-        <audio src={primaryMediaUrl} controls style={{ marginTop: '8px', width: '100%', maxWidth: '400px' }} />
+      <div className={`preview-panel${showTranscriptDrawer ? ' preview-panel--media' : ''}`}>
+        <div className="preview-media-shell">
+          <div className="preview-panel--audio preview-media-stage" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px', padding: '24px', fontFamily: 'var(--sans)' }}>
+            <span style={{ fontSize: '2rem' }}>🎵</span>
+            <span style={{ color: 'var(--ink)', fontSize: '0.95rem', fontWeight: 600 }}>
+              {summary.title || entryUid}
+            </span>
+            <audio
+              ref={audioRef}
+              src={primaryMediaUrl}
+              controls
+              onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
+              style={{ marginTop: '8px', width: '100%', maxWidth: '400px' }}
+            />
+            {showTranscriptDrawer && (
+              <button
+                type="button"
+                className="preview-transcript-toggle"
+                onClick={() => setTranscriptOpen(!drawerOpen)}
+              >
+                {drawerOpen ? 'Hide transcript' : 'Transcript'}
+              </button>
+            )}
+          </div>
+          {drawerOpen && (
+            <aside className="preview-transcript-pane" aria-label="Transcript">
+              <div className="preview-transcript-pane__title">Transcript</div>
+              <TranscriptView
+                archiveId={archiveId}
+                entryUid={entryUid}
+                tracks={transcription.tracks}
+                transcribable={transcription.transcribable}
+                attempt={transcription.attempt}
+                latestTranscription={transcription.latestTranscription}
+                engines={transcription.engines}
+                selectedEngine={transcription.selectedEngine}
+                onEngineChange={transcription.setSelectedEngine}
+                busy={transcription.busy}
+                errorText={transcription.errorText}
+                onTranscribe={transcription.startTranscription}
+                isPublicSession={isPublicSession}
+                currentTime={currentTime}
+                onSeek={handleSeek}
+              />
+            </aside>
+          )}
+        </div>
       </div>
     );
   }

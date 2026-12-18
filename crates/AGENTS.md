@@ -51,15 +51,17 @@ LLM summaries are a post-capture, manual-only subsystem: `crates/archivr-core/sr
 table per (entry, provider, model, prompt version, input hash). See the [architecture overview](../docs/architecture/overview.md) for the
 provider set and the status lifecycle.
 
-YouTube video entries are summarized from the best-ranked `subtitle` artifact reduced to a transcript, not the mp4.
-With no usable track the POST still returns 202: the row is created `pending` with the placeholder `input_sha256`
-`pending-subtitle-fetch`, and the background task fetches subtitles only (`build_summary_input_with_subtitle_fetch` →
+Video and audio entries are summarized from their best-ranked `subtitle` artifact reduced to a transcript, not the raw media.
+With no usable track on a transcribable entry (YouTube or other video/audio media), the summary POST still returns 202: the row is created `pending` with the placeholder `input_sha256`
+`pending-subtitle-fetch`, and the background task fetches subtitles if applicable (`build_summary_input_with_subtitle_fetch` →
 `subtitles::fetch_subtitles_for_entry`), writes the real hash, then runs the provider. The order is fixed (user
-requirement): archived subtitles → fetched subtitles → local transcription (`transcriber::transcribe_entry`, only when
-the POST body names a `transcribe_engine` and both earlier steps gave nothing) → error. If there are still none, the
+requirement): archived subtitles → fetched subtitles (yt-dlp sources) → local transcription (`transcriber::transcribe_entry`, only when
+the POST body names a `transcribe_engine` and earlier steps gave nothing) → error. If there are still none, the
 row fails with `NO_SUBTITLES_SUMMARY_MESSAGE` (or a transcription-specific copy when an engine ran) and no provider is
-called. Transcripts are `subtitle` artifacts with `kind: "transcribed"`, `origin: "transcription"`, `engine`, `model`.
-Spec + deviations: [local transcription fallback](../docs/design/2026-10-05-local-transcription-fallback.md).
+called.
+
+Standalone transcription (`GET`/`POST /api/archives/:archive_id/entries/:entry_uid/transcription`, tracked in `entry_transcriptions` with startup recovery) lets users transcribe any archived video or audio entry (`primary_media`/`media` artifacts or yt-dlp media URLs) on demand without running a summary; `EntryDetail` exposes `subtitle_tracks`, `latest_transcription`, `transcription_attempt`, and `transcribable` (all gated/redacted for guests). Transcripts are `subtitle` artifacts with `kind: "transcribed"`, `origin: "transcription"`, `engine`, `model`.
+Spec + follow-up: [local transcription fallback](../docs/design/2026-10-05-local-transcription-fallback.md).
 
 X thread titles: `POST /api/archives/:archive_id/entries/:entry_uid/thread-title` (`ROLE_USER`, same gate as title
 PATCH; body `{provider}`) runs `thread_title::generate_thread_title` synchronously in one blocking task and saves
@@ -139,7 +141,7 @@ CI runs `cargo fmt --check`, clippy with `-D warnings` and `cargo test --workspa
 - `crates/archivr-core/src/downloader/ytdlp.rs` — every yt-dlp shell-out (playlist/channel probe and download, sync mode, subtitle planning/args/staging, the combined media+subtitle call with its media-only retry, and the subtitles-only `download_subtitles`) **plus** the binary resolver: `resolve_yt_dlp()`, `state_dir()`, `probe_version()`.
 - `crates/archivr-core/src/subtitles.rs` — `subtitle` artifacts: archive/register (deduped per entry+blob), `subtitle_to_transcript()` (VTT/SRT reduction, rolling-caption dedup), `subtitle_track_rank()`, and summary-time `fetch_subtitles_for_entry()`.
 - `crates/archivr-core/src/downloader/text.rs` — pasted-text staging + hashing (`save()` → `StagedText`); accepts only `text/plain` and `text/markdown`.
-- `crates/archivr-core/src/summarizer.rs` — the `SummaryProvider` trait and its four implementations (Anthropic HTTP, OpenAI-compatible HTTP, `claude` CLI, `codex` CLI), `PROMPT_VERSION`, `resolve_cli()`, prompt assembly, `build_summary_input()` (artifact selection + HTML/text/JSON reduction; YouTube videos via subtitle transcript), `build_summary_input_with_subtitle_fetch()`, and the no-subtitles error/copy.
+- `crates/archivr-core/src/summarizer.rs` — the `SummaryProvider` trait and its four implementations (Anthropic HTTP, OpenAI-compatible HTTP, `claude` CLI, `codex` CLI), `PROMPT_VERSION`, `resolve_cli()`, prompt assembly, `build_summary_input()` (artifact selection + HTML/text/JSON reduction; video and audio entries via subtitle transcript), `build_summary_input_with_subtitle_fetch()`, and the no-subtitles error/copy.
 - `crates/archivr-core/src/transcriber.rs` — local transcription: engine config from env (`transcriber_from_env`, `available_transcribers`), whisper.cpp/script/Phonon-2 adapters, audio acquisition + ffmpeg, the process-wide job slot, `transcribe_entry`, user-facing error copy.
 - `crates/archivr-core/src/process.rs` — `run_with_timeout` (kill on deadline, stderr tail) and the `ProcessTimedOut` sentinel; also backs summarizer `run_cli`.
 - `crates/archivr-core/src/env_config.rs` — shared `ARCHIVR_*` env helpers (`required_env`, `env_or`, `optional_env`, `env_timeout`, `resolve_cli`).

@@ -140,6 +140,21 @@ pub struct EntrySummaryRecord {
     pub completed_at: Option<String>,
 }
 
+/// One row of `entry_transcriptions` — a standalone local transcription job.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EntryTranscriptionRecord {
+    pub transcription_uid: String,
+    pub entry_uid: String,
+    pub engine_kind: String,
+    pub engine_model: Option<String>,
+    pub language: Option<String>,
+    pub status: String,
+    pub error_text: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct UserSummary {
     pub user_uid: String,
@@ -467,6 +482,21 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
             ON entry_summaries(entry_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_entry_summaries_cache_lookup
             ON entry_summaries(entry_id, provider_kind, provider_model, prompt_version, input_sha256, status);
+        CREATE TABLE IF NOT EXISTS entry_transcriptions (
+            id INTEGER PRIMARY KEY,
+            transcription_uid TEXT NOT NULL UNIQUE,
+            entry_id INTEGER NOT NULL REFERENCES archived_entries(id) ON DELETE CASCADE,
+            engine_kind TEXT NOT NULL,
+            engine_model TEXT NOT NULL DEFAULT '',
+            language TEXT,
+            status TEXT NOT NULL CHECK(status IN ('pending','running','completed','failed')),
+            error_text TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_entry_transcriptions_entry_updated
+            ON entry_transcriptions(entry_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_capture_jobs_status ON capture_jobs(status);
         CREATE INDEX IF NOT EXISTS idx_archive_run_items_run_id ON archive_run_items(run_id);
         CREATE INDEX IF NOT EXISTS idx_archived_entries_source_identity_id ON archived_entries(source_identity_id);
@@ -2152,6 +2182,21 @@ pub fn fail_stalled_entry_summaries(conn: &Connection) -> Result<usize> {
     .map_err(Into::into)
 }
 
+/// Marks transcription attempts left pending or running by a previous process as
+/// failed. The message is deliberately stable and does not expose internals.
+pub fn fail_stalled_entry_transcriptions(conn: &Connection) -> Result<usize> {
+    let now = now_timestamp();
+    conn.execute(
+        "UPDATE entry_transcriptions
+         SET status = 'failed',
+             error_text = 'Transcription was interrupted by a server restart.',
+             updated_at = ?1
+         WHERE status IN ('pending', 'running')",
+        [now],
+    )
+    .map_err(Into::into)
+}
+
 // ── entry_summaries ────────────────────────────────────────────────────────
 //
 // Summaries are a regenerable child record of an entry, never a column on
@@ -2473,6 +2518,145 @@ pub fn latest_entry_summary_attempt(
         ),
         [entry_id],
         map_entry_summary,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+// ── entry_transcriptions ───────────────────────────────────────────────────
+
+const ENTRY_TRANSCRIPTION_COLS: &str =
+    "SELECT t.transcription_uid, e.entry_uid, t.engine_kind, t.engine_model,
+            t.language, t.status, t.error_text, t.created_at, t.updated_at, t.completed_at
+     FROM entry_transcriptions t
+     JOIN archived_entries e ON e.id = t.entry_id";
+
+fn map_entry_transcription(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryTranscriptionRecord> {
+    Ok(EntryTranscriptionRecord {
+        transcription_uid: row.get(0)?,
+        entry_uid: row.get(1)?,
+        engine_kind: row.get(2)?,
+        engine_model: row.get::<_, Option<String>>(3)?.filter(|m| !m.is_empty()),
+        language: row.get(4)?,
+        status: row.get(5)?,
+        error_text: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        completed_at: row.get(9)?,
+    })
+}
+
+fn new_transcription_uid() -> String {
+    format!("trn_{}", &Uuid::new_v4().simple().to_string()[..10])
+}
+
+/// Atomically creates a `'pending'` transcription attempt for `entry_id` unless
+/// one is already `'pending'` or `'running'`, returning `Ok(None)` in that case.
+pub fn try_insert_pending_entry_transcription(
+    conn: &Connection,
+    entry_id: i64,
+    engine_kind: &str,
+    engine_model: Option<&str>,
+    language: Option<&str>,
+) -> Result<Option<String>> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let active: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM entry_transcriptions
+            WHERE entry_id = ?1 AND status IN ('pending', 'running')
+        )",
+        [entry_id],
+        |row| row.get(0),
+    )?;
+    if active {
+        return Ok(None);
+    }
+    let uid = new_transcription_uid();
+    let now = now_timestamp();
+    let model = engine_model.unwrap_or("");
+    tx.execute(
+        "INSERT INTO entry_transcriptions
+             (transcription_uid, entry_id, engine_kind, engine_model, language,
+              status, error_text, created_at, updated_at, completed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, ?6, NULL)",
+        params![uid, entry_id, engine_kind, model, language, now],
+    )?;
+    tx.commit()?;
+    Ok(Some(uid))
+}
+
+/// Moves a transcription row through `pending` → `running` → `completed` / `failed`.
+/// `completed_at` is stamped only on the terminal `completed` transition.
+pub fn update_entry_transcription_status(
+    conn: &Connection,
+    transcription_uid: &str,
+    status: &str,
+    error_text: Option<&str>,
+) -> Result<()> {
+    let now = now_timestamp();
+    let completed_at = (status == "completed").then(|| now.clone());
+    conn.execute(
+        "UPDATE entry_transcriptions
+         SET status = ?1, error_text = ?2, completed_at = ?3, updated_at = ?4
+         WHERE transcription_uid = ?5",
+        params![status, error_text, completed_at, now, transcription_uid],
+    )?;
+    Ok(())
+}
+
+pub fn get_entry_transcription_by_uid(
+    conn: &Connection,
+    transcription_uid: &str,
+) -> Result<Option<EntryTranscriptionRecord>> {
+    conn.query_row(
+        &format!("{ENTRY_TRANSCRIPTION_COLS} WHERE t.transcription_uid = ?1"),
+        [transcription_uid],
+        map_entry_transcription,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn latest_completed_entry_transcription(
+    conn: &Connection,
+    entry_id: i64,
+) -> Result<Option<EntryTranscriptionRecord>> {
+    conn.query_row(
+        &format!(
+            "{ENTRY_TRANSCRIPTION_COLS} WHERE t.entry_id = ?1 AND t.status = 'completed'
+             ORDER BY t.completed_at DESC, t.updated_at DESC, t.id DESC LIMIT 1"
+        ),
+        [entry_id],
+        map_entry_transcription,
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// Newest non-completed attempt after the latest completed transcription, or any
+/// active/failed attempt when none has completed yet.
+pub fn latest_entry_transcription_attempt(
+    conn: &Connection,
+    entry_id: i64,
+) -> Result<Option<EntryTranscriptionRecord>> {
+    conn.query_row(
+        &format!(
+            "{ENTRY_TRANSCRIPTION_COLS} WHERE t.entry_id = ?1 AND t.status != 'completed'
+               AND (
+                   NOT EXISTS (
+                       SELECT 1 FROM entry_transcriptions c
+                       WHERE c.entry_id = t.entry_id AND c.status = 'completed'
+                   )
+                   OR (t.updated_at, t.id) > (
+                       SELECT c.updated_at, c.id FROM entry_transcriptions c
+                       WHERE c.entry_id = t.entry_id AND c.status = 'completed'
+                       ORDER BY c.completed_at DESC, c.updated_at DESC, c.id DESC LIMIT 1
+                   )
+               )
+             ORDER BY t.updated_at DESC, t.id DESC LIMIT 1"
+        ),
+        [entry_id],
+        map_entry_transcription,
     )
     .optional()
     .map_err(Into::into)
@@ -6741,5 +6925,92 @@ mod tests {
         assert_eq!(after.input_sha256, digest);
         assert_eq!(after.status, "pending");
         assert!(after.updated_at >= before.updated_at);
+    }
+
+    #[test]
+    fn entry_transcription_lifecycle_and_single_active_guard() {
+        let conn = conn();
+        let entry = create_entry_fixture(&conn, "private", None, None);
+
+        let uid = try_insert_pending_entry_transcription(
+            &conn,
+            entry.id,
+            "whisper",
+            Some("ggml-base.bin"),
+            Some("en"),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(uid.starts_with("trn_"));
+
+        // Second active attempt for the same entry is rejected.
+        assert_eq!(
+            try_insert_pending_entry_transcription(&conn, entry.id, "whisper", None, None).unwrap(),
+            None
+        );
+
+        update_entry_transcription_status(&conn, &uid, "running", None).unwrap();
+        assert_eq!(
+            try_insert_pending_entry_transcription(&conn, entry.id, "whisper", None, None).unwrap(),
+            None
+        );
+
+        let attempt = latest_entry_transcription_attempt(&conn, entry.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempt.status, "running");
+
+        update_entry_transcription_status(&conn, &uid, "completed", None).unwrap();
+        let completed = latest_completed_entry_transcription(&conn, entry.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.transcription_uid, uid);
+        assert!(completed.completed_at.is_some());
+        assert_eq!(
+            latest_entry_transcription_attempt(&conn, entry.id).unwrap(),
+            None
+        );
+
+        // Once terminal, a new transcription can start; if it fails, it surfaces as the attempt.
+        let retry = try_insert_pending_entry_transcription(
+            &conn,
+            entry.id,
+            "phonon2",
+            Some("phonon-2"),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        update_entry_transcription_status(&conn, &retry, "failed", Some("boom")).unwrap();
+        let failed_attempt = latest_entry_transcription_attempt(&conn, entry.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed_attempt.transcription_uid, retry);
+        assert_eq!(failed_attempt.error_text.as_deref(), Some("boom"));
+        assert_eq!(
+            latest_completed_entry_transcription(&conn, entry.id)
+                .unwrap()
+                .unwrap()
+                .transcription_uid,
+            uid
+        );
+    }
+
+    #[test]
+    fn fail_stalled_entry_transcriptions_marks_pending_and_running_failed() {
+        let conn = conn();
+        let entry = create_entry_fixture(&conn, "private", None, None);
+        let uid = try_insert_pending_entry_transcription(&conn, entry.id, "whisper", None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fail_stalled_entry_transcriptions(&conn).unwrap(), 1);
+        let row = get_entry_transcription_by_uid(&conn, &uid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(
+            row.error_text.as_deref(),
+            Some("Transcription was interrupted by a server restart.")
+        );
     }
 }

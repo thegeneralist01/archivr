@@ -183,7 +183,7 @@ pub fn register_transcript_artifact(
 /// Reduces a model that is a filesystem path (contains `\`, is absolute, or
 /// exists) to its file name. Hugging Face ids such as
 /// `nvidia/parakeet-tdt-0.6b-v3` are kept as-is.
-pub(crate) fn sanitize_model_name(model: &str) -> String {
+pub fn sanitize_model_name(model: &str) -> String {
     let path = Path::new(model);
     if model.contains('\\') || path.is_absolute() || path.exists() {
         let name = model.rsplit(['/', '\\']).next().unwrap_or(model);
@@ -283,7 +283,10 @@ pub(crate) fn usable_subtitle_count(
 
 /// `original_language` of the entry's first `subtitle` artifact (id order)
 /// whose metadata records one.
-fn existing_original_language(conn: &Connection, entry_id: i64) -> Result<Option<String>> {
+pub(crate) fn existing_original_language(
+    conn: &Connection,
+    entry_id: i64,
+) -> Result<Option<String>> {
     let artifacts = database::list_entry_artifacts_by_role(conn, entry_id, SUBTITLE_ARTIFACT_ROLE)?;
     Ok(artifacts
         .iter()
@@ -478,6 +481,96 @@ pub fn parse_subtitle_metadata(metadata_json: Option<&str>) -> SubtitleTrackMeta
             .unwrap_or(SubtitleKind::Unknown),
         original_language: text("original_language"),
     }
+}
+
+/// One archived `subtitle` artifact formatted for API consumers (UI, MCP),
+/// carrying the 0-based `artifact_index` into `entry_artifacts` (`ORDER BY id ASC`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SubtitleTrackInfo {
+    pub artifact_index: usize,
+    pub relpath: String,
+    pub language: String,
+    pub kind: String,
+    pub format: String,
+    pub origin: Option<String>,
+    pub engine: Option<String>,
+    pub model: Option<String>,
+    pub original_language: Option<String>,
+    pub byte_size: Option<i64>,
+}
+
+/// Lists an entry's archived subtitle/transcript tracks, ordered best-first by
+/// [`subtitle_track_rank`] (ties broken by `artifact_index`).
+pub fn list_entry_subtitle_tracks(
+    conn: &Connection,
+    entry_id: i64,
+) -> Result<Vec<SubtitleTrackInfo>> {
+    let mut stmt = conn.prepare(
+        "SELECT ea.artifact_role, ea.relpath, ea.metadata_json, b.mime_type, b.byte_size
+         FROM entry_artifacts ea
+         LEFT JOIN blobs b ON b.id = ea.blob_id
+         WHERE ea.entry_id = ?1
+         ORDER BY ea.id ASC",
+    )?;
+    let rows = stmt
+        .query_map([entry_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut ranked: Vec<(u8, usize, SubtitleTrackInfo)> = Vec::new();
+    for (artifact_index, (role, relpath, metadata_json, mime_type, byte_size)) in
+        rows.into_iter().enumerate()
+    {
+        if role != SUBTITLE_ARTIFACT_ROLE {
+            continue;
+        }
+        let ext = Path::new(&relpath)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let Some(fmt) = SubtitleFormat::detect(ext, mime_type.as_deref().unwrap_or_default())
+        else {
+            continue;
+        };
+        let meta = parse_subtitle_metadata(metadata_json.as_deref());
+        let json: serde_json::Value = metadata_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let text = |key: &str| {
+            json.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let rank = subtitle_track_rank(&meta);
+        ranked.push((
+            rank,
+            artifact_index,
+            SubtitleTrackInfo {
+                artifact_index,
+                relpath,
+                language: meta.language,
+                kind: meta.kind.as_str().to_string(),
+                format: fmt.extension().to_string(),
+                origin: text("origin"),
+                engine: text("engine"),
+                model: text("model"),
+                original_language: meta.original_language,
+                byte_size,
+            },
+        ));
+    }
+    ranked.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+    Ok(ranked.into_iter().map(|(_, _, info)| info).collect())
 }
 
 /// Preference rank of a subtitle track for summaries; lower is better.
@@ -906,5 +999,13 @@ mod tests {
         );
         assert_eq!(sanitize_model_name("phonon-2"), "phonon-2");
         assert_eq!(sanitize_model_name("C:\\models\\x.bin"), "x.bin");
+
+        let tracks = list_entry_subtitle_tracks(&conn, entry.id).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].artifact_index, 0);
+        assert_eq!(tracks[0].kind, "transcribed");
+        assert_eq!(tracks[0].format, "vtt");
+        assert_eq!(tracks[0].engine.as_deref(), Some("whisper"));
+        assert_eq!(tracks[0].model.as_deref(), Some("ggml-tiny.bin"));
     }
 }

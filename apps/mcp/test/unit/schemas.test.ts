@@ -29,6 +29,20 @@ describe("response schemas parse the shapes the server sends", () => {
     expect(S.EntrySummaryResponseSchema.parse({ entry_uid: "e", summary: null }).attempt).toBeUndefined();
     expect(S.EntrySummaryResponseSchema.parse({ entry_uid: "e", summary: summaryRecord, attempt: null }).attempt).toBeNull();
     expect(S.RequestSummaryResponseSchema.parse({ ...summaryRecord, status: "pending" }).status).toBe("pending");
+    const tr = {
+      transcription_uid: "trn_1", entry_uid: "ent_1", engine_kind: "whisper", engine_model: "base.en",
+      language: "en", status: "completed", artifact_relpath: "raw/sub.vtt", error_text: null,
+      created_at: "t", updated_at: "t", completed_at: "t",
+    };
+    const trResp = S.EntryTranscriptionResponseSchema.parse({
+      entry_uid: "ent_1",
+      transcribable: true,
+      tracks: [{ artifact_index: 1, relpath: "raw/sub.vtt", language: "en", kind: "transcribed", format: "vtt", engine: "whisper", model: "base.en" }],
+      transcription: tr,
+      attempt: tr,
+    });
+    expect(trResp.tracks).toHaveLength(1);
+    expect(S.RequestTranscriptionResponseSchema.parse({ transcription_uid: "trn_1", entry_uid: "ent_1", status: "pending" }).status).toBe("pending");
   });
 
   test("tag tree is recursive", () => {

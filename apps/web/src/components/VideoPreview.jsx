@@ -27,7 +27,13 @@ function AirPlayIcon() {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export default function VideoPreview({ src, contentType = 'video/mp4' }) {
+export default function VideoPreview({
+  src,
+  contentType = 'video/mp4',
+  tracks = [],
+  seekTarget = null,
+  onTimeUpdate,
+}) {
   const videoRef        = useRef(null);
   // Signed URL that Cast devices and Apple TV can fetch without a session cookie.
   const [signedSrc,    setSignedSrc]    = useState(null);
@@ -53,6 +59,22 @@ export default function VideoPreview({ src, contentType = 'video/mp4' }) {
   useEffect(() => {
     if (videoRef.current) videoRef.current.load();
   }, [signedSrc]);
+
+  // Seek to requested cue timestamp (opening at a cue or clicking one inline).
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !signedSrc || !seekTarget || !Number.isFinite(seekTarget.time)) return;
+    const applySeek = () => {
+      el.currentTime = seekTarget.time;
+      el.play?.().catch?.(() => {});
+    };
+    if (el.readyState >= 1) {
+      applySeek();
+      return;
+    }
+    el.addEventListener('loadedmetadata', applySeek, { once: true });
+    return () => el.removeEventListener('loadedmetadata', applySeek);
+  }, [signedSrc, seekTarget]);
 
   // ── Detect AirPlay (Safari / WebKit only) ───────────────────────────────
   useEffect(() => {
@@ -148,9 +170,20 @@ export default function VideoPreview({ src, contentType = 'video/mp4' }) {
               autoPlay={false}
               playsInline
               x-webkit-airplay="allow"
+              onTimeUpdate={onTimeUpdate ? e => onTimeUpdate(e.currentTarget.currentTime) : undefined}
               style={{ width: '100%', maxHeight: '100%', display: 'block' }}
             >
               <source src={signedSrc} />
+              {tracks.map((t, idx) => (
+                <track
+                  key={t.src}
+                  kind="subtitles"
+                  src={t.src}
+                  srcLang={t.language || 'und'}
+                  label={t.label}
+                  default={idx === 0}
+                />
+              ))}
               Your browser does not support the video element.
             </video>
           ) : (

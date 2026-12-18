@@ -1,7 +1,15 @@
 import { useEffect } from 'react'
 import PreviewPanel from './PreviewPanel'
 
-export default function PreviewModal({ archiveId, entry, detail, onClose }) {
+export default function PreviewModal({
+  archiveId,
+  entry,
+  detail,
+  onClose,
+  onDetailRefresh,
+  initialSeek = null,
+  isPublicSession = false,
+}) {
   const entityKind = detail?.summary?.entity_kind
   // A focused post uses Escape to return to the conversation first.
   useEffect(() => {
@@ -44,7 +52,14 @@ export default function PreviewModal({ archiveId, entry, detail, onClose }) {
           <button className="preview-modal-close" onClick={onClose} aria-label="Close preview">×</button>
         </div>
         <div className="preview-modal-body">
-          <PreviewPanel archiveId={archiveId} entry={entry} detail={detail} />
+          <PreviewPanel
+            archiveId={archiveId}
+            entry={entry}
+            detail={detail}
+            onDetailRefresh={onDetailRefresh}
+            initialSeek={initialSeek}
+            isPublicSession={isPublicSession}
+          />
         </div>
       </div>
     </div>

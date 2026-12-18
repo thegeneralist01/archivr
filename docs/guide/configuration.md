@@ -61,12 +61,12 @@ explicitly sends eligible archived image data to the chosen provider; it is neve
 Image inclusion considers only `media` artifacts with `jpg`, `jpeg`, `png`, `webp`, `gif`, or `avif` files. At most four
 images are sent, each no larger than 5 MiB and no more than 12 MiB in total.
 
-**YouTube videos** are summarized from one archived subtitle track, never from the video file. The track is picked in
-this order: manual English, manual original language, other manual, auto-generated original language, auto-generated
+**Video and audio entries** are summarized from their best-ranked archived subtitle or transcript track, never from the raw media file. The track is picked in
+this order: manual English, manual original language, other manual, local transcript, auto-generated original language, auto-generated
 English. It is reduced to plain text: timestamps, cue settings, and markup are removed, and the repeated lines of
 rolling auto-captions are collapsed. Like every summary input, the transcript is cut at 48,000 characters, so the end of
-a long video is not summarized. Adding or replacing subtitles changes the input hash, so a cached summary built from
-different subtitles is not reused. Other video and audio entries still can't be summarized.
+a long video is not summarized. Adding or replacing subtitles or transcripts changes the input hash, so a cached summary built from
+different subtitles is not reused. Untranscribed video and audio entries without subtitles can be transcribed first from the Transcript panel or on demand during summarization.
 
 If the entry has no usable subtitles (for example, it was captured with subtitles turned off, or by an older Archivr),
 requesting a summary first downloads them from the original URL — subtitles only, no media — while the attempt shows as
@@ -127,7 +127,7 @@ the variable explicitly when you have both. The well-known paths are `/opt/homeb
 
 ### Local transcription
 
-Only read when a summary request names an engine. See [Local transcription](capturing.md#local-transcription-optional).
+Read when a standalone transcription or summary transcription fallback request runs. See [Local transcription](capturing.md#local-transcription-optional).
 
 | Variable | Default | Description |
 |---|---|---|

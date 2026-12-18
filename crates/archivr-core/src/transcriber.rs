@@ -1,12 +1,14 @@
-//! Local transcription fallback for YouTube summaries.
+//! Local transcription of archived video and audio entries.
 //!
-//! When a summary is requested for a `youtube`/`video` entry that has no usable
-//! subtitles (none archived, none fetchable from the original video), the
-//! summary worker can transcribe the audio locally with an engine the user
-//! picked: Whisper (whisper.cpp or a wrapper script), NVIDIA Parakeet (wrapper
-//! script) or Fermion Research Phonon-2 (English only). The transcript is stored
-//! as an ordinary `subtitle` artifact with `kind: "transcribed"`, so ranking,
-//! reduction and digesting need no special cases.
+//! Any entry with an audio/video `primary_media` file (YouTube and other
+//! yt-dlp captures, uploaded files, downloaded media URLs) can be transcribed
+//! locally with an engine the user picked: Whisper (whisper.cpp or a wrapper
+//! script), NVIDIA Parakeet (wrapper script) or Fermion Research Phonon-2
+//! (English only). Two callers exist: an explicit transcription request
+//! (`entry_transcriptions` job rows, driven by the server) and the summary
+//! fallback for media entries without usable subtitles. The transcript is
+//! stored as an ordinary `subtitle` artifact with `kind: "transcribed"`, so
+//! ranking, reduction and digesting need no special cases.
 //!
 //! Engines are configured by `ARCHIVR_*` env vars only; `ARCHIVR_TRANSCRIBE_ENGINES`
 //! is the gate. Every engine ends with a VTT file inside the job's temp dir.
@@ -42,8 +44,23 @@ const WAV_HEADER_BYTES: u64 = 44;
 const PHONON_CUE_MAX_SECS: f64 = 7.0;
 const PHONON_CUE_MAX_CHARS: usize = 84;
 
-const AUDIO_EXTENSIONS: [&str; 12] = [
-    "mp4", "m4a", "webm", "mkv", "mov", "mp3", "opus", "ogg", "oga", "flac", "wav", "aac",
+const AUDIO_EXTENSIONS: [&str; 16] = [
+    "mp4", "m4a", "m4v", "webm", "mkv", "mov", "avi", "ogv", "mp3", "opus", "ogg", "oga", "flac",
+    "wav", "aac", "weba",
+];
+
+/// `(source_kind, entity_kind)` of entries captured by yt-dlp from a media
+/// URL. Only these may fall back to an audio-only download of the original
+/// when no archived media file is present.
+const YT_DLP_MEDIA_SOURCES: [(&str, &str); 8] = [
+    ("youtube", "video"),
+    ("youtube_music", "music"),
+    ("x", "post"),
+    ("instagram", "post"),
+    ("facebook", "post"),
+    ("tiktok", "video"),
+    ("reddit", "post"),
+    ("snapchat", "story"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +128,23 @@ pub struct TranscriptionRequest {
     pub settings: TranscriptionSettings,
 }
 
+/// Per-call options of [`transcribe_entry`].
+#[derive(Clone, Copy, Default)]
+pub struct TranscribeOptions<'a> {
+    /// Spoken language (`de`, `en-US`, …): the user's choice or the video's
+    /// original language. Gates language-limited engines and is passed to the
+    /// engine as a hint. `None` falls back to the original language recorded
+    /// on the entry's subtitle tracks; without one the engine detects it.
+    pub language: Option<&'a str>,
+    /// Transcribe even when a usable subtitle track exists: set for explicit
+    /// transcription requests, left off by the summary fallback.
+    pub even_with_subtitles: bool,
+    pub cookie_rules: &'a [database::CookieRule],
+    /// Called once the process-wide slot is held, before any audio work: the
+    /// queued → running transition of a job row.
+    pub on_started: Option<&'a dyn Fn()>,
+}
+
 // ── User-visible copy ──────────────────────────────────────────────────────
 
 /// User-safe copy for a failed transcription, attached as context to the
@@ -153,6 +187,10 @@ pub fn transcription_language_unsupported_message(
         "This video can’t be transcribed with {label} because it only supports {supported}, and the video’s original language is “{lang}”. Choose a different transcription engine."
     )
 }
+
+/// Copy for an entry with no audio or video to transcribe.
+pub const NOT_TRANSCRIBABLE_MESSAGE: &str =
+    "This entry has no archived audio or video to transcribe.";
 
 fn no_audio_message(label: &str) -> String {
     format!(
@@ -213,6 +251,24 @@ fn is_no_transcript_output(error: &anyhow::Error) -> bool {
         .find_map(|c| c.downcast_ref::<NoTranscriptOutput>())
         .or_else(|| error.downcast_ref::<NoTranscriptOutput>())
         .is_some()
+}
+
+/// Marker for an entry that has no audio or video source to transcribe.
+#[derive(Debug)]
+struct NotTranscribable;
+
+impl std::fmt::Display for NotTranscribable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("entry is not transcribable")
+    }
+}
+
+impl std::error::Error for NotTranscribable {}
+
+pub fn is_not_transcribable_error(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|c| c.downcast_ref::<NotTranscribable>().is_some())
 }
 
 // ── Configuration ──────────────────────────────────────────────────────────
@@ -766,26 +822,101 @@ fn group_words(words: &[(f64, f64, String)]) -> Vec<(f64, f64, String)> {
     cues
 }
 
+/// An audio or video file, judged by extension or MIME type.
+fn is_media_artifact(artifact: &database::RoleArtifact) -> bool {
+    let ext = Path::new(&artifact.relpath)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = artifact
+        .mime_type
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    AUDIO_EXTENSIONS.contains(&ext.as_str())
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+}
+
 /// The first `primary_media` artifact (id order) that is an audio/video file
 /// present in the store.
 fn select_audio_source(store_path: &Path, primary: &[database::RoleArtifact]) -> Option<PathBuf> {
     primary.iter().find_map(|artifact| {
-        let ext = Path::new(&artifact.relpath)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        let mime = artifact
-            .mime_type
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let media = AUDIO_EXTENSIONS.contains(&ext.as_str())
-            || mime.starts_with("audio/")
-            || mime.starts_with("video/");
         let path = store_path.join(&artifact.relpath);
-        (media && path.is_file()).then_some(path)
+        (is_media_artifact(artifact) && path.is_file()).then_some(path)
     })
+}
+
+/// True when the entry has an audio/video `primary_media` or `media` artifact,
+/// whether or not its file is still in the store.
+pub(crate) fn has_media_artifact(conn: &rusqlite::Connection, entry_id: i64) -> Result<bool> {
+    for role in ["primary_media", "media"] {
+        if database::list_entry_artifacts_by_role(conn, entry_id, role)?
+            .iter()
+            .any(is_media_artifact)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_yt_dlp_media_source(info: &database::EntrySourceInfo) -> bool {
+    YT_DLP_MEDIA_SOURCES.contains(&(info.source_kind.as_str(), info.entity_kind.as_str()))
+}
+
+fn has_http_url(info: &database::EntrySourceInfo) -> Option<&str> {
+    info.canonical_url
+        .as_deref()
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+}
+
+/// Where a transcription job gets its audio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AudioSource {
+    /// An archived audio/video `primary_media` or `media` file.
+    Archived(PathBuf),
+    /// No archived media: an audio-only yt-dlp download of the original URL.
+    Download(String),
+}
+
+fn resolve_audio_source(
+    conn: &rusqlite::Connection,
+    store_path: &Path,
+    info: &database::EntrySourceInfo,
+) -> Result<Option<AudioSource>> {
+    for role in ["primary_media", "media"] {
+        let artifacts = database::list_entry_artifacts_by_role(conn, info.entry_id, role)?;
+        if let Some(path) = select_audio_source(store_path, &artifacts) {
+            return Ok(Some(AudioSource::Archived(path)));
+        }
+    }
+    if !is_yt_dlp_media_source(info) {
+        return Ok(None);
+    }
+    Ok(has_http_url(info).map(|u| AudioSource::Download(u.to_string())))
+}
+
+/// Whether [`transcribe_entry`] can get audio for the entry: an archived
+/// audio/video file, or, for yt-dlp media captures only, an http(s) URL to
+/// download the audio from.
+pub fn entry_is_transcribable(
+    conn: &rusqlite::Connection,
+    store_path: &Path,
+    info: &database::EntrySourceInfo,
+) -> Result<bool> {
+    Ok(resolve_audio_source(conn, store_path, info)?.is_some())
+}
+
+/// DB-only check used by `EntryDetail`: true when the entry carries an
+/// audio/video artifact or is a yt-dlp media capture with an http(s) URL.
+pub(crate) fn entry_may_be_transcribable(
+    conn: &rusqlite::Connection,
+    info: &database::EntrySourceInfo,
+) -> Result<bool> {
+    Ok(has_media_artifact(conn, info.entry_id)?
+        || (is_yt_dlp_media_source(info) && has_http_url(info).is_some()))
 }
 
 // ── Job orchestration ──────────────────────────────────────────────────────
@@ -829,21 +960,21 @@ impl Drop for TempDirGuard {
 #[cfg(test)]
 pub(crate) static TRANSCRIBE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Transcribes a YouTube video entry's audio with `request`'s engine and
-/// registers the transcript as a `subtitle` artifact (`kind: "transcribed"`).
+/// Transcribes an audio/video entry with `request`'s engine and registers the
+/// transcript as a `subtitle` artifact (`kind: "transcribed"`).
 ///
-/// Returns the number of artifact rows inserted; `Ok(0)` without transcribing
-/// when a usable subtitle track already exists (re-checked under the
-/// process-wide slot). Every failure carries a [`TranscriptionUserMessage`];
-/// the full diagnostic is logged here.
+/// Returns the number of artifact rows inserted (`0` when an identical
+/// transcript is already registered). Unless `options.even_with_subtitles` is
+/// set, returns `Ok(0)` without transcribing when a usable subtitle track
+/// already exists (re-checked under the process-wide slot). Every failure
+/// carries a [`TranscriptionUserMessage`]; the full diagnostic is logged here.
 pub fn transcribe_entry(
     paths: &ArchivePaths,
     entry_uid: &str,
     request: &TranscriptionRequest,
-    original_language: Option<&str>,
-    cookie_rules: &[database::CookieRule],
+    options: &TranscribeOptions<'_>,
 ) -> Result<usize> {
-    let result = transcribe_entry_inner(paths, entry_uid, request, original_language, cookie_rules);
+    let result = transcribe_entry_inner(paths, entry_uid, request, options);
     if let Err(e) = &result {
         eprintln!("warn: transcription {entry_uid}: {e:#}");
     }
@@ -854,8 +985,7 @@ fn transcribe_entry_inner(
     paths: &ArchivePaths,
     entry_uid: &str,
     request: &TranscriptionRequest,
-    original_language: Option<&str>,
-    cookie_rules: &[database::CookieRule],
+    options: &TranscribeOptions<'_>,
 ) -> Result<usize> {
     let transcriber = request.transcriber.as_ref();
     let kind = transcriber.kind();
@@ -870,6 +1000,9 @@ fn transcribe_entry_inner(
             busy_message(label),
         )
     })?;
+    if let Some(on_started) = options.on_started {
+        on_started();
+    }
     let started = Instant::now();
     let deadline = started + Duration::from_secs(timeout_secs);
 
@@ -877,18 +1010,22 @@ fn transcribe_entry_inner(
     let conn = database::open_or_initialize(&paths.archive_path)?;
     let info = database::entry_source_info(&conn, entry_uid)?
         .ok_or_else(|| anyhow!("entry not found: {entry_uid}"))?;
-    if info.source_kind != "youtube" || info.entity_kind != "video" {
-        bail!("entry {entry_uid} is not a YouTube video");
-    }
     let store_path = &paths.store_path;
-    if subtitles::usable_subtitle_count(&conn, store_path, info.entry_id)? > 0 {
+    if !options.even_with_subtitles
+        && subtitles::usable_subtitle_count(&conn, store_path, info.entry_id)? > 0
+    {
         eprintln!(
             "info: transcription {entry_uid}: a usable subtitle track already exists; skipping"
         );
         return Ok(0);
     }
+    let recorded_language = match options.language {
+        Some(_) => None,
+        None => subtitles::existing_original_language(&conn, info.entry_id)?,
+    };
+    let original_language = options.language.or(recorded_language.as_deref());
 
-    // 3. Language gate.
+    // 3. Language gate (before any audio resolution or download).
     if !transcriber.supports_language(original_language) {
         let lang = original_language.unwrap_or_default();
         return Err(with_user_message(
@@ -906,6 +1043,20 @@ fn transcribe_entry_inner(
         );
     }
 
+    let Some(source) = resolve_audio_source(&conn, store_path, &info)? else {
+        return if is_yt_dlp_media_source(&info) || has_media_artifact(&conn, info.entry_id)? {
+            Err(with_user_message(
+                anyhow!("no archived audio/video file and no http(s) media URL to download from"),
+                no_audio_message(label),
+            ))
+        } else {
+            Err(with_user_message(
+                anyhow::Error::new(NotTranscribable),
+                NOT_TRANSCRIBABLE_MESSAGE.to_string(),
+            ))
+        };
+    };
+
     // 4. Job dir.
     let job_name = format!("transcribe-{}", Uuid::new_v4().simple());
     let job = store_path.join("temp").join(&job_name);
@@ -913,32 +1064,21 @@ fn transcribe_entry_inner(
     let _job_guard = TempDirGuard(job.clone());
 
     // 5. Audio source: archived media, else an audio-only yt-dlp download.
-    let primary = database::list_entry_artifacts_by_role(&conn, info.entry_id, "primary_media")?;
-    let input = match select_audio_source(store_path, &primary) {
-        Some(path) => path,
-        None => {
-            let Some(url) = info
-                .canonical_url
-                .as_deref()
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            else {
-                return Err(with_user_message(
-                    anyhow!("no archived media file and no http(s) URL to download audio from"),
-                    no_audio_message(label),
-                ));
-            };
+    let input = match source {
+        AudioSource::Archived(path) => path,
+        AudioSource::Download(url) => {
             let budget =
                 remaining_budget(deadline).map_err(|e| with_user_message(e, timed_out()))?;
-            let cookies = capture::resolve_cookies_for_url(cookie_rules, url);
-            ytdlp::download_audio_for_transcription(url, store_path, &job_name, &cookies, budget)
+            let cookies = capture::resolve_cookies_for_url(options.cookie_rules, &url);
+            ytdlp::download_audio_for_transcription(&url, store_path, &job_name, &cookies, budget)
                 .map_err(|e| {
-                    let copy = if Instant::now() >= deadline {
-                        timed_out()
-                    } else {
-                        no_audio_message(label)
-                    };
-                    with_user_message(e, copy)
-                })?
+                let copy = if Instant::now() >= deadline {
+                    timed_out()
+                } else {
+                    no_audio_message(label)
+                };
+                with_user_message(e, copy)
+            })?
         }
     };
 
@@ -1487,9 +1627,11 @@ mod tests {
 
     // ── Archive fixtures ───────────────────────────────────────────────────
 
-    fn youtube_entry(
+    fn media_entry(
+        source_kind: &str,
+        entity_kind: &str,
         canonical_url: &str,
-        with_media: bool,
+        artifact: Option<(&str, &str, &str)>,
     ) -> (tempfile::TempDir, ArchivePaths, String, i64) {
         let temp = tempfile::tempdir().unwrap();
         let paths = crate::archive::initialize_archive(
@@ -1504,8 +1646,8 @@ mod tests {
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
         let source_id = database::upsert_source_identity(
             &conn,
-            "youtube",
-            "video",
+            source_kind,
+            entity_kind,
             Some("vid-1"),
             Some(canonical_url),
             canonical_url,
@@ -1520,8 +1662,8 @@ mod tests {
                 root_entry_id: None,
                 created_by_user_id: user_id,
                 owned_by_user_id: user_id,
-                source_kind: "youtube".to_string(),
-                entity_kind: "video".to_string(),
+                source_kind: source_kind.to_string(),
+                entity_kind: entity_kind.to_string(),
                 title: Some("A video".to_string()),
                 visibility: "private".to_string(),
                 representation_kind: "video".to_string(),
@@ -1530,24 +1672,46 @@ mod tests {
             },
         )
         .unwrap();
-        if with_media {
-            add_primary_media(&paths, entry.id, "raw/media.mp4");
+        if let Some((role, relpath, mime)) = artifact {
+            add_media_artifact(&paths, entry.id, role, relpath, mime);
         }
         (temp, paths, entry.entry_uid, entry.id)
     }
 
-    fn add_primary_media(paths: &ArchivePaths, entry_id: i64, relpath: &str) {
+    fn youtube_entry(
+        canonical_url: &str,
+        with_media: bool,
+    ) -> (tempfile::TempDir, ArchivePaths, String, i64) {
+        media_entry(
+            "youtube",
+            "video",
+            canonical_url,
+            with_media.then_some(("primary_media", "raw/media.mp4", "video/mp4")),
+        )
+    }
+
+    fn add_media_artifact(
+        paths: &ArchivePaths,
+        entry_id: i64,
+        role: &str,
+        relpath: &str,
+        mime: &str,
+    ) {
         let file = paths.store_path.join(relpath);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, b"fake mp4 bytes").unwrap();
+        fs::write(&file, b"fake media bytes").unwrap();
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
+        let ext = Path::new(relpath)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_string);
         let blob_id = database::upsert_blob(
             &conn,
             &database::BlobRecord {
-                sha256: format!("media-{entry_id}"),
-                byte_size: 14,
-                mime_type: Some("video/mp4".to_string()),
-                extension: Some("mp4".to_string()),
+                sha256: format!("media-{entry_id}-{role}"),
+                byte_size: 16,
+                mime_type: Some(mime.to_string()),
+                extension: ext,
                 raw_relpath: relpath.to_string(),
             },
         )
@@ -1556,7 +1720,7 @@ mod tests {
             &conn,
             &database::NewArtifact {
                 entry_id,
-                artifact_role: "primary_media".to_string(),
+                artifact_role: role.to_string(),
                 storage_area: "raw".to_string(),
                 relpath: relpath.to_string(),
                 blob_id: Some(blob_id),
@@ -1640,10 +1804,11 @@ mod tests {
         let (temp, paths, uid, entry_id) = youtube_entry("youtube-test:offline", true);
         let request = stub_request(temp.path(), STUB_WHISPER, 30);
 
-        assert_eq!(
-            transcribe_entry(&paths, &uid, &request, Some("en"), &[]).unwrap(),
-            1
-        );
+        let opts = TranscribeOptions {
+            language: Some("en"),
+            ..Default::default()
+        };
+        assert_eq!(transcribe_entry(&paths, &uid, &request, &opts).unwrap(), 1);
 
         let rows = subtitle_rows(&paths, entry_id);
         assert_eq!(rows.len(), 1);
@@ -1668,7 +1833,8 @@ mod tests {
         let (temp, paths, uid, _) = youtube_entry("youtube-test:offline", true);
         let request = stub_request(temp.path(), "#!/bin/sh\nexec sleep 30\n", 1);
         let started = Instant::now();
-        let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
+        let err =
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
         let msg = transcription_user_message(&err).unwrap();
         assert!(msg.contains("timed out after 1 seconds"), "{msg}");
@@ -1685,7 +1851,8 @@ mod tests {
             "#!/bin/sh\necho 'cannot open /secret/path' >&2\nexit 1\n",
             30,
         );
-        let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
+        let err =
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
         let msg = transcription_user_message(&err).unwrap();
         assert_eq!(msg, engine_exit_message("Whisper"));
         assert!(!msg.contains("/secret/path"));
@@ -1700,7 +1867,8 @@ mod tests {
         let (temp, paths, uid, entry_id) = youtube_entry("youtube-test:offline", true);
         let body = "#!/bin/sh\nprefix=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-of\" ]; then prefix=\"$2\"; shift; fi\n  shift\ndone\nprintf 'WEBVTT\\n' > \"$prefix.vtt\"\n";
         let request = stub_request(temp.path(), body, 30);
-        let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
+        let err =
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
         assert_eq!(
             transcription_user_message(&err).as_deref(),
             Some(NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE)
@@ -1714,7 +1882,8 @@ mod tests {
         let _g = env_guard();
         let (temp, paths, uid, _) = youtube_entry("youtube-test:offline", true);
         let request = stub_request(temp.path(), "#!/bin/sh\nexit 0\n", 30);
-        let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
+        let err =
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
             Some(no_transcript_file_message("Whisper"))
@@ -1762,10 +1931,23 @@ mod tests {
             },
         };
         assert_eq!(
-            transcribe_entry(&paths, &uid, &request, None, &[]).unwrap(),
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap(),
             0
         );
         assert_eq!(subtitle_rows(&paths, entry_id).len(), 1);
+
+        // Explicit transcription requests still run when `even_with_subtitles` is true.
+        let stub_req = stub_request(temp.path(), STUB_WHISPER, 30);
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let on_started = || started.store(true, Ordering::SeqCst);
+        let opts = TranscribeOptions {
+            even_with_subtitles: true,
+            on_started: Some(&on_started),
+            ..Default::default()
+        };
+        assert_eq!(transcribe_entry(&paths, &uid, &stub_req, &opts).unwrap(), 1);
+        assert!(started.load(Ordering::SeqCst));
+        assert_eq!(subtitle_rows(&paths, entry_id).len(), 2);
     }
 
     #[test]
@@ -1782,7 +1964,8 @@ mod tests {
                 ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
             },
         };
-        let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
+        let err =
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
             Some(no_audio_message("Whisper"))
@@ -1801,7 +1984,8 @@ mod tests {
             "bad-ffmpeg",
             "#!/bin/sh\necho 'no audio stream' >&2\nexit 1\n",
         );
-        let err = transcribe_entry(&paths, &uid, &request, None, &[]).unwrap_err();
+        let err =
+            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
             Some(extraction_failed_message("Whisper"))
@@ -1822,11 +2006,79 @@ mod tests {
                 ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
             },
         };
-        let err = transcribe_entry(&paths, &uid, &request, Some("de-orig"), &[]).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &uid,
+            &request,
+            &TranscribeOptions {
+                language: Some("de-orig"),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
         let msg = transcription_user_message(&err).unwrap();
         assert!(
             msg.contains("Phonon-2") && msg.contains("English") && msg.contains("de-orig"),
             "{msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcribe_entry_supports_non_youtube_video_audio_and_tweet_media() {
+        let _g = env_guard();
+        // Uploaded/local video file
+        let (temp, paths, uid, entry_id) = media_entry(
+            "local",
+            "file",
+            "file:///tmp/demo.mov",
+            Some(("primary_media", "raw/demo.mov", "video/quicktime")),
+        );
+        let request = stub_request(temp.path(), STUB_WHISPER, 30);
+        assert_eq!(
+            transcribe_entry(
+                &paths,
+                &uid,
+                &request,
+                &TranscribeOptions {
+                    even_with_subtitles: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(subtitle_rows(&paths, entry_id).len(), 1);
+
+        // X/Twitter tweet with video stored under `media` role
+        let (t2, p2, u2, id2) = media_entry(
+            "x",
+            "tweet",
+            "https://x.com/user/status/42",
+            Some(("media", "raw/clip.mp4", "video/mp4")),
+        );
+        let req2 = stub_request(t2.path(), STUB_WHISPER, 30);
+        assert_eq!(
+            transcribe_entry(&p2, &u2, &req2, &TranscribeOptions::default()).unwrap(),
+            1
+        );
+        assert_eq!(subtitle_rows(&p2, id2).len(), 1);
+
+        // Web page HTML is not transcribable
+        let (_t3, p3, u3, _) = media_entry(
+            "web",
+            "page",
+            "https://example.com",
+            Some(("primary_media", "raw/page.html", "text/html")),
+        );
+        let conn3 = database::open_or_initialize(&p3.archive_path).unwrap();
+        let info3 = database::entry_source_info(&conn3, &u3).unwrap().unwrap();
+        assert!(!entry_is_transcribable(&conn3, &p3.store_path, &info3).unwrap());
+        let err = transcribe_entry(&p3, &u3, &req2, &TranscribeOptions::default()).unwrap_err();
+        assert!(is_not_transcribable_error(&err));
+        assert_eq!(
+            transcription_user_message(&err).as_deref(),
+            Some(NOT_TRANSCRIBABLE_MESSAGE)
         );
     }
 
@@ -1895,7 +2147,7 @@ mod tests {
                         transcriber: Box::new(OverlapProbe { active, max_seen }),
                         settings: TranscriptionSettings { ffmpeg },
                     };
-                    transcribe_entry(&paths, &uid, &request, None, &[]).unwrap()
+                    transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap()
                 })
             })
             .collect();

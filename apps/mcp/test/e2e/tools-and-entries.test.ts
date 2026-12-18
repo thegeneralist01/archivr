@@ -9,11 +9,11 @@ const USER_TOOLS = [
   "add_to_collection", "cancel_capture_job", "capture_file", "capture_options", "capture_text", "capture_url", "change_password",
   "create_api_token", "create_collection", "create_tag", "delete_collection", "delete_entry", "delete_tag",
   "download_artifact", "export_entries", "generate_text_title", "generate_thread_title", "get_artifact", "get_capture_job",
-  "get_collection", "get_entry", "get_summary", "list_archives", "list_capture_jobs", "list_collections",
+  "get_collection", "get_entry", "get_summary", "get_transcription", "list_archives", "list_capture_jobs", "list_collections",
   "list_entries", "list_entry_children", "list_my_credentials", "list_runs", "list_tags",
   "list_transcription_engines", "probe_playlist", "probe_url", "rearchive_entry", "remove_from_collection",
   "rename_entry", "reorder_children", "revoke_other_sessions", "revoke_session", "revoke_token",
-  "search_entries", "set_entry_note", "set_entry_visibility", "summarize_entry", "tag_entry", "untag_entry", "update_collection",
+  "search_entries", "set_entry_note", "set_entry_visibility", "summarize_entry", "tag_entry", "transcribe_entry", "untag_entry", "update_collection",
   "update_profile", "update_tag", "whoami", "write_summary",
 ];
 const ADMIN_ONLY_TOOLS = [
@@ -68,7 +68,7 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
     expect(byRole.admin.toolNames).toEqual([...USER_TOOLS, ...ADMIN_ONLY_TOOLS].sort());
     expect(byRole.owner.toolNames).toEqual([...USER_TOOLS, ...ADMIN_ONLY_TOOLS, ...OWNER_ONLY_TOOLS].sort());
     expect(byRole.guest.toolNames).toEqual(["list_archives", "whoami"]);
-    expect([byRole.owner, byRole.admin, byRole.user].map((s) => s.toolNames.length)).toEqual([71, 70, 51]);
+    expect([byRole.owner, byRole.admin, byRole.user].map((s) => s.toolNames.length)).toEqual([73, 72, 53]);
   });
 
   test("admin tools are hidden from a user and a call is refused by the MCP server", async () => {
@@ -82,11 +82,11 @@ describe.skipIf(E2E_DISABLED)("e2e: tools, entries, capture, tags, collections",
   test("default toolsets leave out the credentials tools; read-only mode registers only read-only tools", async () => {
     const dflt = await fx.mcp(fx.cast.owner.token);
     for (const name of CREDENTIAL_TOOLS) expect(dflt.toolNames).not.toContain(name);
-    expect(dflt.toolNames.length).toBe(65);
+    expect(dflt.toolNames.length).toBe(67);
 
     const ro = await fx.mcp(fx.cast.owner.token, { toolsets: ALL_TOOLSETS, readonly: true });
     const listed = await ro.client.listTools();
-    expect(listed.tools.length).toBe(23);
+    expect(listed.tools.length).toBe(24);
     for (const tool of listed.tools) expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
     expect(ro.toolNames).not.toContain("capture_text");
     expect(ro.toolNames).not.toContain("export_entries");

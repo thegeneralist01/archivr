@@ -94,7 +94,7 @@ Two further restrictions apply:
 
 ## Tool catalogue
 
-There are 71 tools in total. 65 are registered by default and the 6 `credentials` tools are opt-in.
+There are 73 tools in total. 67 are registered by default and the 6 `credentials` tools are opt-in.
 
 Columns: **Role** is the minimum role for the tool to be shown. The server still enforces it. **Class** is `read`, `write` or `destructive`. `open-world` means the tool makes outbound requests to arbitrary URLs or to a configured LLM provider. Destructive tools require a literal `confirm: true` argument and refuse the call without it.
 
@@ -117,7 +117,7 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `download_artifact` | user | write | Stream an archived file into `ARCHIVR_MCP_DOWNLOAD_DIR` (no size limit). |
 | `export_entries` | user | write | Export up to 100 entries as an HTML or Markdown ZIP bundle saved into `ARCHIVR_MCP_DOWNLOAD_DIR`. |
 
-### Capture (16 tools, default on)
+### Capture (18 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
@@ -137,6 +137,8 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `write_summary` | user | write | Save an agent-written summary (tldr, summary, tags) as the entry's current summary; earlier summaries are kept. |
 | `generate_thread_title` | user | write, open-world | Name an X (Twitter) thread entry with an LLM and save it as the entry title (overwrites the current title). |
 | `list_transcription_engines` | user | read | List the local speech-to-text engines enabled on the server. |
+| `get_transcription` | user | read | Inspect an entry's subtitle/transcript tracks, transcription status, and optionally reduced plain transcript text. |
+| `transcribe_entry` | user | write, open-world | Transcribe any archived video or audio entry locally into a saved WebVTT subtitle track. |
 
 The optional `note` field records the **purpose** of a capture — why something is being archived or which part matters. It is stored with the entry and used as context for summaries and classification, trimmed, limited to 4000 Unicode characters, and omitted from capture requests when blank. For playlists, channels and crawls, the purpose belongs to the top-level container. `get_entry` returns it as `note`; its untrusted-content warning is a separate `archived_data_notice` field.
 

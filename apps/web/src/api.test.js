@@ -131,3 +131,28 @@ describe('downloadEntryExport', () => {
     ).rejects.toThrow('select at most 100 entries')
   })
 })
+
+describe('entry transcription API', () => {
+  test('fetchEntryTranscription GETs the transcription endpoint', async () => {
+    const payload = { entry_uid: 'e1', transcribable: true, tracks: [] }
+    const calls = mockFetch(new Response(JSON.stringify(payload), { status: 200 }))
+    expect(await api.fetchEntryTranscription('personal', 'e1')).toEqual(payload)
+    expect(calls[0]).toEqual({ url: '/api/archives/personal/entries/e1/transcription', method: 'GET', body: undefined })
+  })
+
+  test('requestEntryTranscription POSTs engine and optional language', async () => {
+    const calls = mockFetch(new Response(JSON.stringify({ transcription_uid: 'trn_1', status: 'pending' }), { status: 202 }))
+    await api.requestEntryTranscription('personal', 'e1', { engine: 'whisper', language: 'de' })
+    expect(calls[0].url).toBe('/api/archives/personal/entries/e1/transcription')
+    expect(calls[0].method).toBe('POST')
+    expect(JSON.parse(calls[0].body)).toEqual({ engine: 'whisper', language: 'de' })
+  })
+
+  test('requestEntryTranscription surfaces 409 error message and status', async () => {
+    mockFetch(new Response(JSON.stringify({ error: 'A transcription is already in progress for this entry.' }), { status: 409 }))
+    let err
+    try { await api.requestEntryTranscription('personal', 'e1', { engine: 'whisper' }) } catch (e) { err = e }
+    expect(err.message).toBe('A transcription is already in progress for this entry.')
+    expect(err.status).toBe(409)
+  })
+})

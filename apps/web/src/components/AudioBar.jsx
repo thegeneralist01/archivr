@@ -8,7 +8,7 @@ function formatTime(secs) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export default function AudioBar({ entry, src, archiveId, onClose }) {
+export default function AudioBar({ entry, src, archiveId, seekTo = null, seekSeq = 0, onClose }) {
   const audioRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -30,6 +30,23 @@ export default function AudioBar({ entry, src, archiveId, onClose }) {
       audioRef.current.volume = volume;
     }
   }, [volume]);
+
+  // Seek to requested timestamp when jumping from a transcript cue
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !src || seekTo == null || !Number.isFinite(seekTo)) return;
+    const applySeek = () => {
+      audio.currentTime = seekTo;
+      setCurrentTime(seekTo);
+      audio.play?.().catch?.(() => {});
+    };
+    if (audio.readyState >= 1) {
+      applySeek();
+      return;
+    }
+    audio.addEventListener('loadedmetadata', applySeek, { once: true });
+    return () => audio.removeEventListener('loadedmetadata', applySeek);
+  }, [src, seekTo, seekSeq]);
 
   function handlePlayPause() {
     const audio = audioRef.current;
