@@ -1,8 +1,12 @@
+import { useRef } from 'react';
 import SkeletonEntryRow from './SkeletonEntryRow';
+import { usePointerIntent } from '../pointerIntent';
 
 import EntryRow from './EntryRow';
 
-export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture }) {
+export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onEntryIntent }) {
+  const bodyRef = useRef(null);
+  usePointerIntent(bodyRef, uid => onEntryIntent?.(uid));
   return (
     <section id="archive-view" className="view is-active">
       <div className="entry-table">
@@ -14,7 +18,7 @@ export default function EntriesView({ entries, selectedUids, onRowClick, archive
           <div className="col-size">Size</div>
           <div className="col-url">Original URL</div>
         </div>
-        <div id="entries-body">
+        <div id="entries-body" ref={bodyRef}>
           {pendingCaptures.filter(c => c.archiveId === archiveId).reverse().map(cap => (
             <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} />
           ))}

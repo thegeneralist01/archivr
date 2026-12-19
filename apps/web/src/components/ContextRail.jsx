@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useContext } from 'react'
 import { fetchEntryTags, assignTag, removeTag, listEntryCollections, listCollections, addEntryToCollection, updateEntryTitle, generateThreadTitle, deleteEntry, rearchiveEntry, pollCaptureJob, fetchEntrySummary, requestEntrySummary, saveEntrySummary, patchMe } from '../api'
 import { AuthContext } from '../App.jsx'
+import { entryPrefetch } from '../entryPrefetch'
 import EntryNote from './EntryNote.jsx'
 import EntryStorageRow from './EntryStorageBadge.jsx'
 import ExportDialog from './ExportDialog'
@@ -179,10 +180,19 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     setEditingTitle(false)
     setTitleDraft('')
     titleCancelRef.current = false
+    // Prefetched results (entryPrefetch.js) are shown without a loading state.
+    const uid = selectedEntry.entry_uid
+    const tagsPre = entryPrefetch.take('tags', archiveId, uid)
+    const collectionsPre = entryPrefetch.take('collections', archiveId, uid)
+    if (tagsPre?.state === 'done' && collectionsPre?.state === 'done') {
+      setTags(tagsPre.value)
+      setEntryCollections(collectionsPre.value)
+      return
+    }
     setTags([])
     Promise.all([
-      fetchEntryTags(archiveId, selectedEntry.entry_uid),
-      listEntryCollections(archiveId, selectedEntry.entry_uid),
+      tagsPre?.promise ?? fetchEntryTags(archiveId, uid),
+      collectionsPre?.promise ?? listEntryCollections(archiveId, uid),
     ]).then(([tgs, ecs]) => {
       if (seq !== selectSeqRef.current) return
       setTags(tgs)
@@ -413,6 +423,8 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     } catch (err) {
       setBulkTagError(err.message)
       setBulkTagState('error')
+    } finally {
+      entryPrefetch.invalidate(archiveId, selectedUids)
     }
   }
 
@@ -429,6 +441,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
         failed.push(uid)
       }
     }
+    entryPrefetch.invalidate(archiveId, selectedUids)
     if (failed.length > 0) {
       setBulkCollError(`Failed for ${failed.length} entr${failed.length === 1 ? 'y' : 'ies'}.`)
       setBulkCollState('error')
