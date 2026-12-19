@@ -3,7 +3,7 @@ import { formatTimestamp, formatBytes, valueText, sourceIconSvg } from '../utils
 import { fetchEntryChildren, reorderEntryChildren } from '../api';
 
 function ChildRow({
-  entry, index, onRowClick, selectedUids,
+  entry, index, onRowClick, onRowContextMenu, selectedUids,
   isFirst, isLast, reorderDisabled, onMove, canReorder,
   isDragging, dropEdge, onHandleDragStart, onHandleDragEnd, onRowDragOver, onRowDrop,
 }) {
@@ -27,6 +27,7 @@ function ChildRow({
       data-entry-uid={entry.entry_uid}
       onMouseDown={e => { if (e.shiftKey) e.preventDefault(); }}
       onClick={e => onRowClick(entry, e)}
+      onContextMenu={e => onRowContextMenu?.(entry, e)}
       onDragOver={canReorder ? onRowDragOver : undefined}
       onDrop={canReorder ? onRowDrop : undefined}
       aria-keyshortcuts={canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
@@ -87,7 +88,7 @@ function ChildRow({
   );
 }
 
-export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMultiSelected, onRowClick, selectedUids, deletedUids, renamedTitles, isPublicSession, canReorder = false, onReorderError }) {
+export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMultiSelected, onRowClick, onRowContextMenu, selectedUids, deletedUids, renamedTitles, isPublicSession, canReorder = false, onReorderError }) {
   const [favFailed, setFavFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [children, setChildren] = useState(null);
@@ -237,6 +238,7 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
         tabIndex={0}
         onMouseDown={e => { if (e.shiftKey) e.preventDefault(); }}
         onClick={e => onRowClick(entry, e)}
+        onContextMenu={e => onRowContextMenu?.(entry, e)}
         onKeyDown={e => { if (e.key === 'Enter') onRowClick(entry, e); }}
       >
         <div className="col-check">
@@ -295,6 +297,7 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
                 entry={child}
                 index={idx}
                 onRowClick={onRowClick}
+                onRowContextMenu={onRowContextMenu}
                 selectedUids={selectedUids}
                 isFirst={idx === 0}
                 isLast={idx === visibleChildren.length - 1}

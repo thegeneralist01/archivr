@@ -18,7 +18,9 @@ import ContextRail from './components/ContextRail'
 import PreviewModal from './components/PreviewModal'
 import AudioBar from './components/AudioBar'
 import PreviewPage from './components/PreviewPage'
-import { displayPath } from './utils'
+import EntryContextMenu from './components/EntryContextMenu'
+import { displayPath, copyText, entryOpenKind, valueText } from './utils'
+import { entryMenuItems, entryLink } from './entryMenu'
 import ToastStack from './components/ToastStack'
 import { parseCaptureLink, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
 
@@ -439,6 +441,17 @@ export default function App() {
     setSelectedEntry(entry)
   }, [])
 
+  // Select one row alone, as a plain click does.
+  const selectOnly = useCallback((entry) => {
+    entryCacheRef.current.set(entry.entry_uid, entry)
+    cursorUidRef.current = entry.entry_uid
+    lastAnchorIndexRef.current = entry.entry_uid
+    // Invalidate any in-flight j/k uncached-child fetch.
+    ++jkSeqRef.current
+    setSelectedUids(new Set([entry.entry_uid]))
+    selectEntry(entry)
+  }, [selectEntry])
+
   const handleRowClick = useCallback((entry, e) => {
     // Cache every clicked entry so shift/ctrl can resolve child entries
     // that are not present in the root `entries` array.
@@ -489,11 +502,136 @@ export default function App() {
         selectEntry(null)
       }
     } else {
-      lastAnchorIndexRef.current = entry.entry_uid
-      setSelectedUids(new Set([entry.entry_uid]))
-      selectEntry(entry)
+      selectOnly(entry)
     }
-  }, [entries, selectedUids, selectEntry, archiveId])
+  }, [entries, selectedUids, selectEntry, selectOnly, archiveId])
+
+  // ── Entry context menu ────────────────────────────────────────────────
+  // The first right-click on a row opens archivr's menu; a second one while
+  // it is open falls through to the browser's own menu.
+  const [entryMenu, setEntryMenu] = useState(null) // { x, y, entry, bulk, expanded, focusFirst, anchor }
+  // Set synchronously, so the second right-click sees the menu as open even
+  // before React re-renders.
+  const entryMenuOpenRef = useRef(false)
+  const entryMenuAnchorRef = useRef(null)
+  // Rail actions wait for the rail to show the entry they target.
+  const [pendingRailAction, setPendingRailAction] = useState(null) // { action, uid } (uid null: the multi-selection)
+
+  const closeEntryMenu = useCallback((restoreFocus = false) => {
+    if (!entryMenuOpenRef.current) return
+    entryMenuOpenRef.current = false
+    const anchor = entryMenuAnchorRef.current
+    entryMenuAnchorRef.current = null
+    if (restoreFocus && anchor?.isConnected && document.activeElement?.closest?.('.entry-menu')) {
+      anchor.focus({ preventScroll: true })
+    }
+    setEntryMenu(null)
+  }, [])
+
+  // The menu is only rendered in the Archive view; leaving it closes the menu.
+  useEffect(() => { closeEntryMenu() }, [view, archiveId, closeEntryMenu])
+
+  const handleRowContextMenu = useCallback((entry, e) => {
+    if (entryMenuOpenRef.current) {
+      closeEntryMenu()
+      return
+    }
+    e.preventDefault()
+    const uid = entry.entry_uid
+    const bulk = selectedUids.size >= 2 && selectedUids.has(uid)
+    if (!bulk && !(selectedUids.size === 1 && selectedUids.has(uid))) selectOnly(entry)
+    const anchor = e.currentTarget
+    const toggle = anchor.closest('[data-entry-uid]')?.querySelector(':scope > .entry-row-main .entry-expand-btn')
+    // The context-menu key and Shift+F10 report no pointer position.
+    const fromKeyboard = e.clientX === 0 && e.clientY === 0
+    const rect = fromKeyboard ? anchor.getBoundingClientRect() : null
+    entryMenuOpenRef.current = true
+    entryMenuAnchorRef.current = anchor
+    setEntryMenu({
+      x: fromKeyboard ? rect.left + 24 : e.clientX,
+      y: fromKeyboard ? rect.bottom : e.clientY,
+      entry,
+      bulk,
+      expanded: toggle ? toggle.getAttribute('aria-expanded') === 'true' : null,
+      focusFirst: fromKeyboard,
+      anchor,
+    })
+  }, [selectedUids, selectOnly, closeEntryMenu])
+
+  // Selected entries in list order, resolved to entry objects where known.
+  function orderedSelectedEntries() {
+    return entryNodes()
+      .map(n => n.dataset.entryUid)
+      .filter(uid => selectedUids.has(uid))
+      .map(uid => entryCacheRef.current.get(uid) ?? entries.find(x => x.entry_uid === uid) ?? { entry_uid: uid })
+  }
+
+  async function copyWithToast(text, headline, locator = text) {
+    try {
+      await copyText(text)
+      handleToast('', locator, 'success', headline)
+    } catch (err) {
+      handleToast(err.message, null, 'error', 'Copy failed')
+    }
+  }
+
+  function runEntryMenuAction(id) {
+    const menu = entryMenu
+    if (!menu) return
+    closeEntryMenu(true)
+    const { entry, bulk } = menu
+    const uid = entry.entry_uid
+    switch (id) {
+      case 'open':
+      case 'rename':
+      case 'tag':
+      case 'export':
+      case 'delete':
+        setPendingRailAction({ action: id, uid: bulk ? null : uid })
+        return
+      case 'preview-tab':
+        window.open(`/preview/${encodeURIComponent(archiveId)}/${encodeURIComponent(uid)}`, '_blank', 'noopener')
+        return
+      case 'original':
+        window.open(entry.original_url, '_blank', 'noopener,noreferrer')
+        return
+      case 'copy-link':
+        copyWithToast(entryLink(window.location.origin, archiveId, uid), 'Link copied')
+        return
+      case 'copy-original':
+        copyWithToast(entry.original_url, 'Copied')
+        return
+      case 'copy-links': {
+        const links = orderedSelectedEntries().map(e => entryLink(window.location.origin, archiveId, e.entry_uid))
+        copyWithToast(links.join('\n'), `${links.length} links copied`, null)
+        return
+      }
+      case 'copy-originals': {
+        const urls = orderedSelectedEntries().map(e => e.original_url).filter(Boolean)
+        copyWithToast(urls.join('\n'), `${urls.length} original URL${urls.length === 1 ? '' : 's'} copied`, null)
+        return
+      }
+      case 'expand':
+      case 'collapse':
+        menu.anchor.closest('[data-entry-uid]')?.querySelector(':scope > .entry-row-main .entry-expand-btn')?.click()
+        return
+    }
+  }
+
+  useEffect(() => {
+    const pending = pendingRailAction
+    if (!pending) return
+    if (pending.uid) {
+      if (selectedEntryUid !== pending.uid) { setPendingRailAction(null); return }
+      if (entryDetail?.summary.entry_uid !== pending.uid) return
+    } else if (selectedUids.size < 2) {
+      setPendingRailAction(null)
+      return
+    }
+    setPendingRailAction(null)
+    if (pending.action === 'tag') document.querySelector('.context-rail [data-shortcut="tag"]')?.focus()
+    else clickRail(pending.action)
+  }, [pendingRailAction, entryDetail, selectedEntryUid, selectedUids])
 
   const handleTagFilterSet = useCallback((fullPath) => {
     setTagFilter(fullPath)
@@ -1147,6 +1285,26 @@ export default function App() {
                 canReorder={!!currentUser?.can_reorder_children}
                 onChildReorderError={handleChildReorderError}
                 onEntryIntent={handleEntryIntent}
+                onRowContextMenu={handleRowContextMenu}
+              />
+            )}
+            {view === 'archive' && entryMenu && (
+              <EntryContextMenu
+                x={entryMenu.x}
+                y={entryMenu.y}
+                anchor={entryMenu.anchor}
+                focusFirst={entryMenu.focusFirst}
+                label={entryMenu.bulk ? `${selectedUids.size} selected entries` : `Entry: ${valueText(entryMenu.entry.title) || entryMenu.entry.entry_uid}`}
+                items={entryMenuItems({
+                  entry: entryMenu.entry,
+                  bulkCount: entryMenu.bulk ? selectedUids.size : 0,
+                  signedIn: !!currentUser,
+                  openKind: entryDetail?.summary.entry_uid === entryMenu.entry.entry_uid ? entryOpenKind(entryDetail) : undefined,
+                  expanded: entryMenu.expanded,
+                  originalUrlCount: entryMenu.bulk ? orderedSelectedEntries().filter(e => e.original_url).length : 0,
+                })}
+                onSelect={runEntryMenuAction}
+                onClose={closeEntryMenu}
               />
             )}
             {view === 'runs' && <RunsView runs={runs} />}

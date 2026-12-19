@@ -4,7 +4,7 @@ import { usePointerIntent } from '../pointerIntent';
 
 import EntryRow from './EntryRow';
 
-export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onEntryIntent }) {
+export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onEntryIntent, onRowContextMenu }) {
   const bodyRef = useRef(null);
   usePointerIntent(bodyRef, uid => onEntryIntent?.(uid));
   return (
@@ -34,6 +34,7 @@ export default function EntriesView({ entries, selectedUids, onRowClick, archive
               isSelected={selectedUids.size === 1 && selectedUids.has(entry.entry_uid)}
               isMultiSelected={selectedUids.size >= 2 && selectedUids.has(entry.entry_uid)}
               onRowClick={onRowClick}
+              onRowContextMenu={onRowContextMenu}
               selectedUids={selectedUids}
               deletedUids={deletedUids}
               renamedTitles={renamedTitles}

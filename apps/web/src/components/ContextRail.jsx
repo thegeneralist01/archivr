@@ -7,7 +7,7 @@ import EntryStorageRow from './EntryStorageBadge.jsx'
 import ExportDialog from './ExportDialog'
 import TranscriptView from './TranscriptView.jsx'
 import { useEntryTranscription } from '../useEntryTranscription'
-import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath } from '../utils'
+import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath, entryOpenKind, primaryMediaIndex } from '../utils'
 
 const VIS_LABEL = { 0: 'Private', 1: 'Public', 2: 'Users only', 3: 'Public' }
 const ROLE_ADMIN = 4
@@ -623,21 +623,13 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     ['Visibility', VIS_LABEL[detail.summary.visibility] ?? detail.summary.visibility],
   ] : []
 
-  const AUDIO_EXTS = new Set(['mp3','ogg','m4a','opus','wav','flac','aac'])
-  const PREVIEW_EXTS = new Set(['mp4','webm','mov','mkv','avi','m4v','ogv','pdf','html','htm','md','markdown','txt','jpg','jpeg','png','gif','webp','avif','svg','bmp'])
-  const primaryMediaIdx = detail ? detail.artifacts.findIndex(a => a.artifact_role === 'primary_media') : -1
-  const primaryMedia = primaryMediaIdx >= 0 ? detail.artifacts[primaryMediaIdx] : null
-  const pmExt = primaryMedia ? primaryMedia.relpath.split('.').pop().toLowerCase() : ''
-  const isAudio = primaryMedia && AUDIO_EXTS.has(pmExt)
+  const primaryMediaIdx = primaryMediaIndex(detail)
+  const openKind = entryOpenKind(detail)
+  const isAudio = openKind === 'play'
   const primaryMediaUrl = (primaryMediaIdx >= 0 && selectedEntry)
     ? `/api/archives/${archiveId}/entries/${selectedEntry.entry_uid}/artifacts/${primaryMediaIdx}`
     : null
-  const isPreviewable = detail && !isAudio && (
-    (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread') ||
-    // Crawl sites preview their first archived page.
-    detail.summary.entity_kind === 'site' ||
-    (primaryMedia && PREVIEW_EXTS.has(pmExt))
-  )
+  const isPreviewable = openKind === 'preview'
 
   return (
     <aside className="context-rail">
@@ -741,6 +733,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
             <div className="rail-section-heading">Actions</div>
             <button
               className="rail-rearchive-btn"
+              data-shortcut="export"
               onClick={() => setExportOpen(true)}
             >
               {`Export ${selectedUids.size} entr${selectedUids.size === 1 ? 'y' : 'ies'}\u2026`}
@@ -751,6 +744,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
           <div className="rail-delete-zone">
             <button
               className="rail-delete-btn"
+              data-shortcut="delete"
               onClick={handleBulkDelete}
               disabled={bulkDeleteState === 'running'}
             >
@@ -1235,6 +1229,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
             <button
               className="rail-rearchive-btn"
               style={{ marginTop: detail && (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread') ? '8px' : undefined }}
+              data-shortcut="export"
               onClick={() => setExportOpen(true)}
             >
               {'Export\u2026'}
@@ -1242,7 +1237,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
           </div>
 
           <div className="rail-delete-zone">
-            <button className="rail-delete-btn" onClick={handleDeleteEntry}>
+            <button className="rail-delete-btn" data-shortcut="delete" onClick={handleDeleteEntry}>
               Delete entry
             </button>
           </div>

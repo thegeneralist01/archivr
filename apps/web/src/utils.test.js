@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { describeExpiry } from './utils.js'
+import { describeExpiry, entryOpenKind } from './utils.js'
 
 const now = new Date('2026-10-09T00:00:00Z')
 
@@ -22,5 +22,21 @@ describe('describeExpiry', () => {
 
   test('an unparseable value is shown verbatim and not marked expired', () => {
     expect(describeExpiry('not-a-date', now)).toEqual({ expired: false, text: 'Expires not-a-date' })
+  })
+})
+
+describe('entryOpenKind', () => {
+  const detail = (entity_kind, relpath) => ({
+    summary: { entity_kind },
+    artifacts: relpath ? [{ artifact_role: 'primary_media', relpath }] : [],
+  })
+
+  test('audio plays, previewable media and tweets preview, the rest has nothing to open', () => {
+    expect(entryOpenKind(detail('video', 'media/a.M4A'))).toBe('play')
+    expect(entryOpenKind(detail('video', 'media/a.mp4'))).toBe('preview')
+    expect(entryOpenKind(detail('tweet_thread', null))).toBe('preview')
+    expect(entryOpenKind(detail('site', null))).toBe('preview')
+    expect(entryOpenKind(detail('file', 'files/a.zip'))).toBeNull()
+    expect(entryOpenKind(null)).toBeNull()
   })
 })
