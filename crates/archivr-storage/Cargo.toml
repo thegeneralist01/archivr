@@ -2,6 +2,7 @@
 name = "archivr-storage"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 archivr-core = { path = "../archivr-core" }

@@ -5,11 +5,14 @@ members = [
     "crates/archivr-server",
     "crates/archivr-storage",
 ]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# Oldest toolchain supported. NixOS configurations that make this flake follow their own
+# nixpkgs build with that rustc, so dependency updates must not raise this floor.
+rust-version = "1.94"
 
 [workspace.lints.clippy]
 # Capture and storage entry points thread many independent options through
