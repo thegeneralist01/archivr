@@ -1,4 +1,4 @@
-// Items of the entry list's right-click menu (EntryContextMenu.jsx). Actions
+// Items of the entry list's menu (components/ContextMenu.jsx). Actions
 // that the keyboard also reaches carry the same key, shown as a hint and
 // accepted while the menu has focus.
 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, createContext } from 'react'
-import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob } from './api'
+import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob, logout as apiLogout } from './api'
 import { NAV_VIEWS, SEQUENCE_TIMEOUT_MS, cycle, isEditableTarget, resolveShortcut, stepIndex } from './keyboard'
 import { entryPrefetch, prefetchEntry, neighborOffsets } from './entryPrefetch'
 import ShortcutHelp from './components/ShortcutHelp.jsx'
@@ -18,11 +18,15 @@ import ContextRail from './components/ContextRail'
 import PreviewModal from './components/PreviewModal'
 import AudioBar from './components/AudioBar'
 import PreviewPage from './components/PreviewPage'
-import EntryContextMenu from './components/EntryContextMenu'
+import ContextMenu from './components/ContextMenu'
+import MobileNav from './components/MobileNav'
+import { COMPACT_QUERY, useMediaQuery, useOnline } from './layout'
+import { isTouchContextMenu } from './longPress'
+import { useTheme } from './useTheme'
 import { displayPath, copyText, entryOpenKind, valueText } from './utils'
 import { entryMenuItems, entryLink } from './entryMenu'
 import ToastStack from './components/ToastStack'
-import { parseCaptureLink, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
+import { parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
 
 export const AuthContext = createContext(null);
 
@@ -34,6 +38,19 @@ const PREVIEW_ROUTE = (() => {
   const path = typeof window !== 'undefined' ? window.location?.pathname ?? '' : ''
   const m = path.match(/^\/preview\/([^/]+)\/([^/]+)/)
   return m ? { archiveId: m[1], entryUid: m[2] } : null
+})()
+
+// Entry points of the installed app (manifest.webmanifest): /share is the Web
+// Share Target, /capture the Capture shortcut. Read once at load and the URL
+// reset to /, so Back and the URL sync effects never see them again.
+const INCOMING = (() => {
+  const loc = typeof window !== 'undefined' ? window.location : null
+  if (!loc?.pathname || typeof history === 'undefined') return null
+  const share = parseShareTarget(loc.pathname, loc.search)
+  const dialog = loc.pathname.replace(/\/+$/, '') === '/capture'
+  if (!share && !dialog) return null
+  history.replaceState(null, '', '/')
+  return share ? { link: share } : { dialog: true }
 })()
 
 function parseLocation() {
@@ -64,14 +81,24 @@ export default function App() {
   const [authState, setAuthState] = useState('loading');
   const [currentUser, setCurrentUser] = useState(null);
 
+  // 'unreachable': the server could not be reached (offline, or down). The
+  // installed app's cached shell lands here; it retries when the browser
+  // reports a connection again, or on Retry.
+  const [bootAttempt, setBootAttempt] = useState(0)
   useEffect(() => {
     (async () => {
-      const needsSetup = await checkSetup();
+      let needsSetup
+      try {
+        needsSetup = await checkSetup();
+      } catch {
+        setAuthState('unreachable');
+        return;
+      }
       if (needsSetup) { setAuthState('setup'); return; }
       const user = await fetchMe();
       if (!user) {
         // Captures need a signed-in session even when the archive can be read publicly.
-        if (parseCaptureLink(window.location.search)) { setAuthState('login'); return; }
+        if (parseCaptureLink(window.location.search) || INCOMING) { setAuthState('login'); return; }
         // Before showing login: check whether the active collection is publicly accessible.
         // fetchArchives is unauthenticated. ?archive=<id> pins the archive for multi-archive
         // setups; without it we try archives[0] (works for the common single-archive case).
@@ -97,7 +124,13 @@ export default function App() {
       setCurrentUser(user);
       setAuthState('authenticated');
     })();
-  }, []);
+  }, [bootAttempt]);
+  useEffect(() => {
+    if (authState !== 'unreachable') return
+    const retry = () => { setAuthState('loading'); setBootAttempt(n => n + 1) }
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [authState]);
 
   // Suppress auth:expired redirect when browsing as a public guest (no currentUser).
   // Without this, incidental 401s on auth-required tabs would kick guests to login.
@@ -113,6 +146,14 @@ export default function App() {
   // Sync URL → state on back/forward
   useEffect(() => {
     const handler = () => {
+      // Back closes the innermost compact overlay (detail sheet, preview)
+      // instead of navigating. An overlay that already closed some other way
+      // left a stale entry; skip it so one press still does something.
+      const overlay = overlaysRef.current.pop()
+      if (overlay) {
+        if (!overlayClosersRef.current[overlay]?.()) history.back()
+        return
+      }
       const { view, settingsTab, q, tag, entry, collection } = parseLocation()
       setPendingCaptureLink(parseCaptureLink(window.location.search))
       setView(view)
@@ -156,7 +197,7 @@ export default function App() {
     const saved = sessionStorage.getItem('captureDialogOpen')
     return saved === 'true'
   })
-  const [pendingCaptureLink, setPendingCaptureLink] = useState(() => parseCaptureLink(window.location.search))
+  const [pendingCaptureLink, setPendingCaptureLink] = useState(() => parseCaptureLink(window.location.search) ?? INCOMING?.link ?? null)
   const [captureRequest, setCaptureRequest] = useState(null)
 
   const [toasts, setToasts] = useState([])
@@ -441,6 +482,79 @@ export default function App() {
     setSelectedEntry(entry)
   }, [])
 
+  // ── Compact layout (≤760px, docs/design/2026-12-20-mobile-pwa.md) ──────
+  const compact = useMediaQuery(COMPACT_QUERY)
+  const online = useOnline()
+  // Compact overlays each own a history entry so the back gesture closes
+  // them; innermost last. Closers return whether they closed anything.
+  const overlaysRef = useRef([])
+  const overlayClosersRef = useRef({})
+  const pushOverlay = useCallback((name) => {
+    overlaysRef.current.push(name)
+    history.pushState({ archivrOverlay: name }, '', window.location.href)
+  }, [])
+  const closeOverlay = useCallback((name) => {
+    const stack = overlaysRef.current
+    if (stack[stack.length - 1] === name) {
+      history.back() // the popstate handler runs the closer
+      return
+    }
+    const i = stack.lastIndexOf(name)
+    if (i !== -1) stack.splice(i, 1)
+    overlayClosersRef.current[name]?.()
+  }, [])
+
+  // The rail as a full-screen detail sheet.
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const sheetOpenRef = useRef(false)
+  sheetOpenRef.current = sheetOpen
+  const openSheet = useCallback(() => {
+    if (!compact || sheetOpenRef.current) return
+    sheetOpenRef.current = true
+    setSheetOpen(true)
+    pushOverlay('sheet')
+  }, [compact, pushOverlay])
+  const closeSheet = useCallback(() => closeOverlay('sheet'), [closeOverlay])
+  overlayClosersRef.current.sheet = () => {
+    const wasOpen = sheetOpenRef.current
+    sheetOpenRef.current = false
+    setSheetOpen(false)
+    return wasOpen
+  }
+  useEffect(() => {
+    if (compact) return
+    setSheetOpen(false)
+    overlaysRef.current = []
+  }, [compact])
+  // An emptied selection (Escape, delete) has nothing left to show.
+  useEffect(() => {
+    if (sheetOpen && selectedUids.size === 0) closeSheet()
+  }, [sheetOpen, selectedUids, closeSheet])
+
+  // More (compact tab bar): the destinations and account actions the topbar
+  // shows on wider layouts.
+  const [moreOpen, setMoreOpen] = useState(false)
+  const { resolved: resolvedTheme, toggleTheme } = useTheme()
+  const closeMore = useCallback(() => setMoreOpen(false), [])
+  const moreItems = [
+    { id: 'view:runs', label: 'Runs' },
+    { id: 'view:admin', label: 'Admin' },
+    { id: 'view:settings', label: 'Settings' },
+    { separator: true },
+    { id: 'theme', label: resolvedTheme === 'dark' ? 'Use light theme' : 'Use dark theme' },
+    { id: 'logout', label: 'Log out' },
+  ]
+  async function runMoreAction(id) {
+    setMoreOpen(false)
+    if (id.startsWith('view:')) handleViewChange(id.slice('view:'.length))
+    else if (id === 'theme') toggleTheme()
+    else if (id === 'logout') {
+      await apiLogout()
+      setCurrentUser(null)
+      window.location.reload()
+    }
+  }
+
   // Select one row alone, as a plain click does.
   const selectOnly = useCallback((entry) => {
     entryCacheRef.current.set(entry.entry_uid, entry)
@@ -503,8 +617,9 @@ export default function App() {
       }
     } else {
       selectOnly(entry)
+      openSheet()
     }
-  }, [entries, selectedUids, selectEntry, selectOnly, archiveId])
+  }, [entries, selectedUids, selectEntry, selectOnly, openSheet, archiveId])
 
   // ── Entry context menu ────────────────────────────────────────────────
   // The first right-click on a row opens archivr's menu; a second one while
@@ -522,7 +637,7 @@ export default function App() {
     entryMenuOpenRef.current = false
     const anchor = entryMenuAnchorRef.current
     entryMenuAnchorRef.current = null
-    if (restoreFocus && anchor?.isConnected && document.activeElement?.closest?.('.entry-menu')) {
+    if (restoreFocus && anchor?.isConnected && document.activeElement?.closest?.('.context-menu')) {
       anchor.focus({ preventScroll: true })
     }
     setEntryMenu(null)
@@ -532,7 +647,13 @@ export default function App() {
   useEffect(() => { closeEntryMenu() }, [view, archiveId, closeEntryMenu])
 
   const handleRowContextMenu = useCallback((entry, e) => {
-    if (entryMenuOpenRef.current) {
+    // A touch long press opens the menu as a sheet; Android follows our
+    // synthetic event with its own for the same press, which is absorbed.
+    const touch = isTouchContextMenu(e.nativeEvent)
+    if (touch) {
+      e.preventDefault()
+      if (entryMenuOpenRef.current) return
+    } else if (entryMenuOpenRef.current) {
       closeEntryMenu()
       return
     }
@@ -554,6 +675,7 @@ export default function App() {
       bulk,
       expanded: toggle ? toggle.getAttribute('aria-expanded') === 'true' : null,
       focusFirst: fromKeyboard,
+      touch,
       anchor,
     })
   }, [selectedUids, selectOnly, closeEntryMenu])
@@ -587,6 +709,8 @@ export default function App() {
       case 'tag':
       case 'export':
       case 'delete':
+        // On the compact layout the rail is the detail sheet; show it first.
+        openSheet()
         setPendingRailAction({ action: id, uid: bulk ? null : uid })
         return
       case 'preview-tab':
@@ -780,8 +904,10 @@ export default function App() {
     const qs = params.toString()
     const url = window.location.pathname + (qs ? '?' + qs : '')
     const current = window.location.pathname + window.location.search
-    if (current !== url) history.replaceState(null, '', url)
-  }, [searchQuery, tagFilter, selectedEntryUid, selectedCollectionUid, archiveId, view])
+    if (current !== url) history.replaceState(history.state, '', url)
+    // sheetOpen: opening and closing the detail sheet moves between history
+    // entries, and the one arrived at needs the current params too.
+  }, [searchQuery, tagFilter, selectedEntryUid, selectedCollectionUid, archiveId, view, sheetOpen])
 
   // After switching to archive view via ⌘K, focus the search input once rendered.
   useEffect(() => {
@@ -840,6 +966,15 @@ export default function App() {
     setCaptureRequest(makeCaptureLinkRequest(resolved))
   }, [pendingCaptureLink, archivesLoaded, archives, authState, currentUser, handleToast])
 
+  // The installed app's Capture shortcut (/capture) opens the empty dialog.
+  const incomingDialogRef = useRef(!!INCOMING?.dialog)
+  useEffect(() => {
+    if (!incomingDialogRef.current || authState !== 'authenticated') return
+    incomingDialogRef.current = false
+    if (!currentUser) { setAuthState('login'); return }
+    setCaptureDialogOpen(true)
+  }, [authState, currentUser])
+
   const handleDismissToast = useCallback((id) => {
     setToasts(prev => prev.filter(t => t.id !== id))
   }, [])
@@ -881,6 +1016,14 @@ export default function App() {
   const [previewSeek, setPreviewSeek] = useState(null)
   const [currentAudio, setCurrentAudio] = useState(null)
 
+  const previewEntryUidRef = useRef(null)
+  previewEntryUidRef.current = previewEntryUid
+  overlayClosersRef.current.preview = () => {
+    const wasOpen = previewEntryUidRef.current != null
+    setPreviewEntryUid(null)
+    setPreviewSeek(null)
+    return wasOpen
+  }
   const handleOpenPreview = useCallback((seekSecs = null) => {
     if (!selectedEntry) return
     setPreviewSeek(
@@ -888,12 +1031,13 @@ export default function App() {
         ? { time: seekSecs, seq: Date.now() }
         : null
     )
+    if (compact && previewEntryUidRef.current == null) pushOverlay('preview')
     setPreviewEntryUid(selectedEntry.entry_uid)
-  }, [selectedEntry])
+  }, [selectedEntry, compact, pushOverlay])
   const handleClosePreview = useCallback(() => {
-    setPreviewEntryUid(null)
-    setPreviewSeek(null)
-  }, [])
+    if (compact) closeOverlay('preview')
+    else overlayClosersRef.current.preview()
+  }, [compact, closeOverlay])
   const handlePlay = useCallback((src, entry, seekTo = null) => {
     setCurrentAudio({
       src,
@@ -1211,7 +1355,18 @@ export default function App() {
   }, [currentAudio])
 
   if (PREVIEW_ROUTE)           return <PreviewPage archiveId={PREVIEW_ROUTE.archiveId} entryUid={PREVIEW_ROUTE.entryUid} />;
-  if (authState === 'loading') return <div className="auth-loading">Loading\u2026</div>;
+  if (authState === 'loading') return <div className="auth-loading">Loading…</div>;
+  if (authState === 'unreachable') return (
+    <div className="auth-loading auth-unreachable" role="alert">
+      <p className="auth-unreachable-title">Can’t reach the archivr server</p>
+      <p className="auth-unreachable-hint">
+        {online ? 'The server did not answer. It may be restarting.' : 'You’re offline. Archivr will reconnect when your connection is back.'}
+      </p>
+      <button type="button" className="auth-unreachable-retry" onClick={() => { setAuthState('loading'); setBootAttempt(n => n + 1) }}>
+        Retry
+      </button>
+    </div>
+  );
   if (authState === 'setup')   return <SetupPage onComplete={() => setAuthState('login')} />;
   if (authState === 'login')   return <LoginPage onLogin={user => { setCurrentUser(user); setAuthState('authenticated'); }} />;
 
@@ -1231,7 +1386,12 @@ export default function App() {
           isPublicSession={!currentUser}
           onSignInClick={() => setAuthState('login')}
         />
-        <main className="app-shell">
+        {!online && (
+          <div className="offline-banner" role="status">
+            You’re offline. The app still opens, but archived content needs a connection to the server.
+          </div>
+        )}
+        <main className={`app-shell${sheetOpen ? ' is-detail-open' : ''}`}>
           <div className="workspace">
             {view === 'archive' && (
               <div className="toolbar">
@@ -1289,11 +1449,13 @@ export default function App() {
               />
             )}
             {view === 'archive' && entryMenu && (
-              <EntryContextMenu
+              <ContextMenu
+                variant={entryMenu.touch ? 'sheet' : 'popover'}
                 x={entryMenu.x}
                 y={entryMenu.y}
                 anchor={entryMenu.anchor}
                 focusFirst={entryMenu.focusFirst}
+                title={entryMenu.bulk ? `${selectedUids.size} selected` : valueText(entryMenu.entry.title) || entryMenu.entry.entry_uid}
                 label={entryMenu.bulk ? `${selectedUids.size} selected entries` : `Entry: ${valueText(entryMenu.entry.title) || entryMenu.entry.entry_uid}`}
                 items={entryMenuItems({
                   entry: entryMenu.entry,
@@ -1346,8 +1508,43 @@ export default function App() {
             onOpenPreview={handleOpenPreview}
             onPlay={handlePlay}
             isPublicSession={!currentUser}
+            header={compact ? (
+              <div className="sheet-header">
+                <button type="button" className="sheet-back" onClick={closeSheet} aria-label="Back to the list">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+                  <span>Back</span>
+                </button>
+                <span className="sheet-title">{selectedUids.size >= 2 ? `${selectedUids.size} selected` : 'Entry'}</span>
+              </div>
+            ) : null}
           />
         </main>
+        {compact && view === 'archive' && selectedUids.size >= 2 && !sheetOpen && (
+          <div className="selection-bar" role="region" aria-label="Selection">
+            <span className="selection-bar-count"><b>{selectedUids.size}</b> selected</span>
+            <button type="button" className="selection-bar-clear" onClick={() => setSelectedUids(new Set())}>Clear</button>
+            <button type="button" className="selection-bar-actions" onClick={openSheet}>Actions</button>
+          </div>
+        )}
+        {compact && currentUser && (
+          <MobileNav
+            view={view}
+            onViewChange={handleViewChange}
+            onCaptureClick={handleCaptureClick}
+            onMoreClick={() => setMoreOpen(open => !open)}
+            moreOpen={moreOpen}
+          />
+        )}
+        {compact && moreOpen && (
+          <ContextMenu
+            variant="sheet"
+            title={currentUser?.display_name || currentUser?.username}
+            label="More"
+            items={moreItems}
+            onSelect={runMoreAction}
+            onClose={closeMore}
+          />
+        )}
         {previewEntryUid && selectedEntry && selectedEntry.entry_uid === previewEntryUid && (
           <PreviewModal
             archiveId={archiveId}

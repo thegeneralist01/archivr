@@ -22,7 +22,7 @@ export default function Topbar({ archives, archiveId, onArchiveChange, view, onV
     .filter(c => !isPublicSession || !c.requires_auth)
 
   return (
-    <header className="topbar">
+    <header className={`topbar${isPublicSession ? ' topbar--guest' : ''}`}>
       <div className="brand">Archivr</div>
       <div className="switchers">
         {!isPublicSession && (

@@ -14,5 +14,6 @@ date and is not updated afterwards, so file paths inside may predate the monorep
 | 2026-12-13 | [Crawl archiving (recursive same-site capture)](2026-12-13-crawl-archiving.md) |
 | 2026-12-17 | [Archived page fidelity: scripts, hidden content, frames, media, fonts](2026-12-17-archived-page-fidelity.md) |
 | 2026-12-19 | [Remote and tiered storage: directory, SFTP and S3 backends, encryption, backup and restore](2026-12-19-remote-storage.md) |
+| 2026-12-20 | [Mobile layout and installable web app](2026-12-20-mobile-pwa.md) |
 
 Write a new record before a large feature. Agent scratch plans belong in the ignored `docs/superpowers/`, not here.

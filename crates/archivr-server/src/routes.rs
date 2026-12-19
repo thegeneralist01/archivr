@@ -111,6 +111,10 @@ async fn setup_guard(State(state): State<AppState>, req: Request, next: Next) ->
         || path == "/theme-init.js"
         || path == "/favicon.ico"
         || path == "/favicon.svg"
+        // The installable-app files: the manifest, the service worker and its icons.
+        || path == "/manifest.webmanifest"
+        || path == "/sw.js"
+        || path.starts_with("/icons/")
         || path == "/health";
     if !exempt
         && let Ok(conn) = database::open_auth_db(&state.auth_db_path)
@@ -7612,18 +7616,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn theme_init_exempt_from_setup_guard() {
-        let (test_app, _dir) = make_setup_test_app();
-        let response = test_app
-            .oneshot(
-                Request::builder()
-                    .uri("/theme-init.js")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_ne!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    async fn static_shell_files_exempt_from_setup_guard() {
+        for uri in [
+            "/theme-init.js",
+            "/manifest.webmanifest",
+            "/sw.js",
+            "/icons/icon-192.png",
+        ] {
+            let (test_app, _dir) = make_setup_test_app();
+            let response = test_app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_ne!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{uri} must load before setup"
+            );
+        }
     }
 
     #[tokio::test]

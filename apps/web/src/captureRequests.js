@@ -33,17 +33,35 @@ export function parseCaptureLink(search) {
   return params.has('capture') ? { archiveId: params.get('archive'), locator: params.get('capture') } : null
 }
 
+// Web Share Target (manifest.webmanifest `share_target`): GET /share?title&text&url.
+// Apps put a shared page's address in `url` or inside `text`; a share without
+// any URL becomes a text capture. Shares carry no archive and go to the first.
+export function parseShareTarget(pathname, search) {
+  if (pathname.replace(/\/+$/, '') !== '/share') return null
+  const params = new URLSearchParams(search)
+  const title = (params.get('title') ?? '').trim()
+  const text = (params.get('text') ?? '').trim()
+  const locator = (params.get('url') ?? '').trim() || text.match(/https?:\/\/\S+/)?.[0]
+  if (locator) return { archiveId: null, locator, share: true }
+  if (!text && !title) return null
+  return { archiveId: null, share: true, text: { title: text ? title : '', body: text || title } }
+}
+
 export function resolveCaptureLink(link, archives) {
-  if (!link?.archiveId) return { error: 'Capture link must specify an archive.' }
-  if (!archives.some(archive => archive.id === link.archiveId)) return { error: `Capture archive "${link.archiveId}" is unavailable. Choose an archive and try again.` }
+  const archiveId = link?.archiveId ?? (link?.share ? archives[0]?.id : null)
+  if (!archiveId) return { error: link?.share ? 'There is no archive to save the shared item to.' : 'Capture link must specify an archive.' }
+  if (!archives.some(archive => archive.id === archiveId)) return { error: `Capture archive "${archiveId}" is unavailable. Choose an archive and try again.` }
+  if (link.text) return { archiveId, text: link.text }
   if (!link.locator?.trim()) return { error: 'Capture link has an empty locator.' }
-  return { archiveId: link.archiveId, locator: link.locator }
+  return { archiveId, locator: link.locator }
 }
 
 export function makeCaptureLinkRequest(resolved) {
   return {
     ...resolved,
-    initialItems: [{ locator: resolved.locator }],
+    initialItems: resolved.text
+      ? [{ kind: 'text', title: resolved.text.title, body: resolved.text.body, mime: 'text/plain' }]
+      : [{ locator: resolved.locator }],
     // Counters reset on full-page navigation, but sessionStorage does not.
     requestKey: globalThis.crypto?.randomUUID?.() ?? `capture-${Date.now()}-${Math.random()}`,
     open: true,
