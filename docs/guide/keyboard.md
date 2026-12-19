@@ -41,7 +41,7 @@ In the entry list:
 
 Right-click an entry row to open archivr's menu for it: preview or play, open the preview in a new tab, open the original URL, copy a link to the entry or its original URL, expand or collapse children, and, when signed in, rename, tag, export or delete. Right-clicking a row that is part of a multi-selection keeps the selection and offers the bulk actions instead. Right-click again while the menu is open to get the browser's own menu, for example to copy selected text.
 
-The menu shows the matching shortcut next to each item and accepts it while open; `↑`/`↓` move, `Enter` chooses and `Esc` closes. The context-menu key or `Shift+F10` opens it for the focused row.
+The menu shows the matching shortcut next to each item and accepts it while open; `↑`/`↓` move, `Enter` chooses and `Esc` closes. The context-menu key or `Shift+F10` opens it for the focused row. On touch screens, long-press a row instead; see [Phones, tablets and the app](mobile.md).
 
 ## Preview
 

@@ -71,7 +71,9 @@ function orderedSelection(rows, selectedUids) {
   return result
 }
 
-export default function ContextRail({ archiveId, selectedEntry, selectedUids, selectedEntries, detail, onTagFilterSet, tagNodes, onTagsRefresh, onEntryTitleChange, onEntryDeleted, onBulkDeleted, humanizeTags, onDetailRefresh, onOpenPreview, onPlay, isPublicSession }) {
+// `header` replaces the "Context" eyebrow; the compact layout passes the
+// detail sheet's Back bar.
+export default function ContextRail({ archiveId, selectedEntry, selectedUids, selectedEntries, detail, onTagFilterSet, tagNodes, onTagsRefresh, onEntryTitleChange, onEntryDeleted, onBulkDeleted, humanizeTags, onDetailRefresh, onOpenPreview, onPlay, isPublicSession, header = null }) {
   const { currentUser, setCurrentUser } = useContext(AuthContext) ?? {}
   const [tags, setTags] = useState([])
   const [exportOpen, setExportOpen] = useState(false)
@@ -633,7 +635,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
 
   return (
     <aside className="context-rail">
-      <div className="rail-eyebrow">Context</div>
+      {header ?? <div className="rail-eyebrow">Context</div>}
 
       {isBulk ? (
         isPublicSession ? (

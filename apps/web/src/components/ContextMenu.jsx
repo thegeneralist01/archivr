@@ -4,24 +4,33 @@ import { keyLabel } from '../keyboard'
 // Distance kept from the viewport edges.
 const EDGE_PX = 4
 
-// Right-click menu for the entry list. Opens at (x, y), flipped to stay on
-// screen. Closes on Escape, Tab, a click or a right-click elsewhere, scrolling,
-// resizing, or the window losing focus. onClose(true) asks the owner to return
-// focus to the row the menu was opened from.
-export default function EntryContextMenu({ x, y, items, label, anchor = null, focusFirst = false, onSelect, onClose }) {
+// A menu of actions: items are { id, label, shortcut?, disabled?, danger? }
+// or { separator: true }.
+//
+// variant 'popover' (pointer): opens at (x, y), flipped to stay on screen;
+// closes on Escape, Tab, a click or a right-click elsewhere, scrolling the
+// anchor's container, resizing, or the window losing focus.
+// variant 'sheet' (touch): a bottom action sheet over a backdrop, with an
+// optional title; closes on Escape, a tap on the backdrop or Cancel.
+//
+// onClose(true) asks the owner to return focus to where the menu came from.
+export default function ContextMenu({ variant = 'popover', x = 0, y = 0, items, label, title, anchor = null, focusFirst = false, onSelect, onClose }) {
+  const sheet = variant === 'sheet'
   const ref = useRef(null)
   const [pos, setPos] = useState({ left: x, top: y })
 
   useLayoutEffect(() => {
     const el = ref.current
-    const { width, height } = el.getBoundingClientRect()
-    setPos({
-      left: Math.max(EDGE_PX, Math.min(x, window.innerWidth - width - EDGE_PX)),
-      top: y + height + EDGE_PX > window.innerHeight ? Math.max(EDGE_PX, y - height) : y,
-    })
+    if (!sheet) {
+      const { width, height } = el.getBoundingClientRect()
+      setPos({
+        left: Math.max(EDGE_PX, Math.min(x, window.innerWidth - width - EDGE_PX)),
+        top: y + height + EDGE_PX > window.innerHeight ? Math.max(EDGE_PX, y - height) : y,
+      })
+    }
     const first = focusFirst ? el.querySelector('[role="menuitem"]:not(:disabled)') : null
     ;(first ?? el).focus({ preventScroll: true })
-  }, [x, y, focusFirst])
+  }, [x, y, focusFirst, sheet])
 
   useEffect(() => {
     const inside = (target) => ref.current?.contains(target)
@@ -31,17 +40,21 @@ export default function EntryContextMenu({ x, y, items, label, anchor = null, fo
     // The right-click that opened this menu was default-prevented; any other
     // shows the browser's menu, so this one gives way.
     const onContextMenu = (e) => { if (!e.defaultPrevented) onClose(false) }
-    // Only a scroll that moves the row away closes the menu, not one in the
-    // rail as its content changes for the new selection.
+    // Only a scroll that moves the anchor away closes a popover, not one in
+    // the rail as its content changes for the new selection.
     const onScroll = (e) => {
       if (e.target === document || (anchor && e.target.contains?.(anchor))) onClose(false)
     }
     const dismiss = () => onClose(false)
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('contextmenu', onContextMenu)
-    document.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', dismiss)
-    window.addEventListener('blur', dismiss)
+    // A sheet is modal over a locked page; mobile browsers resize the viewport
+    // as their toolbars slide, which must not close it.
+    if (!sheet) {
+      document.addEventListener('scroll', onScroll, true)
+      window.addEventListener('resize', dismiss)
+      window.addEventListener('blur', dismiss)
+    }
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('contextmenu', onContextMenu)
@@ -49,7 +62,7 @@ export default function EntryContextMenu({ x, y, items, label, anchor = null, fo
       window.removeEventListener('resize', dismiss)
       window.removeEventListener('blur', dismiss)
     }
-  }, [onClose, anchor])
+  }, [onClose, anchor, sheet])
 
   function handleKeyDown(e) {
     // The menu owns the keyboard while focused: list shortcuts must not move
@@ -74,33 +87,45 @@ export default function EntryContextMenu({ x, y, items, label, anchor = null, fo
     }
   }
 
-  return (
+  const menu = (
     <div
       ref={ref}
-      className="entry-menu"
+      className={`context-menu context-menu--${variant}`}
       role="menu"
       aria-label={label}
       tabIndex={-1}
-      style={{ left: pos.left, top: pos.top }}
+      style={sheet ? undefined : { left: pos.left, top: pos.top }}
       onKeyDown={handleKeyDown}
-      onPointerLeave={() => ref.current?.focus({ preventScroll: true })}
+      onPointerLeave={sheet ? undefined : () => ref.current?.focus({ preventScroll: true })}
     >
+      {sheet && title && <div className="context-menu-title">{title}</div>}
       {items.map((item, i) => item.separator ? (
-        <div key={`sep-${i}`} className="entry-menu-sep" role="separator" />
+        <div key={`sep-${i}`} className="context-menu-sep" role="separator" />
       ) : (
         <button
           key={item.id}
           type="button"
           role="menuitem"
-          className={`entry-menu-item${item.danger ? ' entry-menu-item--danger' : ''}`}
+          className={`context-menu-item${item.danger ? ' context-menu-item--danger' : ''}`}
           disabled={item.disabled}
           onClick={() => onSelect(item.id)}
-          onPointerMove={e => { if (document.activeElement !== e.currentTarget) e.currentTarget.focus({ preventScroll: true }) }}
+          onPointerMove={sheet ? undefined : e => { if (document.activeElement !== e.currentTarget) e.currentTarget.focus({ preventScroll: true }) }}
         >
-          <span className="entry-menu-label">{item.label}</span>
-          {item.shortcut && <kbd className="entry-menu-kbd">{keyLabel(item.shortcut)}</kbd>}
+          <span className="context-menu-label">{item.label}</span>
+          {!sheet && item.shortcut && <kbd className="context-menu-kbd">{keyLabel(item.shortcut)}</kbd>}
         </button>
       ))}
+      {sheet && (
+        <button type="button" className="context-menu-cancel" onClick={() => onClose(true)}>Cancel</button>
+      )}
     </div>
+  )
+
+  if (!sheet) return menu
+  return (
+    <>
+      <div className="context-menu-backdrop" aria-hidden="true" />
+      {menu}
+    </>
   )
 }

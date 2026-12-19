@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { capturePersistenceKey, seedCaptureItems, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, parseCaptureLink, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
+import { capturePersistenceKey, seedCaptureItems, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
 
 describe('capture request drafts', () => {
   test('separate requests never persist over the ordinary capture draft', () => {
@@ -53,5 +53,30 @@ describe('capture deep links', () => {
     expect(next.requestKey).not.toBe(old.requestKey)
     expect(captureDraftItems(saved, next.initialItems, next.requestKey)).toEqual([{ locator: 'https://new.example' }])
     expect(makeCaptureLinkRequest({ archiveId: 'personal', locator: 'https://new.example' }).requestKey).not.toBe(next.requestKey)
+  })
+})
+
+describe('share target', () => {
+  const archives = [{ id: 'first' }, { id: 'second' }]
+
+  test('a shared URL opens Capture with it in the first archive', () => {
+    const fromUrl = parseShareTarget('/share', '?title=Post&url=https%3A%2F%2Fexample.com%2Fa')
+    expect(resolveCaptureLink(fromUrl, archives)).toEqual({ archiveId: 'first', locator: 'https://example.com/a' })
+    // Android puts the address in `text`, often after a title.
+    const fromText = parseShareTarget('/share/', '?text=Look+at+this+https%3A%2F%2Fexample.com%2Fb+nice')
+    expect(makeCaptureLinkRequest(resolveCaptureLink(fromText, archives)).initialItems).toEqual([{ locator: 'https://example.com/b' }])
+  })
+
+  test('shared text without a URL becomes a text capture', () => {
+    const link = parseShareTarget('/share', '?title=Idea&text=Archive+the+meeting+notes')
+    expect(makeCaptureLinkRequest(resolveCaptureLink(link, archives)).initialItems).toEqual([
+      { kind: 'text', title: 'Idea', body: 'Archive the meeting notes', mime: 'text/plain' },
+    ])
+  })
+
+  test('other paths, empty shares and archive-less servers are rejected', () => {
+    expect(parseShareTarget('/', '?url=https%3A%2F%2Fexample.com')).toBeNull()
+    expect(parseShareTarget('/share', '?title=&text=')).toBeNull()
+    expect(resolveCaptureLink(parseShareTarget('/share', '?url=https%3A%2F%2Fexample.com'), []).error).toContain('no archive')
   })
 })
