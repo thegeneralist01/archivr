@@ -7,6 +7,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::archive::{self, EntryArtifactSummary, EntrySummary};
+use crate::blob_reader::{BlobReader, MaterializedBlob};
 use crate::summarizer::article_parts;
 use crate::twitter::parse_tweet_id;
 
@@ -115,13 +116,36 @@ pub(crate) fn ext_of_s(path: &str) -> String {
 // Loading
 // ---------------------------------------------------------------------------
 
+/// Holds materializations until bundle assembly has finished, including assets
+/// cloned into posts and passed to ffmpeg.
+pub(crate) struct BlobSources<'a> {
+    reader: &'a dyn BlobReader,
+    guards: std::cell::RefCell<Vec<MaterializedBlob>>,
+}
+
+impl<'a> BlobSources<'a> {
+    pub(crate) fn new(reader: &'a dyn BlobReader) -> Self {
+        Self {
+            reader,
+            guards: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn resolve(&self, artifact: &EntryArtifactSummary) -> Result<PathBuf> {
+        let blob = self.reader.materialize(&artifact.relpath)?;
+        let path = blob.path().to_path_buf();
+        self.guards.borrow_mut().push(blob);
+        Ok(path)
+    }
+}
+
 /// Load a single entry and all its required data from the DB.
 ///
 /// `depth` limits container recursion: pass `0` for top-level entries.
 /// Containers found at depth ≥ 2 become `Empty`.
 pub(crate) fn load_entry(
     conn: &Connection,
-    store_path: &Path,
+    blobs: &BlobSources<'_>,
     summary: EntrySummary,
     caller_bits: u32,
     depth: usize,
@@ -155,7 +179,7 @@ pub(crate) fn load_entry(
                 } else {
                     primary_media_artifact = Some(artifact.clone());
                 }
-                if let Ok(p) = archive::resolve_artifact_path(store_path, artifact) {
+                if let Ok(p) = blobs.resolve(artifact) {
                     asset_map.insert(
                         artifact.relpath.clone(),
                         Asset {
@@ -168,7 +192,7 @@ pub(crate) fn load_entry(
                     eprintln!("warn: export: artifact not found: {}", artifact.relpath);
                 }
             }
-            "media" | "avatar" => match archive::resolve_artifact_path(store_path, artifact) {
+            "media" | "avatar" => match blobs.resolve(artifact) {
                 Ok(p) => {
                     asset_map.insert(
                         artifact.relpath.clone(),
@@ -183,7 +207,7 @@ pub(crate) fn load_entry(
             },
             "raw_tweet_json" => {
                 raw_json_artifacts.push(artifact.clone());
-                if let Ok(p) = archive::resolve_artifact_path(store_path, artifact) {
+                if let Ok(p) = blobs.resolve(artifact) {
                     asset_map.insert(
                         artifact.relpath.clone(),
                         Asset {
@@ -205,7 +229,8 @@ pub(crate) fn load_entry(
         .iter()
         .filter(|a| matches!(ext_of_s(&a.relpath).as_str(), "vtt" | "srt"))
         .filter_map(|a| {
-            archive::resolve_artifact_path(store_path, a)
+            blobs
+                .resolve(a)
                 .map(|p| Asset {
                     byte_size: a.byte_size.unwrap_or(0) as u64,
                     source: p,
@@ -222,7 +247,8 @@ pub(crate) fn load_entry(
     let page_assets: Vec<Asset> = page_asset_artifacts
         .iter()
         .filter_map(|a| {
-            archive::resolve_artifact_path(store_path, a)
+            blobs
+                .resolve(a)
                 .map(|p| Asset {
                     byte_size: a.byte_size.unwrap_or(0) as u64,
                     source: p,
@@ -247,7 +273,7 @@ pub(crate) fn load_entry(
             let children = archive::list_child_entries(conn, &summary.entry_uid, caller_bits)?;
             let loaded: Vec<ExportEntry> = children
                 .into_iter()
-                .map(|child| load_entry(conn, store_path, child, caller_bits, depth + 1))
+                .map(|child| load_entry(conn, blobs, child, caller_bits, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             ExportBody::Container(loaded)
         }
@@ -259,7 +285,6 @@ pub(crate) fn load_entry(
         let posts = load_posts(
             &detail.source_metadata_json,
             &raw_json_artifacts,
-            store_path,
             &asset_map,
             ek,
         );
@@ -337,7 +362,6 @@ fn body_from_primary_media(
 fn load_posts(
     source_metadata_json: &str,
     json_artifacts: &[EntryArtifactSummary],
-    store_path: &Path,
     asset_map: &HashMap<String, Asset>,
     entity_kind: &str,
 ) -> Vec<Post> {
@@ -351,11 +375,11 @@ fn load_posts(
 
     let mut statuses: Vec<serde_json::Value> = Vec::new();
     for artifact in json_artifacts {
-        let path = match archive::resolve_artifact_path(store_path, artifact) {
-            Ok(p) => p,
-            Err(_) => continue,
+        let path = match asset_map.get(&artifact.relpath) {
+            Some(asset) => &asset.source,
+            None => continue,
         };
-        let bytes = match std::fs::read(&path) {
+        let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!(

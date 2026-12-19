@@ -758,74 +758,14 @@ pub fn probe_playlist(
     }
 }
 
-pub(crate) fn hash_exists(hash: &str, file_extension: &str, store_path: &Path) -> Result<bool> {
-    let path = store_path.join(raw_relative_path_from_hash(hash, file_extension)?);
-    Ok(path.exists())
-}
-
-pub(crate) fn move_temp_to_raw(file: &Path, hash: &str, store_path: &Path) -> Result<()> {
-    let file_extension = file
-        .extension()
-        .map_or(String::new(), |ext| format!(".{}", ext.to_string_lossy()));
-    let raw_relpath = raw_relative_path_from_hash(hash, &file_extension)?;
-    let destination = store_path.join(raw_relpath);
-
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    fs::rename(file, destination)?;
-
-    Ok(())
-}
-
-fn raw_relative_path_from_hash(hash: &str, file_extension: &str) -> Result<PathBuf> {
-    let mut chars = hash.chars();
-    let first_letter = chars.next().context("hash must not be empty")?;
-    let second_letter = chars
-        .next()
-        .context("hash must be at least two characters")?;
-
-    Ok(PathBuf::from("raw")
-        .join(first_letter.to_string())
-        .join(second_letter.to_string())
-        .join(format!("{hash}{file_extension}")))
-}
-
-fn path_to_store_string(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
-fn extension_without_dot(file_extension: &str) -> Option<String> {
-    file_extension
-        .strip_prefix('.')
-        .filter(|extension| !extension.is_empty())
-        .map(|extension| extension.to_string())
-}
-
-fn blob_record_for_raw_relpath(
+pub(crate) fn move_temp_to_raw(
+    conn: &rusqlite::Connection,
+    file: &Path,
+    _hash: &str,
     store_path: &Path,
-    raw_relpath: &Path,
-) -> Result<database::BlobRecord> {
-    let absolute_path = store_path.join(raw_relpath);
-    let file_name = raw_relpath
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("raw artifact path must have a UTF-8 file name")?;
-    let (sha256, extension) = match file_name.rsplit_once('.') {
-        Some((hash, extension)) => (hash.to_string(), Some(extension.to_string())),
-        None => (file_name.to_string(), None),
-    };
-
-    Ok(database::BlobRecord {
-        sha256,
-        byte_size: fs::metadata(&absolute_path)
-            .with_context(|| format!("failed to stat raw artifact {}", absolute_path.display()))?
-            .len() as i64,
-        mime_type: None,
-        extension,
-        raw_relpath: path_to_store_string(raw_relpath),
-    })
+) -> Result<()> {
+    crate::ingest::ingest_file(conn, store_path, file, None)?;
+    Ok(())
 }
 
 fn source_metadata(source: Source) -> (&'static str, &'static str, &'static str) {
@@ -857,15 +797,6 @@ fn local_file_extension(path: &str) -> String {
     Path::new(path.trim_start_matches("file://"))
         .extension()
         .map_or(String::new(), |ext| format!(".{}", ext.to_string_lossy()))
-}
-
-pub(crate) fn create_structured_root(
-    store_path: &Path,
-    entry: &database::ArchivedEntry,
-) -> Result<()> {
-    debug_assert!(entry.entry_uid.starts_with("entry_"));
-    fs::create_dir_all(store_path.join(&entry.structured_root_relpath))?;
-    Ok(())
 }
 
 /// Default `source_metadata_json` of a media entry.
@@ -913,15 +844,15 @@ fn record_media_entry(
 
 pub(crate) fn record_media_entry_with_metadata(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    _store_path: &Path,
     user_id: i64,
     run: &database::ArchiveRun,
     item: &database::ArchiveRunItem,
     canonical_locator: &str,
     source: Source,
     hash: &str,
-    file_extension: &str,
-    byte_size: i64,
+    _file_extension: &str,
+    _byte_size: i64,
     title: Option<String>,
     parent_entry_id: Option<i64>,
     root_entry_id: Option<i64>,
@@ -930,15 +861,8 @@ pub(crate) fn record_media_entry_with_metadata(
     debug_assert!(run.run_uid.starts_with("run_"));
     debug_assert!(item.item_uid.starts_with("item_"));
     let (source_kind, entity_kind, representation_kind) = source_metadata(source);
-    let raw_relpath = raw_relative_path_from_hash(hash, file_extension)?;
-    let blob = database::BlobRecord {
-        sha256: hash.to_string(),
-        byte_size,
-        mime_type: None,
-        extension: extension_without_dot(file_extension),
-        raw_relpath: path_to_store_string(&raw_relpath),
-    };
-    let blob_id = database::upsert_blob(conn, &blob)?;
+    let blob = database::get_blob_by_sha256(conn, hash)?.context("media was not ingested")?;
+    let blob_id = database::blob_id_by_sha256(conn, hash)?.context("media was not ingested")?;
     let source_identity_id = database::upsert_source_identity(
         conn,
         source_kind,
@@ -965,7 +889,6 @@ pub(crate) fn record_media_entry_with_metadata(
             display_metadata_json: None,
         },
     )?;
-    create_structured_root(store_path, &entry)?;
     database::add_entry_artifact(
         conn,
         &database::NewArtifact {
@@ -1015,20 +938,22 @@ pub(crate) struct StagedWebPage {
 /// (font/media archiving when `archive_id` is known, title extraction). Removes
 /// `temp/<timestamp>` on failure.
 pub(crate) fn stage_web_page(
+    conn: &rusqlite::Connection,
     store_path: &Path,
     archive_id: Option<&str>,
     timestamp: &str,
     fetch: WebPageFetch<'_>,
     config: &CaptureConfig,
 ) -> Result<StagedWebPage> {
-    let staged = stage_web_page_inner(store_path, archive_id, timestamp, fetch, config);
+    let staged = stage_web_page_inner(conn, store_path, archive_id, timestamp, fetch, config);
     if staged.is_err() {
-        let _ = fs::remove_dir_all(store_path.join("temp").join(timestamp));
+        let _ = fs::remove_dir_all(crate::spool::spool_path(store_path).join(timestamp));
     }
     staged
 }
 
 fn stage_web_page_inner(
+    conn: &rusqlite::Connection,
     store_path: &Path,
     archive_id: Option<&str>,
     timestamp: &str,
@@ -1049,8 +974,7 @@ fn stage_web_page_inner(
         fetch.collect_links,
         fetch.timeout,
     )?;
-    let temp_html = store_path
-        .join("temp")
+    let temp_html = crate::spool::spool_path(store_path)
         .join(timestamp)
         .join(format!("{timestamp}.html"));
 
@@ -1060,17 +984,18 @@ fn stage_web_page_inner(
     let (fonts, html_title) = if let Some(aid) = archive_id {
         let content = fs::read_to_string(&temp_html)
             .with_context(|| format!("failed to read {}", temp_html.display()))?;
-        let (rewritten, fonts) =
-            match downloader::font_extractor::extract_and_rewrite(&content, store_path, aid) {
-                Ok(extracted) => extracted,
-                Err(e) => {
-                    eprintln!(
-                        "warn: failed to extract page fonts for {}: {e:#}",
-                        fetch.url
-                    );
-                    (content, vec![])
-                }
-            };
+        let (rewritten, fonts) = match downloader::font_extractor::extract_and_rewrite(
+            conn, &content, store_path, aid,
+        ) {
+            Ok(extracted) => extracted,
+            Err(e) => {
+                eprintln!(
+                    "warn: failed to extract page fonts for {}: {e:#}",
+                    fetch.url
+                );
+                (content, vec![])
+            }
+        };
         // Extract from the rewritten snapshot that will be stored.
         let title = downloader::singlefile::extract_html_title_str(&rewritten);
         fs::write(&temp_html, rewritten.as_bytes())
@@ -1081,6 +1006,7 @@ fn stage_web_page_inner(
     };
     let media_result = if let Some(aid) = archive_id {
         downloader::page_media::archive_page_media(
+            conn,
             &temp_html,
             store_path,
             aid,
@@ -1148,34 +1074,19 @@ pub(crate) fn record_web_page(
     parent_entry_id: Option<i64>,
     source_metadata_json: String,
 ) -> Result<(database::ArchivedEntry, Option<(String, i64)>)> {
-    let temp_dir = store_path.join("temp").join(&staged.timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(&staged.timestamp);
     let moved = (|| -> Result<Option<(String, i64)>> {
-        // 1. Move HTML to raw store (if this hash hasn't been seen before).
-        if !hash_exists(&staged.html_hash, ".html", store_path)? {
-            move_temp_to_raw(&staged.temp_html, &staged.html_hash, store_path)?;
-        }
+        crate::ingest::ingest_file(conn, store_path, &staged.temp_html, Some("text/html"))?;
         // 2. Process favicon while the temp dir still exists.
         //    Errors here are silenced — favicon is supplementary.
         Ok((|| -> Option<(String, i64)> {
-            let (fav_hash, fav_ext) = staged.favicon.as_ref()?;
+            let (_, fav_ext) = staged.favicon.as_ref()?;
             let fav_temp = temp_dir.join(format!("{}.favicon{fav_ext}", staged.timestamp));
             if !fav_temp.exists() {
                 return None;
             }
-            let fav_size = fs::metadata(&fav_temp).ok()?.len() as i64;
-            let fav_raw = raw_relative_path_from_hash(fav_hash, fav_ext).ok()?;
-            if !hash_exists(fav_hash, fav_ext, store_path).ok()? {
-                move_temp_to_raw(&fav_temp, fav_hash, store_path).ok()?;
-            }
-            let fav_blob = database::BlobRecord {
-                sha256: fav_hash.to_string(),
-                byte_size: fav_size,
-                mime_type: None,
-                extension: extension_without_dot(fav_ext),
-                raw_relpath: path_to_store_string(&fav_raw),
-            };
-            let fav_blob_id = database::upsert_blob(conn, &fav_blob).ok()?;
-            Some((fav_blob.raw_relpath, fav_blob_id))
+            let blob = crate::ingest::ingest_file(conn, store_path, &fav_temp, None).ok()?;
+            Some((blob.raw_relpath, blob.blob_id))
         })())
     })();
     // 3. Remove the temp directory.
@@ -1219,21 +1130,14 @@ pub(crate) fn record_web_page(
 
     // 6. Register each extracted font as a deduplicated blob + artifact.
     for font in staged.fonts {
-        let font_blob = database::BlobRecord {
-            sha256: font.sha256.clone(),
-            byte_size: font.byte_size,
-            mime_type: mime_for_font_ext(&font.ext),
-            extension: font.ext.strip_prefix('.').map(|s| s.to_string()),
-            raw_relpath: font.raw_relpath.clone(),
-        };
-        if let Ok(blob_id) = database::upsert_blob(conn, &font_blob) {
+        if let Some((blob_id, blob)) = database::blob_by_relpath(conn, &font.raw_relpath)? {
             let _ = database::add_entry_artifact(
                 conn,
                 &database::NewArtifact {
                     entry_id: entry.id,
                     artifact_role: "font".to_string(),
                     storage_area: "raw".to_string(),
-                    relpath: font.raw_relpath,
+                    relpath: blob.raw_relpath,
                     blob_id: Some(blob_id),
                     logical_path: None,
                     metadata_json: None,
@@ -1244,21 +1148,15 @@ pub(crate) fn record_web_page(
 
     // 7. Register archived page media so blob access follows entry visibility.
     for media in staged.media {
-        let media_blob = database::BlobRecord {
-            sha256: media.sha256,
-            byte_size: media.byte_size,
-            mime_type: media.mime_type,
-            extension: extension_without_dot(&media.ext),
-            raw_relpath: media.raw_relpath.clone(),
-        };
-        let blob_id = database::upsert_blob(conn, &media_blob)?;
+        let (blob_id, blob) = database::blob_by_relpath(conn, &media.raw_relpath)?
+            .context("page media was not ingested")?;
         database::add_entry_artifact(
             conn,
             &database::NewArtifact {
                 entry_id: entry.id,
                 artifact_role: "page_media".to_string(),
                 storage_area: "raw".to_string(),
-                relpath: media.raw_relpath,
+                relpath: blob.raw_relpath,
                 blob_id: Some(blob_id),
                 logical_path: None,
                 metadata_json: None,
@@ -1275,7 +1173,7 @@ pub(crate) fn record_web_page(
 /// Calls `complete_archive_run_item` on the provided item.
 fn record_container_entry(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    _store_path: &Path,
     user_id: i64,
     run: &database::ArchiveRun,
     item: &database::ArchiveRunItem,
@@ -1319,7 +1217,6 @@ fn record_container_entry(
             display_metadata_json: None,
         },
     )?;
-    create_structured_root(store_path, &entry)?;
     database::complete_archive_run_item(conn, item.id, entry.id)?;
     Ok(entry)
 }
@@ -1381,34 +1278,23 @@ fn tweet_metadata_from_json(json_str: &str) -> PlatformMetadata {
 
 /// Registers all tweet JSON files and their media blobs as entry_artifacts.
 /// Called by both record_tweet_entry (new captures) and perform_rearchive (re-captures).
-/// `tweet_json_relpaths`: store-relative paths like `"raw_tweets/tweet-123.json"`.
+/// `tweet_json_relpaths` contains the canonical `raw/` paths returned by ingest.
 fn register_tweet_artifacts(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_id: i64,
     tweet_json_relpaths: &[String],
     primary_json: Option<(&str, &str)>,
 ) -> Result<()> {
     let mut blob_cache: HashMap<String, i64> = HashMap::new();
     for relpath in tweet_json_relpaths {
-        database::add_entry_artifact(
-            conn,
-            &database::NewArtifact {
-                entry_id,
-                artifact_role: "raw_tweet_json".to_string(),
-                storage_area: "raw_tweets".to_string(),
-                relpath: relpath.clone(),
-                blob_id: None,
-                logical_path: None,
-                metadata_json: None,
-            },
-        )?;
         let json_str = if let Some((p_rel, p_str)) = primary_json {
             if p_rel == relpath {
                 std::borrow::Cow::Borrowed(p_str)
             } else {
-                let json_path = store_path.join(relpath);
-                std::borrow::Cow::Owned(fs::read_to_string(&json_path).with_context(|| {
+                let json_blob = reader.materialize(relpath)?;
+                let json_path = json_blob.path();
+                std::borrow::Cow::Owned(fs::read_to_string(json_path).with_context(|| {
                     format!(
                         "failed to read tweet JSON for artifact registration: {}",
                         json_path.display()
@@ -1416,27 +1302,53 @@ fn register_tweet_artifacts(
                 })?)
             }
         } else {
-            let json_path = store_path.join(relpath);
-            std::borrow::Cow::Owned(fs::read_to_string(&json_path).with_context(|| {
+            let json_blob = reader.materialize(relpath)?;
+            let json_path = json_blob.path();
+            std::borrow::Cow::Owned(fs::read_to_string(json_path).with_context(|| {
                 format!(
                     "failed to read tweet JSON for artifact registration: {}",
                     json_path.display()
                 )
             })?)
         };
+        let (json_blob_id, json_blob) =
+            database::blob_by_relpath(conn, relpath)?.context("tweet JSON was not ingested")?;
+        database::touch_ingested_blob(conn, json_blob_id)?;
+        let value: serde_json::Value = serde_json::from_str(&json_str)?;
+        let tweet_id = value["id"]
+            .as_str()
+            .or_else(|| value["id_str"].as_str())
+            .map(str::to_string)
+            .or_else(|| value["id"].as_u64().map(|id| id.to_string()))
+            .context("tweet JSON has no status id")?;
+        database::add_entry_artifact(
+            conn,
+            &database::NewArtifact {
+                entry_id,
+                artifact_role: "raw_tweet_json".to_string(),
+                storage_area: "raw".to_string(),
+                relpath: json_blob.raw_relpath,
+                blob_id: Some(json_blob_id),
+                logical_path: Some(format!("tweet-{tweet_id}.json")),
+                metadata_json: None,
+            },
+        )?;
         for (role, raw_relpath) in tweet_raw_artifacts(&json_str)? {
             let blob_id = if let Some(&id) = blob_cache.get(&raw_relpath) {
                 id
             } else {
-                let raw_path = PathBuf::from(&raw_relpath);
-                let mut blob = blob_record_for_raw_relpath(store_path, &raw_path)?;
-                if role == "media" {
-                    blob.mime_type = tweet_media_image_mime(blob.extension.as_deref());
-                }
-                let id = database::upsert_blob(conn, &blob)?;
+                let id = match database::blob_by_relpath(conn, &raw_relpath)? {
+                    Some((id, _)) => id,
+                    None => {
+                        database::placement::blob_row_for_artifact_relpath(conn, &raw_relpath)?
+                            .context("tweet asset was not ingested")?
+                            .id
+                    }
+                };
                 blob_cache.insert(raw_relpath.clone(), id);
                 id
             };
+            database::touch_ingested_blob(conn, blob_id)?;
             database::add_entry_artifact(
                 conn,
                 &database::NewArtifact {
@@ -1456,7 +1368,7 @@ fn register_tweet_artifacts(
 
 fn record_tweet_entry(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     user_id: i64,
     run: &database::ArchiveRun,
     item: &database::ArchiveRunItem,
@@ -1478,8 +1390,19 @@ fn record_tweet_entry(
         &canonical_locator,
     )?;
     // Read the primary tweet JSON to extract title before entry creation.
-    let tweet_json_relpath = format!("raw_tweets/tweet-{tweet_id}.json");
-    let tweet_json = fs::read_to_string(store_path.join(&tweet_json_relpath))?;
+    let (tweet_json_relpath, tweet_json) = tweet_json_relpaths
+        .iter()
+        .find_map(|relpath| {
+            let blob = reader.materialize(relpath).ok()?;
+            let text = fs::read_to_string(blob.path()).ok()?;
+            let json = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+            let is_root = json["id"].as_str().or_else(|| json["id_str"].as_str()) == Some(tweet_id)
+                || json["id"]
+                    .as_u64()
+                    .is_some_and(|id| id.to_string() == tweet_id);
+            is_root.then_some((relpath, text))
+        })
+        .context("root tweet JSON was not captured")?;
     let tweet_meta = tweet_metadata_from_json(&tweet_json);
     let tweet_title = generate_entry_title(source, &tweet_meta);
 
@@ -1505,15 +1428,14 @@ fn record_tweet_entry(
             display_metadata_json: None,
         },
     )?;
-    create_structured_root(store_path, &entry)?;
 
     // Register all tweet JSONs and their blobs.
     register_tweet_artifacts(
         conn,
-        store_path,
+        reader,
         entry.id,
         tweet_json_relpaths,
-        Some((&tweet_json_relpath, &tweet_json)),
+        Some((tweet_json_relpath, &tweet_json)),
     )?;
 
     database::complete_archive_run_item(conn, item.id, entry.id)?;
@@ -1526,7 +1448,10 @@ fn record_tweet_entry(
 /// recomputed from its raw JSON (so user renames are never touched), and the
 /// write is compare-and-set. Rows with missing/unreadable raw JSON are skipped
 /// with a `warn:` line and retried next run. Returns the number of rows changed.
-pub fn backfill_x_article_titles(paths: &archive::ArchivePaths) -> Result<usize> {
+pub fn backfill_x_article_titles(
+    paths: &archive::ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
+) -> Result<usize> {
     let conn = database::open_or_initialize(&paths.archive_path)?;
     let mut count = 0;
     for c in database::list_bare_link_tweet_titles(&conn)? {
@@ -1540,11 +1465,13 @@ pub fn backfill_x_article_titles(paths: &archive::ArchivePaths) -> Result<usize>
         if tweet_id.is_empty() || !tweet_id.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let json_path = paths
-            .store_path
-            .join("raw_tweets")
-            .join(format!("tweet-{tweet_id}.json"));
-        let json = match fs::read_to_string(&json_path) {
+        let Some(relpath) = database::tweet_artifact_relpath(&conn, c.id, tweet_id)? else {
+            continue;
+        };
+        let json = match reader
+            .materialize(&relpath)
+            .and_then(|blob| fs::read_to_string(blob.path()).map_err(Into::into))
+        {
             Ok(json) => json,
             Err(e) => {
                 eprintln!(
@@ -1586,28 +1513,12 @@ pub fn backfill_x_article_titles(paths: &archive::ArchivePaths) -> Result<usize>
     Ok(count)
 }
 
-/// Trusted image MIME types emitted by the X downloader's media paths.
-///
-/// Tweet JSON has no MIME field for ordinary downloaded media. Restricting this
-/// inference to the explicit image extensions keeps binary video/audio and
-/// unknown extensions out of multimodal summary input.
-fn tweet_media_image_mime(extension: Option<&str>) -> Option<String> {
-    match extension?.to_ascii_lowercase().as_str() {
-        "jpg" | "jpeg" => Some("image/jpeg".to_string()),
-        "png" => Some("image/png".to_string()),
-        "webp" => Some("image/webp".to_string()),
-        "gif" => Some("image/gif".to_string()),
-        "avif" => Some("image/avif".to_string()),
-        _ => None,
-    }
-}
-
 fn tweet_raw_artifacts(tweet_json: &str) -> Result<Vec<(String, String)>> {
     if !tweet_json.contains("\"raw/") {
         return Ok(Vec::new());
     }
     static REGEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#""(avatar_local_path|local_path)": "([^"\n]+)""#).unwrap()
+        regex::Regex::new(r#""(avatar_local_path|local_path)"\s*:\s*"([^"\n]+)""#).unwrap()
     });
     let mut seen = HashSet::new();
     let mut artifacts = Vec::new();
@@ -1654,13 +1565,15 @@ fn link_job_to_run(conn: &rusqlite::Connection, job_uid: Option<&str>, run_uid: 
 
 pub fn perform_capture(
     archive_paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     locator: &str,
     archive_id: Option<&str>,
     quality: Option<&str>,
     config: &CaptureConfig,
 ) -> Result<CaptureResult> {
     let note = crate::entry_note::normalize(config.note.as_deref())?;
-    let result = perform_capture_inner(archive_paths, locator, archive_id, quality, config)?;
+    let result =
+        perform_capture_inner(archive_paths, reader, locator, archive_id, quality, config)?;
     if let Some(note_text) = note.as_deref()
         && let Err(e) = database::open_or_initialize(&archive_paths.archive_path)
             .and_then(|conn| database::set_run_root_entry_notes(&conn, &result.run_uid, note_text))
@@ -1675,6 +1588,7 @@ pub fn perform_capture(
 
 fn perform_capture_inner(
     archive_paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     locator: &str,
     archive_id: Option<&str>,
     quality: Option<&str>,
@@ -1682,6 +1596,7 @@ fn perform_capture_inner(
 ) -> Result<CaptureResult> {
     let timestamp = new_capture_timestamp();
     let store_path = &archive_paths.store_path;
+    let _cleanup = crate::spool::CleanupDir(crate::spool::spool_path(store_path).join(&timestamp));
 
     let mut conn = database::open_or_initialize(&archive_paths.archive_path)?;
     let user_id = database::ensure_default_user(&conn)?;
@@ -1913,6 +1828,9 @@ fn perform_capture_inner(
                 Local::now().format("%Y-%m-%dT%H-%M-%S%.3f"),
                 Uuid::new_v4().simple(),
             );
+            let _child_cleanup = crate::spool::CleanupDir(
+                crate::spool::spool_path(store_path).join(&child_timestamp),
+            );
 
             let child_item = match database::create_archive_run_item(
                 &conn,
@@ -1985,8 +1903,7 @@ fn perform_capture_inner(
                 Ok(dl) => {
                     let hash = dl.hash;
                     let file_extension = dl.extension;
-                    let temp_file = store_path
-                        .join("temp")
+                    let temp_file = crate::spool::spool_path(store_path)
                         .join(&child_timestamp)
                         .join(format!("{child_timestamp}{file_extension}"));
                     let byte_size = match fs::metadata(&temp_file) {
@@ -2001,9 +1918,7 @@ fn perform_capture_inner(
                             continue;
                         }
                     };
-                    if !hash_exists(&hash, &file_extension, store_path).unwrap_or(false)
-                        && let Err(e) = move_temp_to_raw(&temp_file, &hash, store_path)
-                    {
+                    if let Err(e) = move_temp_to_raw(&conn, &temp_file, &hash, store_path) {
                         eprintln!("warn: move_temp_to_raw child: {e:#}");
                         let _ = database::fail_archive_run_item(
                             &conn,
@@ -2013,8 +1928,10 @@ fn perform_capture_inner(
                         continue;
                     }
                     let archived_subtitles =
-                        subtitles::archive_staged_subtitles(store_path, dl.subtitles);
-                    let _ = fs::remove_dir_all(store_path.join("temp").join(&child_timestamp));
+                        subtitles::archive_staged_subtitles(&conn, store_path, dl.subtitles);
+                    let _ = fs::remove_dir_all(
+                        crate::spool::spool_path(store_path).join(&child_timestamp),
+                    );
 
                     match record_media_entry(
                         &conn,
@@ -2058,7 +1975,9 @@ fn perform_capture_inner(
                     }
                 }
                 Err(e) => {
-                    let _ = fs::remove_dir_all(store_path.join("temp").join(&child_timestamp));
+                    let _ = fs::remove_dir_all(
+                        crate::spool::spool_path(store_path).join(&child_timestamp),
+                    );
                     eprintln!(
                         "warn: yt-dlp child download failed for {}: {e:#}",
                         playlist_item.url
@@ -2103,28 +2022,15 @@ fn perform_capture_inner(
         };
         match download {
             Ok((hash, file_extension, title_hint)) => {
-                let temp_file = store_path
-                    .join("temp")
+                let temp_file = crate::spool::spool_path(store_path)
                     .join(&timestamp)
                     .join(format!("{timestamp}{file_extension}"));
                 let byte_size = fs::metadata(&temp_file)
                     .with_context(|| format!("failed to stat staged file {}", temp_file.display()))?
                     .len() as i64;
 
-                let hash_exists = hash_exists(&hash, &file_extension, store_path)?;
-                if hash_exists {
-                    let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-                } else {
-                    move_temp_to_raw(
-                        &store_path
-                            .join("temp")
-                            .join(&timestamp)
-                            .join(format!("{timestamp}{file_extension}")),
-                        &hash,
-                        store_path,
-                    )?;
-                    let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-                }
+                move_temp_to_raw(&conn, &temp_file, &hash, store_path)?;
+                let _ = fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
 
                 let entry = record_media_entry(
                     &conn,
@@ -2198,6 +2104,7 @@ fn perform_capture_inner(
             })
         });
         let staged = match stage_web_page(
+            &conn,
             store_path,
             archive_id,
             &timestamp,
@@ -2267,6 +2174,8 @@ fn perform_capture_inner(
             session,
         );
         match downloader::tweets::archive(
+            &conn,
+            reader,
             locator,
             source == Source::TweetThread,
             store_path,
@@ -2277,7 +2186,7 @@ fn perform_capture_inner(
                 let tx = conn.transaction()?;
                 let tweet_entry = record_tweet_entry(
                     &tx,
-                    store_path,
+                    reader,
                     user_id,
                     &run,
                     &item,
@@ -2357,7 +2266,8 @@ fn perform_capture_inner(
             ) {
                 Ok(d) => (d.hash, d.extension, d.subtitles),
                 Err(e) => {
-                    let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
+                    let _ =
+                        fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
                     return Err(fail_run(
                         &conn,
                         &run,
@@ -2379,7 +2289,8 @@ fn perform_capture_inner(
             ) {
                 Ok(d) => (d.hash, d.extension, d.subtitles),
                 Err(e) => {
-                    let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
+                    let _ =
+                        fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
                     return Err(fail_run(
                         &conn,
                         &run,
@@ -2392,6 +2303,7 @@ fn perform_capture_inner(
         Source::Local => match downloader::local::save(path.clone(), store_path, &timestamp) {
             Ok(h) => (h, local_file_extension(&path), Vec::new()),
             Err(e) => {
+                let _ = fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
                 return Err(fail_run(
                     &conn,
                     &run,
@@ -2403,14 +2315,13 @@ fn perform_capture_inner(
         Source::YouTubePlaylist | Source::YouTubeChannel => unreachable!(),
         _ => unreachable!(),
     };
-    let temp_file = store_path
-        .join("temp")
+    let temp_file = crate::spool::spool_path(store_path)
         .join(&timestamp)
         .join(format!("{timestamp}{file_extension}"));
     let byte_size = match fs::metadata(&temp_file) {
         Ok(meta) => meta.len() as i64,
         Err(e) => {
-            let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
+            let _ = fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
             return Err(anyhow::Error::new(e).context(format!(
                 "failed to stat staged file {}",
                 temp_file.display()
@@ -2419,23 +2330,10 @@ fn perform_capture_inner(
     };
 
     // Archive subtitle sidecars before the temp dir is removed below.
-    let archived_subtitles = subtitles::archive_staged_subtitles(store_path, staged_subtitles);
-
-    let hash_exists = hash_exists(&hash, &file_extension, store_path)?;
-
-    if hash_exists {
-        let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-    } else {
-        move_temp_to_raw(
-            &store_path
-                .join("temp")
-                .join(&timestamp)
-                .join(format!("{timestamp}{file_extension}")),
-            &hash,
-            store_path,
-        )?;
-        let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-    }
+    let archived_subtitles =
+        subtitles::archive_staged_subtitles(&conn, store_path, staged_subtitles);
+    move_temp_to_raw(&conn, &temp_file, &hash, store_path)?;
+    let _ = fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
 
     let entry_title: Option<String> = if let Some(json) = &ytdlp_metadata_json {
         let metadata = downloader::metadata::extract_from_ytdlp_json(json);
@@ -2575,30 +2473,12 @@ pub fn perform_text_capture_for_job(
     )?;
 
     // Stage the text content
+    let _cleanup = crate::spool::CleanupDir(crate::spool::spool_path(store_path).join(&timestamp));
     let staged_text = downloader::text::save(body.as_bytes(), mime, store_path, &timestamp)?;
 
-    // Check if hash already exists
-    let file_extension = format!(".{}", staged_text.extension);
-    let hash_exists = hash_exists(&staged_text.hash, &file_extension, store_path)?;
-
-    if !hash_exists {
-        // Move staged file to raw storage
-        move_temp_to_raw(&staged_text.staged_path, &staged_text.hash, store_path)?;
-    }
-
-    // Clean up temp directory
-    let _ = fs::remove_dir_all(store_path.join("temp").join(&timestamp));
-
-    // Create blob record
-    let raw_relpath = raw_relative_path_from_hash(&staged_text.hash, &file_extension)?;
-    let blob = database::BlobRecord {
-        sha256: staged_text.hash.clone(),
-        byte_size: staged_text.byte_size as i64,
-        mime_type: Some(mime.to_string()),
-        extension: Some(staged_text.extension.clone()),
-        raw_relpath: path_to_store_string(&raw_relpath),
-    };
-    let blob_id = database::upsert_blob(&conn, &blob)?;
+    let blob = crate::ingest::ingest_file(&conn, store_path, &staged_text.staged_path, Some(mime))?;
+    let blob_id = blob.blob_id;
+    let _ = fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
 
     // Create source identity
     let canonical_locator = format!("text:{}", staged_text.hash);
@@ -2635,9 +2515,6 @@ pub fn perform_text_capture_for_job(
             display_metadata_json: None,
         },
     )?;
-
-    // Create structured root directory
-    create_structured_root(store_path, &entry)?;
 
     // Create primary_media artifact
     database::add_entry_artifact(
@@ -2693,6 +2570,7 @@ pub struct RearchiveResult {
 ///   and their media blobs. Does not change archived_at, title, tags, or collections.
 pub fn perform_rearchive(
     archive_paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     config: &CaptureConfig,
 ) -> Result<RearchiveResult> {
@@ -2740,6 +2618,7 @@ pub fn perform_rearchive(
 
     // Run the scraper (staged). If this fails, existing data is untouched.
     let tweet_json_relpaths = match downloader::tweets::rearchive(
+        &conn,
         &requested_locator,
         is_thread,
         store_path,
@@ -2759,7 +2638,7 @@ pub fn perform_rearchive(
     {
         let tx = conn.transaction()?;
         database::delete_entry_artifacts(&tx, entry.id)?;
-        register_tweet_artifacts(&tx, store_path, entry.id, &tweet_json_relpaths, None)?;
+        register_tweet_artifacts(&tx, reader, entry.id, &tweet_json_relpaths, None)?;
         tx.commit()?;
     }
 
@@ -2774,17 +2653,6 @@ pub fn perform_rearchive(
         status: "completed".to_string(),
         message: String::new(),
     })
-}
-
-fn mime_for_font_ext(ext: &str) -> Option<String> {
-    match ext {
-        ".woff2" => Some("font/woff2".to_string()),
-        ".woff" => Some("font/woff".to_string()),
-        ".ttf" => Some("font/ttf".to_string()),
-        ".otf" => Some("font/otf".to_string()),
-        ".eot" => Some("application/vnd.ms-fontobject".to_string()),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -3438,6 +3306,8 @@ mod tests {
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
             store_path: store_path.clone(),
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             name: "test-archive".to_string(),
         };
 
@@ -3486,6 +3356,8 @@ mod tests {
         .unwrap();
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             store_path,
             name: "test-archive".to_string(),
         };
@@ -3600,6 +3472,7 @@ mod tests {
         };
         let result = perform_capture(
             &archive_paths,
+            &crate::blob_reader::LocalBlobReader::new(&archive_paths.store_path),
             sample.to_str().unwrap(),
             None,
             None,
@@ -3649,6 +3522,8 @@ mod tests {
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
             store_path: store_path.clone(),
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             name: "test-archive".to_string(),
         };
 
@@ -3696,6 +3571,8 @@ mod tests {
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
             store_path: store_path.clone(),
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             name: "test-archive".to_string(),
         };
         let body = "  \n# Heading\n\nContent with a final newline\n\t \n";
@@ -3750,6 +3627,8 @@ mod tests {
 
         let archive_paths = ArchivePaths {
             archive_path: archive_path.clone(),
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             store_path,
             name: "test-archive".to_string(),
         };
@@ -3812,6 +3691,8 @@ mod tests {
 
         let archive_paths = ArchivePaths {
             archive_path,
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             store_path,
             name: "test-archive".to_string(),
         };
@@ -3847,6 +3728,8 @@ mod tests {
         .unwrap();
         let archive_paths = ArchivePaths {
             archive_path,
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             store_path,
             name: "test-archive".to_string(),
         };
@@ -3893,6 +3776,8 @@ mod tests {
 
         let archive_paths = ArchivePaths {
             archive_path,
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             store_path,
             name: "test-archive".to_string(),
         };
@@ -3932,6 +3817,8 @@ mod tests {
 
         let archive_paths = ArchivePaths {
             archive_path,
+            spool_path: crate::spool::spool_path(&store_path),
+            cache_path: crate::spool::cache_path(&store_path),
             store_path,
             name: "test-archive".to_string(),
         };
@@ -3959,8 +3846,8 @@ mod tests {
         archive::initialize_store_directories(&store_path).unwrap();
 
         assert!(store_path.join("raw").is_dir());
-        assert!(store_path.join("raw_tweets").is_dir());
-        assert!(store_path.join("structured").is_dir());
+        assert!(!store_path.join("raw_tweets").exists());
+        assert!(!store_path.join("structured").exists());
         assert!(store_path.join("temp").is_dir());
         assert!(!store_path.join("tmp").exists());
 
@@ -3978,37 +3865,47 @@ mod tests {
         )
         .unwrap();
         let store_path = &archive_paths.store_path;
-        fs::create_dir_all(store_path.join("raw").join("a").join("b")).unwrap();
-        fs::create_dir_all(store_path.join("raw").join("c").join("d")).unwrap();
-        fs::write(
-            store_path
-                .join("raw")
-                .join("a")
-                .join("b")
-                .join("abcdef.jpg"),
-            b"avatar",
-        )
-        .unwrap();
-        fs::write(
-            store_path
-                .join("raw")
-                .join("c")
-                .join("d")
-                .join("cdef01.jpg"),
-            b"media",
-        )
-        .unwrap();
-        fs::write(
-            store_path.join("raw_tweets").join("tweet-123.json"),
-            r#"{
-  "full_text": "Tweet body for summary selection.",
-  "author": { "avatar_local_path": "raw/a/b/abcdef.jpg" },
-  "entities": { "media": [{ "local_path": "raw/c/d/cdef01.jpg" }] }
-}"#,
-        )
-        .unwrap();
-
         let conn = database::open_or_initialize(&archive_paths.archive_path).unwrap();
+        let avatar = crate::ingest::ingest_bytes(
+            &conn,
+            store_path,
+            b"avatar",
+            Some("jpg"),
+            Some("image/jpeg"),
+        )
+        .unwrap();
+        let media = crate::ingest::ingest_bytes(
+            &conn,
+            store_path,
+            b"media",
+            Some("jpeg"),
+            Some("image/jpeg"),
+        )
+        .unwrap();
+        // Identical bytes under another extension must embed the exact canonical path.
+        let duplicate = crate::ingest::ingest_bytes(
+            &conn,
+            store_path,
+            b"media",
+            Some("jpg"),
+            Some("image/jpeg"),
+        )
+        .unwrap();
+        assert_eq!(duplicate.raw_relpath, media.raw_relpath);
+        let json = serde_json::json!({
+            "id":"123","full_text":"Tweet body for summary selection.",
+            "author":{"avatar_local_path":avatar.raw_relpath},
+            "entities":{"media":[{"local_path":duplicate.raw_relpath}]}
+        })
+        .to_string();
+        let tweet = crate::ingest::ingest_bytes(
+            &conn,
+            store_path,
+            json.as_bytes(),
+            Some("json"),
+            Some("application/json"),
+        )
+        .unwrap();
         let user_id = database::ensure_default_user(&conn).unwrap();
         let run = database::create_archive_run(&conn, user_id, 1).unwrap();
         let item = database::create_archive_run_item(
@@ -4025,14 +3922,14 @@ mod tests {
 
         let entry = record_tweet_entry(
             &conn,
-            store_path,
+            &crate::blob_reader::LocalBlobReader::new(store_path),
             user_id,
             &run,
             &item,
             "tweet:123",
             Source::Tweet,
             "123",
-            &["raw_tweets/tweet-123.json".to_string()],
+            std::slice::from_ref(&tweet.raw_relpath),
         )
         .unwrap();
         database::finish_archive_run(&conn, run.id).unwrap();
@@ -4056,7 +3953,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(artifact_count, 3);
-        assert_eq!(blob_count, 2);
+        assert_eq!(blob_count, 3);
         let media_mime: Option<String> = conn
             .query_row(
                 "SELECT b.mime_type FROM entry_artifacts ea JOIN blobs b ON b.id = ea.blob_id WHERE ea.entry_id = ?1 AND ea.artifact_role = 'media'",
@@ -4067,6 +3964,7 @@ mod tests {
         assert_eq!(media_mime.as_deref(), Some("image/jpeg"));
         let summary_input = crate::summarizer::build_summary_input(
             &archive_paths,
+            &crate::blob_reader::LocalBlobReader::new(&archive_paths.store_path),
             &entry.entry_uid,
             crate::summarizer::SummaryBuildOptions {
                 include_images: true,
@@ -4076,7 +3974,54 @@ mod tests {
         assert_eq!(summary_input.request.images.len(), 1);
         assert_eq!(summary_input.request.images[0].mime_type, "image/jpeg");
         assert_eq!(run_status, "completed");
-        assert!(store_path.join(&entry.structured_root_relpath).is_dir());
+        assert!(entry.structured_root_relpath.is_empty());
+        assert!(!store_path.join("raw_tweets").exists());
+        assert!(!store_path.join("structured").exists());
+        let relpath: String = conn
+            .query_row(
+                "SELECT relpath FROM entry_artifacts WHERE entry_id=?1 AND artifact_role='media'",
+                [entry.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(relpath, media.raw_relpath);
+
+        // A legacy artifact can retain a different extension from the canonical blob.
+        let alias = media.raw_relpath.replace(".jpeg", ".jpg");
+        conn.execute(
+            "UPDATE entry_artifacts SET relpath=?1 WHERE entry_id=?2 AND artifact_role='media'",
+            rusqlite::params![alias, entry.id],
+        )
+        .unwrap();
+        let legacy_json = json.replace(&media.raw_relpath, &alias);
+        let legacy_tweet = crate::ingest::ingest_bytes(
+            &conn,
+            store_path,
+            legacy_json.as_bytes(),
+            Some("json"),
+            Some("application/json"),
+        )
+        .unwrap();
+        register_tweet_artifacts(
+            &conn,
+            &crate::blob_reader::LocalBlobReader::new(store_path),
+            entry.id,
+            std::slice::from_ref(&legacy_tweet.raw_relpath),
+            None,
+        )
+        .unwrap();
+        let linked: i64 = conn.query_row(
+            "SELECT blob_id FROM entry_artifacts WHERE entry_id=?1 AND artifact_role='media' AND relpath=?2 ORDER BY id DESC LIMIT 1",
+            rusqlite::params![entry.id, alias],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(linked, media.blob_id);
+        let blob = crate::blob_reader::BlobReader::materialize(
+            &crate::blob_reader::LocalBlobReader::new(store_path),
+            &legacy_tweet.raw_relpath,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(blob.path()).unwrap(), legacy_json);
     }
 
     mod title_tests {
@@ -4345,12 +4290,17 @@ mod tests {
                 false,
             )
             .unwrap();
-            fs::write(
-                paths.store_path.join("raw_tweets").join("tweet-555.json"),
-                tweet_json,
+            let conn = database::open_or_initialize(&paths.archive_path).unwrap();
+            let mut json: serde_json::Value = serde_json::from_str(tweet_json).unwrap();
+            json["id"] = serde_json::Value::String("555".into());
+            let blob = crate::ingest::ingest_bytes(
+                &conn,
+                &paths.store_path,
+                json.to_string().as_bytes(),
+                Some("json"),
+                Some("application/json"),
             )
             .unwrap();
-            let conn = database::open_or_initialize(&paths.archive_path).unwrap();
             let user_id = database::ensure_default_user(&conn).unwrap();
             let run = database::create_archive_run(&conn, user_id, 1).unwrap();
             let item = database::create_archive_run_item(
@@ -4366,14 +4316,14 @@ mod tests {
             .unwrap();
             let entry = record_tweet_entry(
                 &conn,
-                &paths.store_path,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
                 user_id,
                 &run,
                 &item,
                 "tweet:555",
                 Source::Tweet,
                 "555",
-                &["raw_tweets/tweet-555.json".to_string()],
+                &[blob.raw_relpath],
             )
             .unwrap();
             Fixture {
@@ -4411,9 +4361,23 @@ mod tests {
         fn backfill_retitles_legacy_bare_link_article_and_is_idempotent() {
             let f = fixture(ARTICLE_JSON);
             f.set_title(LEGACY);
-            assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 1);
+            assert_eq!(
+                backfill_x_article_titles(
+                    &f.paths,
+                    &crate::blob_reader::LocalBlobReader::new(&f.paths.store_path)
+                )
+                .unwrap(),
+                1
+            );
             assert_eq!(f.title(), "Why Boring Wins \u{2014} @undefinedKi");
-            assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 0);
+            assert_eq!(
+                backfill_x_article_titles(
+                    &f.paths,
+                    &crate::blob_reader::LocalBlobReader::new(&f.paths.store_path)
+                )
+                .unwrap(),
+                0
+            );
             assert_eq!(f.title(), "Why Boring Wins \u{2014} @undefinedKi");
         }
 
@@ -4421,11 +4385,25 @@ mod tests {
         fn backfill_preserves_user_edited_title() {
             let f = fixture(ARTICLE_JSON);
             f.set_title("My notes");
-            assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 0);
+            assert_eq!(
+                backfill_x_article_titles(
+                    &f.paths,
+                    &crate::blob_reader::LocalBlobReader::new(&f.paths.store_path)
+                )
+                .unwrap(),
+                0
+            );
             assert_eq!(f.title(), "My notes");
 
             f.set_title("https://t.co/sDrzjUhCzy \u{2014} my pick");
-            assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 0);
+            assert_eq!(
+                backfill_x_article_titles(
+                    &f.paths,
+                    &crate::blob_reader::LocalBlobReader::new(&f.paths.store_path)
+                )
+                .unwrap(),
+                0
+            );
             assert_eq!(f.title(), "https://t.co/sDrzjUhCzy \u{2014} my pick");
         }
 
@@ -4433,16 +4411,33 @@ mod tests {
         fn backfill_ignores_bare_link_tweet_without_article() {
             let f = fixture(PLAIN_LINK_JSON);
             assert_eq!(f.title(), LEGACY);
-            assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 0);
+            assert_eq!(
+                backfill_x_article_titles(
+                    &f.paths,
+                    &crate::blob_reader::LocalBlobReader::new(&f.paths.store_path)
+                )
+                .unwrap(),
+                0
+            );
             assert_eq!(f.title(), LEGACY);
         }
 
         #[test]
         fn backfill_skips_missing_raw_json() {
             let f = fixture(ARTICLE_JSON);
-            fs::remove_file(f.paths.store_path.join("raw_tweets").join("tweet-555.json")).unwrap();
+            let relpath = database::tweet_artifact_relpath(&f.conn, f.entry.id, "555")
+                .unwrap()
+                .unwrap();
+            fs::remove_file(f.paths.store_path.join(relpath)).unwrap();
             f.set_title(LEGACY);
-            assert_eq!(backfill_x_article_titles(&f.paths).unwrap(), 0);
+            assert_eq!(
+                backfill_x_article_titles(
+                    &f.paths,
+                    &crate::blob_reader::LocalBlobReader::new(&f.paths.store_path)
+                )
+                .unwrap(),
+                0
+            );
             assert_eq!(f.title(), LEGACY);
         }
     }
@@ -4633,7 +4628,7 @@ mod tests {
             database::create_archive_run_item(&conn, run.id, None, 0, locator, None, "web", "page")
                 .unwrap();
         let timestamp = "page-media-record";
-        let temp_dir = paths.store_path.join("temp").join(timestamp);
+        let temp_dir = crate::spool::spool_path(&paths.store_path).join(timestamp);
         fs::create_dir_all(&temp_dir).unwrap();
 
         let media_bytes = b"archived audio";
@@ -4642,13 +4637,19 @@ mod tests {
         let raw_file = paths.store_path.join(&raw_relpath);
         fs::create_dir_all(raw_file.parent().unwrap()).unwrap();
         fs::write(&raw_file, media_bytes).unwrap();
+        crate::ingest::ingest_file(&conn, &paths.store_path, &raw_file, Some("audio/mpeg"))
+            .unwrap();
         let font_data = base64::engine::general_purpose::STANDARD.encode(b"EOT font");
         let html = format!(
             "<title>Media page</title><style>@font-face{{src:url(data:application/vnd.ms-fontobject;base64,{font_data})}}</style><audio src=\"/api/archives/archive/blobs/{sha256}\"></audio>"
         );
-        let (html, fonts) =
-            downloader::font_extractor::extract_and_rewrite(&html, &paths.store_path, "archive")
-                .unwrap();
+        let (html, fonts) = downloader::font_extractor::extract_and_rewrite(
+            &conn,
+            &html,
+            &paths.store_path,
+            "archive",
+        )
+        .unwrap();
         let temp_html = temp_dir.join(format!("{timestamp}.html"));
         fs::write(&temp_html, &html).unwrap();
         let staged = StagedWebPage {

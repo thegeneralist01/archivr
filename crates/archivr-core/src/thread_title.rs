@@ -193,6 +193,7 @@ pub fn thread_title_user_message(error: &anyhow::Error) -> Option<String> {
 /// Loads the thread text and author. `Ok(None)` means the entry does not exist.
 pub fn load_thread_title_input(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
 ) -> Result<Option<ThreadTitleInput>> {
     let conn = database::open_or_initialize(&paths.archive_path)?;
@@ -212,8 +213,8 @@ pub fn load_thread_title_input(
         ))));
     }
 
-    let content = summarizer::artifact_text_content(&conn, &paths.store_path, id, &entity_kind)
-        .map_err(|e| {
+    let content =
+        summarizer::artifact_text_content(&conn, reader, id, &entity_kind).map_err(|e| {
             if summarizer::is_unsupported_summary_content_error(&e) {
                 anyhow::Error::new(ThreadTitleUserError(
                     "this thread has no archived text to generate a title from".to_string(),
@@ -227,13 +228,7 @@ pub fn load_thread_title_input(
     let root_tweet_id = serde_json::from_str::<serde_json::Value>(&source_metadata_json)
         .ok()
         .and_then(|v| v["tweet_id"].as_str().map(str::to_string));
-    let author = thread_author(
-        &conn,
-        &paths.store_path,
-        id,
-        root_tweet_id.as_deref(),
-        entry_uid,
-    )?;
+    let author = thread_author(&conn, reader, id, root_tweet_id.as_deref(), entry_uid)?;
 
     Ok(Some(ThreadTitleInput {
         entry_uid: entry_uid.to_string(),
@@ -246,7 +241,7 @@ pub fn load_thread_title_input(
 /// capture's `Thread by @…`), else of the first readable status JSON.
 fn thread_author(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_id: i64,
     root_tweet_id: Option<&str>,
     entry_uid: &str,
@@ -261,19 +256,25 @@ fn thread_author(
             continue;
         }
         // Root status first; the rest keep insertion order (stable sort).
-        if let Some(root_file) = root_file.as_deref() {
+        if let Some(root_id) = root_tweet_id {
+            let root_relpath = database::tweet_artifact_relpath(conn, entry_id, root_id)?;
             artifacts.sort_by_key(|a| {
-                !(Path::new(&a.relpath).file_name().and_then(|n| n.to_str()) == Some(root_file))
+                if let Some(root) = root_relpath.as_deref() {
+                    a.relpath != root
+                } else {
+                    Path::new(&a.relpath).file_name().and_then(|n| n.to_str())
+                        != root_file.as_deref()
+                }
             });
         }
         for artifact in &artifacts {
-            let abs = store_path.join(&artifact.relpath);
-            let parsed = std::fs::read_to_string(&abs)
-                .with_context(|| format!("failed to read {}", abs.display()))
-                .and_then(|raw| {
-                    serde_json::from_str::<serde_json::Value>(&raw)
-                        .with_context(|| format!("{} is not valid JSON", abs.display()))
-                });
+            let parsed = reader.materialize(&artifact.relpath).and_then(|blob| {
+                let abs = blob.path();
+                let raw = std::fs::read_to_string(abs)
+                    .with_context(|| format!("failed to read {}", abs.display()))?;
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .with_context(|| format!("{} is not valid JSON", abs.display()))
+            });
             let json = match parsed {
                 Ok(json) => json,
                 Err(e) => {
@@ -500,6 +501,7 @@ pub enum AutoTitleOutcome {
 /// per-entry failure keeps the capture title (`Thread by @…`) and is logged, never returned.
 pub fn auto_title_run_threads(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     run_uid: &str,
     providers: &[TitleProvider],
 ) -> Result<Vec<AutoTitleOutcome>> {
@@ -509,7 +511,7 @@ pub fn auto_title_run_threads(
     };
     let mut outcomes = Vec::with_capacity(entries.len());
     for (entry_uid, capture_title) in entries {
-        let generated = load_thread_title_input(paths, &entry_uid).and_then(|input| {
+        let generated = load_thread_title_input(paths, reader, &entry_uid).and_then(|input| {
             let input = input.ok_or_else(|| anyhow::anyhow!("entry not found"))?;
             generate_thread_title_with_fallback(providers, &input)
         });
@@ -736,6 +738,7 @@ mod tests {
             )
             .unwrap();
         }
+        crate::ingest::migrate_raw_tweets_v1(&paths).unwrap();
         (temp, paths, entry)
     }
 
@@ -761,7 +764,10 @@ mod tests {
     #[test]
     fn load_thread_title_input_reads_thread_text_and_author() {
         let (_temp, paths, entry) = fixture("tweet_thread", &alice_thread());
-        let input = load_thread_title_input(&paths, &entry.entry_uid)
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::rename(paths.store_path.join("raw"), remote.path().join("raw")).unwrap();
+        let reader = crate::blob_reader::LocalBlobReader::new(remote.path());
+        let input = load_thread_title_input(&paths, &reader, &entry.entry_uid)
             .unwrap()
             .unwrap();
         assert_eq!(input.entry_uid, entry.entry_uid);
@@ -789,22 +795,35 @@ mod tests {
             ),
         ];
         let (_temp, paths, entry) = fixture("tweet_thread", &tweets);
-        let input = load_thread_title_input(&paths, &entry.entry_uid)
-            .unwrap()
-            .unwrap();
+        let input = load_thread_title_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(input.author, "alice");
     }
 
     #[test]
     fn load_thread_title_input_rejects_non_threads_and_empty_threads() {
         let (_temp, paths, entry) = fixture("page", &[]);
-        let err = load_thread_title_input(&paths, &entry.entry_uid).unwrap_err();
+        let err = load_thread_title_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("not an X thread"), "{err:#}");
         assert!(thread_title_user_message(&err).is_some());
         assert!(
-            load_thread_title_input(&paths, "no-such-uid")
-                .unwrap()
-                .is_none()
+            load_thread_title_input(
+                &paths,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+                "no-such-uid"
+            )
+            .unwrap()
+            .is_none()
         );
 
         let empty = vec![(
@@ -812,7 +831,12 @@ mod tests {
             serde_json::json!({ "full_text": "", "author": { "screen_name": "alice" } }),
         )];
         let (_temp2, paths2, entry2) = fixture("tweet_thread", &empty);
-        let err = load_thread_title_input(&paths2, &entry2.entry_uid).unwrap_err();
+        let err = load_thread_title_input(
+            &paths2,
+            &crate::blob_reader::LocalBlobReader::new(&paths2.store_path),
+            &entry2.entry_uid,
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("no archived text"), "{err:#}");
         assert!(thread_title_user_message(&err).is_some());
     }
@@ -906,7 +930,13 @@ mod tests {
         run_uid: &str,
         providers: &[TitleProvider],
     ) -> Vec<AutoTitleOutcome> {
-        auto_title_run_threads(paths, run_uid, providers).unwrap()
+        auto_title_run_threads(
+            paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            run_uid,
+            providers,
+        )
+        .unwrap()
     }
 
     #[cfg(unix)]
@@ -975,7 +1005,13 @@ mod tests {
         );
 
         // An empty list (never saved by the server while enabled) also keeps the title.
-        let out = auto_title_run_threads(&paths, &run_uid, &[]).unwrap();
+        let out = auto_title_run_threads(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &run_uid,
+            &[],
+        )
+        .unwrap();
         assert!(
             matches!(out.as_slice(), [AutoTitleOutcome::Kept { .. }]),
             "{out:?}"

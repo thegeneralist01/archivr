@@ -11,6 +11,8 @@ use crate::database;
 pub struct ArchivePaths {
     pub archive_path: PathBuf,
     pub store_path: PathBuf,
+    pub spool_path: PathBuf,
+    pub cache_path: PathBuf,
     pub name: String,
 }
 
@@ -161,9 +163,13 @@ pub fn read_archive_paths(archive_path: &Path) -> Result<ArchivePaths> {
     let store_path = fs::read_to_string(archive_path.join("store_path"))
         .with_context(|| format!("failed to read store path in {}", archive_path.display()))?;
 
+    let store_path = PathBuf::from(store_path.trim());
+    let spool = crate::spool::SpoolPaths::resolve(&store_path)?;
     Ok(ArchivePaths {
         archive_path: archive_path.to_path_buf(),
-        store_path: PathBuf::from(store_path.trim()),
+        store_path,
+        spool_path: spool.spool_dir,
+        cache_path: spool.cache_dir,
         name,
     })
 }
@@ -215,18 +221,19 @@ pub fn initialize_archive(
     let conn = database::open_or_initialize(&archive_path)?;
     let _ = database::ensure_default_user(&conn)?;
 
+    let spool = crate::spool::SpoolPaths::resolve(&canonical_store_path)?;
     Ok(ArchivePaths {
         archive_path,
         store_path: canonical_store_path,
+        spool_path: spool.spool_dir,
+        cache_path: spool.cache_dir,
         name: archive_name.to_string(),
     })
 }
 
 pub fn initialize_store_directories(store_path: &Path) -> Result<()> {
     fs::create_dir_all(store_path.join("raw"))?;
-    fs::create_dir_all(store_path.join("raw_tweets"))?;
-    fs::create_dir_all(store_path.join("structured"))?;
-    fs::create_dir_all(store_path.join("temp"))?;
+    fs::create_dir_all(crate::spool::spool_path(store_path))?;
     Ok(())
 }
 
@@ -819,23 +826,7 @@ pub fn resolve_artifact_path(
     store_path: &Path,
     artifact: &EntryArtifactSummary,
 ) -> Result<PathBuf> {
-    let joined = store_path.join(&artifact.relpath);
-    let canonical_store = store_path.canonicalize().with_context(|| {
-        format!(
-            "failed to canonicalize store path: {}",
-            store_path.display()
-        )
-    })?;
-    let canonical_artifact = joined
-        .canonicalize()
-        .with_context(|| format!("artifact path does not exist: {}", joined.display()))?;
-    if !canonical_artifact.starts_with(&canonical_store) {
-        bail!(
-            "artifact path escapes store: {}",
-            canonical_artifact.display()
-        );
-    }
-    Ok(canonical_artifact)
+    crate::blob_reader::local_blob_path(store_path, &artifact.relpath)
 }
 
 #[derive(Debug, Clone)]
@@ -1374,9 +1365,9 @@ mod tests {
                 .is_file()
         );
         assert!(paths.store_path.join("raw").is_dir());
-        assert!(paths.store_path.join("raw_tweets").is_dir());
-        assert!(paths.store_path.join("structured").is_dir());
-        assert!(paths.store_path.join("temp").is_dir());
+        assert!(!paths.store_path.join("raw_tweets").exists());
+        assert!(!paths.store_path.join("structured").exists());
+        assert!(paths.spool_path.is_dir());
         let _ = fs::remove_dir_all(root);
     }
 

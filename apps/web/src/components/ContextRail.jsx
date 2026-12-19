@@ -2,12 +2,14 @@ import { useState, useEffect, useLayoutEffect, useRef, useContext } from 'react'
 import { fetchEntryTags, assignTag, removeTag, listEntryCollections, listCollections, addEntryToCollection, updateEntryTitle, generateThreadTitle, deleteEntry, rearchiveEntry, pollCaptureJob, fetchEntrySummary, requestEntrySummary, saveEntrySummary, patchMe } from '../api'
 import { AuthContext } from '../App.jsx'
 import EntryNote from './EntryNote.jsx'
+import EntryStorageRow from './EntryStorageBadge.jsx'
 import ExportDialog from './ExportDialog'
 import TranscriptView from './TranscriptView.jsx'
 import { useEntryTranscription } from '../useEntryTranscription'
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath } from '../utils'
 
 const VIS_LABEL = { 0: 'Private', 1: 'Public', 2: 'Users only', 3: 'Public' }
+const ROLE_ADMIN = 4
 
 // Provider labels are display-only; the values are the provider_kind strings
 // the server persists in entry_summaries.provider_kind.
@@ -606,7 +608,6 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     ['Source',     detail.summary.source_kind],
     ['Type',       detail.summary.entity_kind],
     ['Visibility', VIS_LABEL[detail.summary.visibility] ?? detail.summary.visibility],
-    ['Root',       detail.structured_root_relpath],
   ] : []
 
   const AUDIO_EXTS = new Set(['mp3','ogg','m4a','opus','wav','flac','aac'])
@@ -1032,9 +1033,16 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
             {metaRows.filter(([, v]) => v != null && v !== '').map(([label, value]) => (
               <div key={label} className="meta-item">
                 <span className="meta-k">{label}</span>
-                <span className={`meta-v${label === 'Root' ? ' mono' : ''}`}>{valueText(value)}</span>
+                <span className="meta-v">{valueText(value)}</span>
               </div>
             ))}
+            {!isPublicSession && detail.summary.entry_uid === selectedEntry.entry_uid && (
+              <EntryStorageRow
+                archiveId={archiveId}
+                entryUid={selectedEntry.entry_uid}
+                canManage={!!(currentUser?.role_bits & ROLE_ADMIN)}
+              />
+            )}
           </div>
 
           {detail.artifacts.length > 0 && (() => {

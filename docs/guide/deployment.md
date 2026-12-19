@@ -77,7 +77,7 @@ the upstream (dynamically linked) Deno, which only runs on NixOS with `programs.
 `/var/lib/archivr-server`, then restart the unit — or use Settings › Instance › yt-dlp, which runs as the service user
 and needs no restart.
 
-Extra environment (LLM providers, local transcription) goes through two options:
+Extra environment (LLM providers, local transcription, storage secret references) goes through two options:
 
 ```nix
 services.archivr-server = {
@@ -93,6 +93,10 @@ services.archivr-server = {
 `environment` is merged over defaults (`lib.mkDefault`) that put `HOME`, `XDG_CACHE_HOME` and `HF_HOME` under
 `/var/lib/archivr-server`, so Python engines can cache weights. The unit sets no `PrivateDevices`/`DeviceAllow`;
 adding them would break CUDA engines.
+
+For remote backends, encryption keys, systemd credentials and custom writable storage paths, see
+[storage deployment](storage.md#environment-and-deployment). Backend settings belong to each archive's
+`.archivr/storage.toml`; they are not generated from the server registry.
 
 ## Hosting with Docker
 

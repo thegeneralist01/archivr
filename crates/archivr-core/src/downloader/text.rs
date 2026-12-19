@@ -35,7 +35,7 @@ pub fn save(body: &[u8], mime: &str, store_path: &Path, timestamp: &str) -> Resu
     };
 
     // Create temp directory
-    let temp_dir = store_path.join("temp").join(timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     std::fs::create_dir_all(&temp_dir)?;
 
     // Stage under temp/<timestamp>/<timestamp><ext>

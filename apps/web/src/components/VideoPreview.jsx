@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { issueMediaToken } from '../api';
+import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
 
 // Regex to extract (archiveId, entryUid, artifactIndex) from an artifact path.
 const ARTIFACT_URL_RE =
@@ -39,6 +40,9 @@ export default function VideoPreview({
   const [signedSrc,    setSignedSrc]    = useState(null);
   const [castReady,    setCastReady]    = useState(false);
   const [airplayReady, setAirplayReady] = useState(false);
+  // <source> only reports "error"; the hook asks the server whether the bytes
+  // sit on an offline storage backend.
+  const storage = useMediaStorageError(signedSrc);
 
   // ── Pre-fetch signed media token whenever src changes ───────────────────
   // The video element uses the signed URL so AirPlay (Apple TV fetches it
@@ -53,7 +57,7 @@ export default function VideoPreview({
       .then(({ url }) => { if (!cancelled) setSignedSrc(url); })
       .catch(() => { if (!cancelled) setSignedSrc(src); }); // fallback on error
     return () => { cancelled = true; };
-  }, [src]);
+  }, [src, storage.attempt]); // Retry gets a fresh short-lived token
 
   // Reload video element when the active source changes.
   useEffect(() => {
@@ -163,8 +167,11 @@ export default function VideoPreview({
     <div className="preview-video-wrap" style={{ position: 'relative' }}>
       {src ? (
         <>
-          {signedSrc ? (
+          {storage.error ? (
+            <StorageOfflineNotice error={storage.error} onRetry={storage.retry} />
+          ) : signedSrc ? (
             <video
+              key={storage.attempt}
               ref={videoRef}
               controls
               autoPlay={false}
@@ -173,7 +180,7 @@ export default function VideoPreview({
               onTimeUpdate={onTimeUpdate ? e => onTimeUpdate(e.currentTarget.currentTime) : undefined}
               style={{ width: '100%', maxHeight: '100%', display: 'block' }}
             >
-              <source src={signedSrc} />
+              <source src={signedSrc} onError={storage.check} />
               {tracks.map((t, idx) => (
                 <track
                   key={t.src}
@@ -191,7 +198,7 @@ export default function VideoPreview({
             <div className="video-tv-loading" aria-label="Loading video…" />
           )}
 
-          {showOverlay && signedSrc && (
+          {showOverlay && signedSrc && !storage.error && (
             <div className="video-tv-controls">
               {airplayReady && (
                 <button

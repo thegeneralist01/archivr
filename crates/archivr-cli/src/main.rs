@@ -8,17 +8,31 @@ use archivr_core::{
     thread_title,
 };
 use clap::{Parser, Subcommand};
-use std::{env, path::Path, process};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process,
+};
+
+mod storage_cmd;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
+    /// Archive directory (or its .archivr directory); otherwise search from the current directory
+    #[arg(long, global = true, value_name = "PATH")]
+    archive: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Manage remote storage, integrity and database snapshots
+    Storage {
+        #[command(subcommand)]
+        subcmd: storage_cmd::StorageCommand,
+    },
     /// Archive the specified file or directory
     Archive {
         /// URL or Path to archive
@@ -158,6 +172,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     match args.command {
+        Command::Storage { subcmd } => storage_cmd::run(subcmd, args.archive.as_deref()),
         Command::Archive {
             ref path,
             ref purpose,
@@ -196,28 +211,35 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let archive_path = match archive::find_archive_path()? {
-                Some(path) => path,
-                None => {
-                    eprintln!("Not in an archive. Use 'archivr init' to create one.");
-                    process::exit(1);
-                }
-            };
+            let archive_path = find_cli_archive(args.archive.as_deref())?;
             let archive_paths = archive::read_archive_paths(&archive_path)?;
+            archivr_core::ingest::migrate_raw_tweets_v1(&archive_paths)?;
             let config = CaptureConfig {
                 download_subtitles: !no_subtitles,
                 crawl: crawl_options,
                 note,
                 ..CaptureConfig::default()
             };
-            let result =
-                archivr_core::capture::perform_capture(&archive_paths, path, None, None, &config)?;
+            let reader = blob_reader(&archive_paths)?;
+            let result = archivr_core::capture::perform_capture(
+                &archive_paths,
+                reader.as_ref(),
+                path,
+                None,
+                None,
+                &config,
+            )?;
             println!("Archived: run {}", result.run_uid);
             if crawl {
                 println!("Crawl: {} entries archived", result.completed_child_count);
             }
             if !title_kinds.is_empty() {
-                auto_title_threads(&archive_paths, &result.run_uid, &title_kinds);
+                auto_title_threads(
+                    &archive_paths,
+                    reader.as_ref(),
+                    &result.run_uid,
+                    &title_kinds,
+                );
             }
             Ok(())
         }
@@ -259,13 +281,7 @@ fn main() -> Result<()> {
             no_credit,
             output_dir,
         } => {
-            let archive_path = match archive::find_archive_path()? {
-                Some(p) => p,
-                None => {
-                    eprintln!("Not in an archive. Use 'archivr init' to create one.");
-                    process::exit(1);
-                }
-            };
+            let archive_path = find_cli_archive(args.archive.as_deref())?;
             let paths = archive::read_archive_paths(&archive_path)?;
             let options = ExportOptions {
                 format: ExportFormat::from(format),
@@ -278,7 +294,8 @@ fn main() -> Result<()> {
                 caller_bits: u32::MAX,
             };
             let dest = std::path::Path::new(&output_dir);
-            let export_file = export::export_entries(&paths, &entries, &options)?;
+            let reader = blob_reader(&paths)?;
+            let export_file = export::export_entries(&paths, reader.as_ref(), &entries, &options)?;
             let dest_path = export_file.persist_into(dest)?;
             println!("Exported: {}", dest_path.display());
             Ok(())
@@ -289,6 +306,31 @@ fn main() -> Result<()> {
             YtDlpCmd::Status => yt_dlp_status(),
         },
     }
+}
+
+fn blob_reader(
+    paths: &archive::ArchivePaths,
+) -> Result<std::sync::Arc<dyn archivr_core::blob_reader::BlobReader>> {
+    let manager = archivr_storage::manager::StorageManager::open(
+        &paths.archive_path,
+        std::sync::Arc::new(archivr_storage::config::NoAuthDb),
+    )?;
+    Ok(std::sync::Arc::new(
+        archivr_storage::resolver::StorageBlobReader::new(std::sync::Arc::new(manager))?,
+    ))
+}
+
+fn find_cli_archive(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = explicit {
+        let path = if path.file_name().is_some_and(|name| name == ".archivr") {
+            path.to_path_buf()
+        } else {
+            path.join(".archivr")
+        };
+        archive::read_archive_paths(&path)?;
+        return Ok(path);
+    }
+    archive::find_archive_path()?.context("Not in an archive. Use 'archivr init' to create one.")
 }
 
 /// Ordered auto-title providers: `--auto-title-providers` if given, else
@@ -306,9 +348,14 @@ fn auto_title_kinds(flag: Option<&str>) -> Result<Vec<String>> {
 
 /// Titles the X threads the capture run created (shared core code, same as the server). Every
 /// failure keeps the capture title and only warns: the capture itself already succeeded.
-fn auto_title_threads(paths: &archive::ArchivePaths, run_uid: &str, kinds: &[String]) {
+fn auto_title_threads(
+    paths: &archive::ArchivePaths,
+    reader: &dyn archivr_core::blob_reader::BlobReader,
+    run_uid: &str,
+    kinds: &[String],
+) {
     let providers = thread_title::title_providers_from_env(kinds, |_| None, None);
-    match thread_title::auto_title_run_threads(paths, run_uid, &providers) {
+    match thread_title::auto_title_run_threads(paths, reader, run_uid, &providers) {
         Ok(outcomes) => {
             for outcome in outcomes {
                 if let thread_title::AutoTitleOutcome::Titled {

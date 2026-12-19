@@ -504,7 +504,7 @@ fn save_with(
     collect_links: bool,
     timeout: Option<Duration>,
 ) -> Result<SaveResult> {
-    let temp_dir = store_path.join("temp").join(timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     std::fs::create_dir_all(&temp_dir).context("failed to create temp dir")?;
 
     let out_file = temp_dir.join(format!("{timestamp}.html"));

@@ -12,6 +12,7 @@ import { maintenanceTools } from "./maintenance";
 import { metaTools } from "./meta";
 import { assertUniqueNames, type ToolDef, type ToolModule } from "./registry";
 import { summariesTools } from "./summaries";
+import { storageTools } from "./storage";
 import { tagsTools } from "./tags";
 
 /**
@@ -32,6 +33,7 @@ export const toolModules: Readonly<Record<string, ToolModule>> = {
   "admin-roles": adminRolesTools,
   "admin-settings": adminSettingsTools,
   maintenance: maintenanceTools,
+  storage: storageTools,
   credentials: credentialsTools,
 };
 

@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use tempfile::TempDir;
 
 use crate::archive::{self, ArchivePaths, EntrySummary};
+use crate::blob_reader::BlobReader;
 use crate::database;
 use crate::env_config::env_or;
 use crate::process;
@@ -130,6 +131,7 @@ impl ExportFile {
 /// `open()` or `persist_into()` to retrieve the result.
 pub fn export_entries(
     paths: &ArchivePaths,
+    reader: &dyn BlobReader,
     entry_uids: &[String],
     options: &ExportOptions,
 ) -> Result<ExportFile> {
@@ -176,7 +178,7 @@ pub fn export_entries(
     }
 
     // 4. Create work directory.
-    let exports_temp = paths.store_path.join("temp").join("exports");
+    let exports_temp = crate::spool::spool_path(&paths.store_path).join("exports");
     fs::create_dir_all(&exports_temp)?;
     let work_dir = tempfile::Builder::new()
         .prefix("export-")
@@ -185,9 +187,10 @@ pub fn export_entries(
     let wpath = work_dir.path().to_path_buf();
 
     // 5. Load all entries.
+    let blobs = model::BlobSources::new(reader);
     let mut entries: Vec<model::ExportEntry> = summaries
         .into_iter()
-        .map(|s| model::load_entry(&conn, &paths.store_path, s, options.caller_bits, 0))
+        .map(|s| model::load_entry(&conn, &blobs, s, options.caller_bits, 0))
         .collect::<Result<Vec<_>>>()?;
     for entry in &mut entries {
         localize_page_assets(entry, &wpath)?;
@@ -724,9 +727,9 @@ pub fn entry_slug(title: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Remove export temp dirs older than `older_than` from
-/// `<store_path>/temp/exports`.
+/// the archive spool's `exports` directory.
 pub fn prune_stale_export_dirs(store_path: &Path, older_than: Duration) {
-    let exports_dir = store_path.join("temp").join("exports");
+    let exports_dir = crate::spool::spool_path(store_path).join("exports");
     let dir = match fs::read_dir(&exports_dir) {
         Ok(d) => d,
         Err(_) => return,
@@ -759,6 +762,19 @@ mod tests {
     use super::*;
     use crate::archive::initialize_archive;
     use crate::database;
+
+    fn export_entries(
+        paths: &ArchivePaths,
+        uids: &[String],
+        options: &ExportOptions,
+    ) -> Result<ExportFile> {
+        super::export_entries(
+            paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            uids,
+            options,
+        )
+    }
 
     struct TestCtx {
         _tmp: tempfile::TempDir,
@@ -890,6 +906,7 @@ mod tests {
             .unwrap();
             let html = "<style>@font-face{src:url(data:font/woff2;base64,V09GRjJGQUtFREFUQQ==)}</style><p>Page</p>";
             let (captured, fonts) = crate::downloader::font_extractor::extract_and_rewrite(
+                &conn,
                 html,
                 &self.paths.store_path,
                 "test-archive",
@@ -1373,6 +1390,99 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read_to_string(page_path).unwrap(), captured);
+    }
+
+    #[test]
+    fn exports_read_media_and_tweet_json_from_another_directory() {
+        let ctx = TestCtx::new();
+        let (page_uid, _, font_name, _) = ctx.add_page_with_extracted_font();
+        let tweet_uid = ctx.add_text_entry("Remote tweet", "unused");
+        let conn = ctx.conn();
+        conn.execute(
+            "UPDATE archived_entries SET source_kind = 'x', entity_kind = 'tweet' WHERE entry_uid = ?1",
+            [&tweet_uid],
+        )
+        .unwrap();
+        let entry_id = database::entry_id_for_uid(&conn, &tweet_uid)
+            .unwrap()
+            .unwrap();
+        let photo_path = "raw/remote-photo.jpg";
+        let avatar_path = "raw/remote-avatar.jpg";
+        let json_path = "raw/remote-tweet.json";
+        let tweet = serde_json::json!({
+            "id_str": "123",
+            "full_text": "Remote tweet body",
+            "user": {
+                "name": "Remote author",
+                "screen_name": "remote",
+                "avatar_local_path": avatar_path
+            },
+            "extended_entities": {
+                "media": [{"type": "photo", "local_path": photo_path}]
+            }
+        });
+        for (role, relpath, bytes) in [
+            ("media", photo_path, b"REMOTE PHOTO".to_vec()),
+            ("avatar", avatar_path, b"REMOTE AVATAR".to_vec()),
+            (
+                "raw_tweet_json",
+                json_path,
+                serde_json::to_vec(&tweet).unwrap(),
+            ),
+        ] {
+            std::fs::write(ctx.paths.store_path.join(relpath), bytes).unwrap();
+            database::add_entry_artifact(
+                &conn,
+                &database::NewArtifact {
+                    entry_id,
+                    artifact_role: role.to_string(),
+                    storage_area: "raw".to_string(),
+                    relpath: relpath.to_string(),
+                    blob_id: None,
+                    logical_path: None,
+                    metadata_json: None,
+                },
+            )
+            .unwrap();
+        }
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::rename(ctx.paths.store_path.join("raw"), remote.path().join("raw")).unwrap();
+        let reader = crate::blob_reader::LocalBlobReader::new(remote.path());
+        for format in [ExportFormat::Html, ExportFormat::Markdown] {
+            let options = ExportOptions {
+                format,
+                layout: ExportLayout::Together,
+                include_credit: false,
+                caller_bits: u32::MAX,
+            };
+            let export = super::export_entries(
+                &ctx.paths,
+                &reader,
+                &[page_uid.clone(), tweet_uid.clone()],
+                &options,
+            )
+            .unwrap();
+            let (file, _, _, _) = export.open().unwrap();
+            let document = read_zip_entry(
+                file.try_clone().unwrap(),
+                if format == ExportFormat::Html {
+                    "index.html"
+                } else {
+                    "index.md"
+                },
+            );
+            assert!(document.contains("Remote tweet body"));
+            for (name, expected) in [
+                ("remote-photo.jpg", "REMOTE PHOTO"),
+                ("remote-avatar.jpg", "REMOTE AVATAR"),
+                (font_name.as_str(), "WOFF2FAKEDATA"),
+            ] {
+                assert_eq!(
+                    read_zip_entry(file.try_clone().unwrap(), &format!("assets/{name}")),
+                    expected,
+                );
+            }
+        }
     }
 
     #[test]

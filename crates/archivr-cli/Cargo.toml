@@ -9,6 +9,8 @@ path = "src/main.rs"
 
 [dependencies]
 archivr-core = { path = "../archivr-core" }
+archivr-storage = { path = "../archivr-storage" }
+serde_json.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true

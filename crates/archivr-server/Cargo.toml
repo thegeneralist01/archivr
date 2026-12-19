@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 archivr-core = { path = "../archivr-core" }
+archivr-storage = { path = "../archivr-storage" }
 axum.workspace = true
 serde.workspace = true
 tokio.workspace = true
@@ -25,6 +26,8 @@ reqwest.workspace = true
 uuid.workspace = true
 
 tokio-util.workspace = true
+futures.workspace = true
+mime_guess.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

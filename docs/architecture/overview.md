@@ -8,8 +8,9 @@ User-facing behavior is documented in the [user guide](../README.md#user-guide).
 | Module | Path | Role |
 |---|---|---|
 | Core | `crates/archivr-core` | Archive truth: capture, schema, queries, downloaders, summaries |
+| Storage | `crates/archivr-storage` | Directory/SFTP/S3 I/O, encryption, placement-aware reads, cache, workers and recovery |
 | Server | `crates/archivr-server` | HTTP API, auth, archive registry, serves the web UI |
-| CLI | `crates/archivr-cli` | `archivr` binary: `init`, `archive`, `yt-dlp` |
+| CLI | `crates/archivr-cli` | `archivr` binary: `init`, `archive`, `storage`, `yt-dlp` |
 | Web UI | `apps/web` | React app built into `crates/archivr-server/static` |
 | Chrome extension | `apps/extension` | Captures from the browser through the server API; bundles the web UI's Capture dialog from `apps/web/src` ([architecture](../../apps/extension/docs/architecture.md)) |
 | MCP server | `apps/mcp` | Exposes the server API to MCP clients over stdio ([README](../../apps/mcp/README.md)) |
@@ -19,7 +20,7 @@ The rest of this document covers the core, server, CLI and web UI.
 
 ## The Big Model
 
-The Rust workspace has three crates:
+The Rust workspace has four crates:
 
 ```mermaid
 flowchart LR
@@ -28,7 +29,13 @@ flowchart LR
   UI["static web UI"] --> Server
   ServerConfig["server TOML registry"] --> Server
   Core --> DB["archive/.archivr/archivr.sqlite"]
-  Core --> Store["archive store: raw, raw_tweets, structured, temp"]
+  CLI --> Storage["archivr-storage"]
+  Server --> Storage
+  Storage --> Core
+  Core --> Store["immutable local raw blobs + local spool"]
+  Storage --> Store
+  Storage --> Remotes["directory / SFTP / S3 backends"]
+  Storage --> Cache["disposable read cache"]
 ```
 
 The key rule:
@@ -40,12 +47,14 @@ The key rule:
 | Crate | Responsibility |
 |---|---|
 | `archivr-core` | Archive/domain logic, database schema, queries, download/store helpers |
+| `archivr-storage` | Asynchronous backend I/O, encryption, cache/resolver, leased sync/eviction/cleanup, backup/restore; depends on core |
 | `archivr-cli` | Command-line interface, argument parsing, terminal behavior |
 | `archivr-server` | Web server, API routes, mounted archive registry, static UI |
 
 ## Archive Model
 
-Each archive is still self-contained:
+Each archive has its own identity, database and storage configuration. A local-only archive owns all its blobs on
+disk; remote-primary and tiered archives also depend on their configured remote copies and credentials:
 
 ```text
 some-archive/
@@ -53,12 +62,47 @@ some-archive/
     archivr.sqlite
     name
     store_path
-store/
-  raw/
-  raw_tweets/
-  structured/
-  temp/
+    storage.toml       # optional, non-secret per-archive policy/backends
+store/                 # or the configured store_path
+  raw/                 # immutable content-addressed blobs
+  temp/                # local spool (overrideable)
+  cache/               # bounded disposable read cache (overrideable)
 ```
+
+Every persisted artifact, including tweet JSON, belongs to the **immutable content-addressed blob store**.
+SHA3-256 deduplication is per archive. `blobs.raw_relpath` and artifact `relpath` are stable logical identifiers,
+not promises that a local file exists: `blob_locations` records physical local and remote placement and integrity
+state. New data does not create `raw_tweets/` or `structured/`; legacy tweet JSON is migrated into `raw/` while
+preserving artifact indices. The compatibility field `structured_root_relpath` is empty for new entries.
+
+Captures stage on local disk, stream-hash and place the blob before the short database transaction. A successful
+ingest records local placement and refreshes the blob's ingest age. Background workers sync enabled directory,
+pinned-host-key SFTP and S3-compatible backends; eviction follows the archive's `local_only`, `remote_primary`,
+`tiered` or `replicated` policy only after the required remote copies are verified. Pins and the keep-small-files-local
+threshold protect local copies. Durable deletion tombstones survive offline backends and are canceled by re-ingest.
+Leases coordinate server workers with CLI maintenance.
+
+Core stays synchronous and owns schema/queries. Its `BlobReader` abstraction lets server and CLI inject
+placement-aware reads without a core dependency on the async storage crate. Materialization uses a bounded,
+disposable cache and pins active files for ffmpeg, transcription, summaries and export. The server proxies remote
+reads (including Range and decryption), never redirects to presigned URLs; entry authorization, view tokens and
+sandbox CSP therefore remain in force. Non-page responses use content ETags, private revalidation and byte ranges;
+rewritten HTML remains private/no-store. Unreachable or misconfigured storage yields structured errors rather
+than exposing credentials or pretending the entry was deleted.
+
+Optional ARCHENC1 client-side encryption protects remote blobs and snapshots with authenticated AES-256-GCM
+chunks. Configuration stores only secret references (`env:`, `file:`, server-only `auth_db:`), never secret values.
+Server-managed secrets live in the separate authentication database and do not enter snapshots. Recovery requires
+the original master/recovery key: losing every copy permanently loses access to encrypted content.
+Local raw files, spool and cache need separate disk encryption if required.
+
+Database backups upload consistent SQLite snapshots and non-secret storage metadata, publishing the latest pointer
+only after successful upload. They are separate from blob replication: snapshots report blobs still only on the
+old machine. Fresh-machine restore verifies the snapshot, rebuilds archive metadata/config, clears stale local
+placement and leases, and can hydrate small blobs. Server auth data and backend credentials must be restored
+separately. User setup, exact policy fields, offline behavior and recovery commands live in
+[Storage and recovery](../guide/storage.md); the binding format/API is in the
+[design record](../design/2026-12-19-remote-storage.md).
 
 The web server can mount many independent archives through its own TOML registry.
 That registry is separate from the archives themselves.
@@ -92,7 +136,7 @@ There are two user-facing binaries:
 
 | Binary | Purpose |
 |---|---|
-| `archivr` | CLI for initializing archives and capturing material into one archive (also `yt-dlp status\|update`; the web UI equivalent is Settings › Instance › yt-dlp) |
+| `archivr` | CLI for initializing/capturing into an archive, `storage` maintenance/backup/restore, and `yt-dlp status\|update` |
 | `archivr-server` | Web server for browsing one or more existing archives |
 
 The CLI writes archive data:
@@ -134,7 +178,7 @@ sequenceDiagram
 
   User->>CLI: archivr archive path-or-url
   CLI->>Core: classify source and call downloader/store helpers
-  Core->>Store: save raw/structured artifacts
+  Core->>Store: spool, stream-hash and commit immutable raw blobs
   Core->>DB: insert run, source identity, entry, artifacts
   CLI->>User: terminal result
 ```
@@ -213,6 +257,9 @@ API clients such as the MCP server read the stored bytes, with `Range` support, 
   artifact URLs (with the view token), every other web link gets `target="_blank"`, and `<base>` is removed.
 
 ## Read Data Flow
+
+Metadata listing queries the archive database independently of blob placement. Artifact reads then resolve a healthy
+local or remote copy through storage, or materialize into the read cache when a local path is needed.
 
 When opening the web UI:
 

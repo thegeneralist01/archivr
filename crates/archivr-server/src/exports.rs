@@ -87,17 +87,20 @@ async fn export_handler(
     };
 
     // 5. Run the (synchronous) export in a blocking thread.
-    let export_file =
-        tokio::task::spawn_blocking(move || export::export_entries(&paths, &uids, &options))
-            .await
-            .map_err(|e| {
-                eprintln!("warn: export: task panicked: {e:#}");
-                ApiError::internal("export task failed")
-            })?
-            .map_err(|e| {
-                eprintln!("warn: export: {e:#}");
-                ApiError::internal(&format!("{e:#}"))
-            })?;
+    let export_file = tokio::task::spawn_blocking(move || -> anyhow::Result<export::ExportFile> {
+        let manager = state.storage.manager(&archive_id)?;
+        let reader = archivr_storage::resolver::StorageBlobReader::new(manager)?;
+        export::export_entries(&paths, &reader, &uids, &options)
+    })
+    .await
+    .map_err(|e| {
+        eprintln!("warn: export: task panicked: {e:#}");
+        ApiError::internal("export task failed")
+    })?
+    .map_err(|e| {
+        eprintln!("warn: export: {e:#}");
+        ApiError::internal(&format!("{e:#}"))
+    })?;
 
     // 6. Stream the file.
     let (std_file, len, filename, content_type) = export_file.open().map_err(|e| {

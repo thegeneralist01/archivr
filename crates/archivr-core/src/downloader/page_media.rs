@@ -24,6 +24,7 @@ pub struct ArchivedMedia {
 /// Archives annotated media and rewrites its sources in place. Individual failures
 /// retain the live absolute URL; a read, parse or write failure is returned to the caller.
 pub fn archive_page_media(
+    conn: &rusqlite::Connection,
     html_path: &Path,
     store_path: &Path,
     archive_id: &str,
@@ -41,6 +42,7 @@ pub fn archive_page_media(
         // ending in .html cannot overwrite the page being rewritten.
         let media_timestamp = format!("{timestamp}-media-{}", sources.len());
         let target = match archive_one(
+            conn,
             original,
             store_path,
             &media_timestamp,
@@ -117,6 +119,7 @@ fn rewrite_page_media(html_path: &Path, mut source: impl FnMut(&str) -> String) 
 }
 
 fn archive_one(
+    conn: &rusqlite::Connection,
     url: &str,
     store_path: &Path,
     timestamp: &str,
@@ -153,9 +156,9 @@ fn archive_one(
         .and_then(|ext| ext.to_str())
         .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
         .map(|ext| format!(".{}", ext.to_ascii_lowercase()));
-    let temp_dir = store_path.join("temp").join(timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     let result = (|| {
-        let (sha256, downloaded_ext, _) = http::download_capped(
+        let (_, downloaded_ext, _) = http::download_capped(
             url,
             store_path,
             timestamp,
@@ -175,20 +178,16 @@ fn archive_one(
             .or_else(|| mime_for_ext(&downloaded_ext).map(|_| downloaded_ext.clone()))
             .unwrap_or_else(|| ".bin".to_string());
         let temp_file = temp_dir.join(format!("{timestamp}{downloaded_ext}"));
-        let byte_size = fs::metadata(&temp_file)?.len() as i64;
-        let raw_relpath = format!("raw/{}/{}/{sha256}{ext}", &sha256[..1], &sha256[1..2]);
-        let raw_path = store_path.join(&raw_relpath);
-        if !raw_path.exists() {
-            fs::create_dir_all(raw_path.parent().unwrap())?;
-            fs::rename(&temp_file, &raw_path)
-                .with_context(|| format!("failed to store media {}", raw_path.display()))?;
-        }
+        let mime = mime_type.or_else(|| mime_for_ext(&ext).map(str::to_string));
+        let renamed = temp_dir.join(format!("ingest{ext}"));
+        fs::rename(&temp_file, &renamed)?;
+        let blob = crate::ingest::ingest_file(conn, store_path, &renamed, mime.as_deref())?;
         Ok(ArchivedMedia {
-            sha256,
-            mime_type: mime_type.or_else(|| mime_for_ext(&ext).map(str::to_string)),
+            sha256: blob.sha256,
+            mime_type: blob.mime,
             ext,
-            byte_size,
-            raw_relpath,
+            byte_size: blob.byte_size,
+            raw_relpath: blob.raw_relpath,
         })
     })();
     let _ = fs::remove_dir_all(&temp_dir);
@@ -268,8 +267,15 @@ mod tests {
         let html_path = tmp.path().join("page.html");
         let url = format!("{origin}/stream?x=1&amp;y=2");
         fs::write(&html_path, format!("<audio data-archivr-media-src=\"{url}\"><source src=\"old.mp3\" type=\"audio/mpeg\"></audio><video data-archivr-media-src=\"{url}\" data-archivr-no-poster poster=\"generated-frame.jpg\"></video><audio><source src=\"untouched.mp3\"></audio>")).unwrap();
-        let media =
-            archive_page_media(&html_path, tmp.path(), "archive", "ts", &HashMap::new()).unwrap();
+        let media = archive_page_media(
+            &crate::database::test_connection(),
+            &html_path,
+            tmp.path(),
+            "archive",
+            "ts",
+            &HashMap::new(),
+        )
+        .unwrap();
         assert_eq!(media.len(), 1);
         assert_eq!(media[0].ext, ".m4a");
         assert_eq!(media[0].mime_type.as_deref(), Some("audio/mp4"));
@@ -320,8 +326,15 @@ mod tests {
             format!("<video data-archivr-media-src=\"{url}\" data-archivr-no-poster poster=\"generated-frame.jpg\"><source src=\"old\"></video>"),
         )
         .unwrap();
-        let media =
-            archive_page_media(&path, tmp.path(), "archive", "ts", &HashMap::new()).unwrap();
+        let media = archive_page_media(
+            &crate::database::test_connection(),
+            &path,
+            tmp.path(),
+            "archive",
+            "ts",
+            &HashMap::new(),
+        )
+        .unwrap();
         assert!(media.is_empty());
         let html = fs::read_to_string(path).unwrap();
         assert!(html.contains(&format!("src=\"{url}\"")));
@@ -342,6 +355,7 @@ mod tests {
             ]);
             let tmp = tempfile::tempdir().unwrap();
             let err = archive_one(
+                &crate::database::test_connection(),
                 &format!("{origin}/movie.mp4"),
                 tmp.path(),
                 "ts",
@@ -364,6 +378,7 @@ mod tests {
         ]);
         let tmp = tempfile::tempdir().unwrap();
         let err = archive_one(
+            &crate::database::test_connection(),
             &format!("{origin}/movie.mp4"),
             tmp.path(),
             "ts",
@@ -398,8 +413,15 @@ mod tests {
             "<video data-archivr-no-poster poster=\"generated-frame.jpg\"></video>",
         )
         .unwrap();
-        let media =
-            archive_page_media(&path, tmp.path(), "archive", "ts", &HashMap::new()).unwrap();
+        let media = archive_page_media(
+            &crate::database::test_connection(),
+            &path,
+            tmp.path(),
+            "archive",
+            "ts",
+            &HashMap::new(),
+        )
+        .unwrap();
         assert!(media.is_empty());
         let html = fs::read_to_string(path).unwrap();
         assert!(html.contains("poster=\"generated-frame.jpg\""));
@@ -425,8 +447,15 @@ mod tests {
         let path = tmp.path().join("page.html");
         let html = "<video src='original.mp4'><source src='other.mp4'></video>";
         fs::write(&path, html).unwrap();
-        let media =
-            archive_page_media(&path, tmp.path(), "archive", "ts", &HashMap::new()).unwrap();
+        let media = archive_page_media(
+            &crate::database::test_connection(),
+            &path,
+            tmp.path(),
+            "archive",
+            "ts",
+            &HashMap::new(),
+        )
+        .unwrap();
         assert!(media.is_empty());
         assert_eq!(fs::read_to_string(path).unwrap(), html);
     }

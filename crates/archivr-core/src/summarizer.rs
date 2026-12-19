@@ -22,12 +22,7 @@ use std::{
 };
 
 use crate::env_config::{env_or, env_timeout, optional_env, required_env, resolve_cli};
-use crate::{
-    archive::ArchivePaths,
-    database, hash,
-    subtitles::{self, SubtitleFormat},
-    transcriber,
-};
+use crate::{archive::ArchivePaths, database, hash, subtitles, transcriber};
 
 /// Bump whenever the prompt text below changes in a way that would produce a
 /// materially different summary. It is part of the `entry_summaries` cache key,
@@ -145,14 +140,14 @@ pub struct SummaryBuildOptions {
 
 /// An archived image that was explicitly selected for a summary request.
 ///
-/// `archive_file` is an absolute local path, kept inside the archive store and
-/// never exposed through an API response.
+/// `archive_file` retains the materialized local path and its cache pin until
+/// the provider finishes; it is never exposed through an API response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryImage {
     pub sha256: String,
     pub mime_type: String,
     pub byte_size: u64,
-    pub archive_file: PathBuf,
+    pub archive_file: std::sync::Arc<crate::blob_reader::MaterializedBlob>,
 }
 
 /// Everything the prompt builder needs about one entry.
@@ -406,10 +401,10 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
 /// Body builder kept separate from the transport so it can be unit-tested
 /// without a network round-trip.
 fn read_image_base64(image: &SummaryImage) -> Result<String> {
-    let bytes = std::fs::read(&image.archive_file).with_context(|| {
+    let bytes = std::fs::read(image.archive_file.path()).with_context(|| {
         format!(
             "failed to read summary image {}",
-            image.archive_file.display()
+            image.archive_file.path().display()
         )
     })?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -797,7 +792,7 @@ mod codex {
         ];
         for image in images {
             args.push("--image".into());
-            args.push(image.archive_file.to_string_lossy().into_owned());
+            args.push(image.archive_file.path().to_string_lossy().into_owned());
         }
         args.push("--output-last-message".into());
         args.push(out_path.to_string_lossy().into_owned());
@@ -1085,7 +1080,7 @@ fn extension_of(relpath: &str) -> String {
 /// empty or hallucinated summary.
 pub(crate) fn artifact_text_content(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_id: i64,
     entity_kind: &str,
 ) -> Result<String> {
@@ -1110,9 +1105,13 @@ pub(crate) fn artifact_text_content(
 
     let mut pieces: Vec<String> = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
-        let abs = store_path.join(&artifact.relpath);
         let ext = extension_of(&artifact.relpath);
         let mime = artifact.mime_type.as_deref().unwrap_or_default();
+        let read = || -> Result<String> {
+            let blob = reader.materialize(&artifact.relpath)?;
+            std::fs::read_to_string(blob.path())
+                .with_context(|| format!("failed to read {}", artifact.relpath))
+        };
 
         let piece = if ext == "md"
             || ext == "markdown"
@@ -1120,17 +1119,14 @@ pub(crate) fn artifact_text_content(
             || mime.starts_with("text/markdown")
             || mime == "text/plain"
         {
-            std::fs::read_to_string(&abs)
-                .with_context(|| format!("failed to read {}", abs.display()))?
+            read()?
         } else if ext == "html" || ext == "htm" || mime.starts_with("text/html") {
-            let raw = std::fs::read_to_string(&abs)
-                .with_context(|| format!("failed to read {}", abs.display()))?;
+            let raw = read()?;
             strip_html(&raw)
         } else if ext == "json" || mime == "application/json" {
-            let raw = std::fs::read_to_string(&abs)
-                .with_context(|| format!("failed to read {}", abs.display()))?;
+            let raw = read()?;
             let parsed: serde_json::Value = serde_json::from_str(&raw)
-                .with_context(|| format!("{} is not valid JSON", abs.display()))?;
+                .with_context(|| format!("{} is not valid JSON", artifact.relpath))?;
             extract_tweet_text(&parsed).unwrap_or_default()
         } else {
             return Err(unsupported_summary_content_error());
@@ -1154,16 +1150,17 @@ pub(crate) fn artifact_text_content(
 /// choice (and therefore the digest) is deterministic.
 fn transcript_content(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_id: i64,
 ) -> Result<String> {
     let mut tracks: Vec<(u8, i64, subtitles::SubtitleTrackMeta, String)> =
         database::list_entry_artifacts_by_role(conn, entry_id, subtitles::SUBTITLE_ARTIFACT_ROLE)?
             .into_iter()
             .filter(|artifact| {
-                SubtitleFormat::detect(
-                    &extension_of(&artifact.relpath),
+                subtitles::artifact_format(
+                    &artifact.relpath,
                     artifact.mime_type.as_deref().unwrap_or_default(),
+                    artifact.metadata_json.as_deref(),
                 )
                 .is_some()
             })
@@ -1180,7 +1177,10 @@ fn transcript_content(
     tracks.sort_by_key(|(rank, id, _, _)| (*rank, *id));
 
     for (_, _, meta, relpath) in tracks {
-        let raw = match std::fs::read_to_string(store_path.join(&relpath)) {
+        let raw = match reader
+            .materialize(&relpath)
+            .and_then(|blob| std::fs::read_to_string(blob.path()).map_err(Into::into))
+        {
             Ok(raw) => raw,
             Err(e) => {
                 eprintln!("warn: summary subtitle {relpath}: {e:#}");
@@ -1217,18 +1217,12 @@ fn matching_image_mime(extension: &str, mime_type: &str) -> bool {
 }
 
 /// Loads media artifacts in their insertion order and keeps only bounded,
-/// supported image files that resolve inside the archive store.
+/// supported image files materialized by the archive's blob reader.
 fn load_summary_image_candidates(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_id: i64,
 ) -> Result<Vec<SummaryImage>> {
-    let canonical_store = store_path.canonicalize().with_context(|| {
-        format!(
-            "failed to canonicalize store path: {}",
-            store_path.display()
-        )
-    })?;
     let mut stmt = conn.prepare(
         "SELECT b.sha256, b.mime_type, b.extension, b.byte_size, ea.relpath
          FROM entry_artifacts ea
@@ -1270,9 +1264,9 @@ fn load_summary_image_candidates(
             continue;
         }
 
-        let archive_file = match store_path.join(relpath).canonicalize() {
-            Ok(path) if path.starts_with(&canonical_store) => path,
-            _ => continue,
+        let archive_file = match reader.materialize(&relpath) {
+            Ok(blob) => std::sync::Arc::new(blob),
+            Err(_) => continue,
         };
         total_bytes += byte_size;
         images.push(SummaryImage {
@@ -1314,6 +1308,7 @@ fn summary_input_digest(
 
 pub fn build_summary_input(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     options: SummaryBuildOptions,
 ) -> Result<SummaryInput> {
@@ -1339,12 +1334,12 @@ pub fn build_summary_input(
         .and_then(|n| crate::entry_note::normalize(Some(n)).ok().flatten());
 
     let content = if source_kind == "youtube" && entity_kind == "video" {
-        transcript_content(&conn, &paths.store_path, entry_id)?
+        transcript_content(&conn, reader, entry_id)?
     } else {
-        match artifact_text_content(&conn, &paths.store_path, entry_id, &entity_kind) {
+        match artifact_text_content(&conn, reader, entry_id, &entity_kind) {
             Ok(text) => text,
             Err(e) if is_unsupported_summary_content_error(&e) => {
-                match transcript_content(&conn, &paths.store_path, entry_id) {
+                match transcript_content(&conn, reader, entry_id) {
                     Ok(transcript) => transcript,
                     Err(sub_err) if is_no_subtitles_error(&sub_err) => return Err(e),
                     Err(sub_err) => return Err(sub_err),
@@ -1361,7 +1356,7 @@ pub fn build_summary_input(
         content
     };
     let images = if options.include_images {
-        load_summary_image_candidates(&conn, &paths.store_path, entry_id)?
+        load_summary_image_candidates(&conn, reader, entry_id)?
     } else {
         Vec::new()
     };
@@ -1393,17 +1388,18 @@ pub fn build_summary_input(
 /// [`transcriber::TranscriptionUserMessage`].
 pub fn build_summary_input_with_subtitle_fetch(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     options: SummaryBuildOptions,
     cookie_rules: &[database::CookieRule],
     transcription: Option<&transcriber::TranscriptionRequest>,
 ) -> Result<SummaryInput> {
-    let outcome = subtitles::fetch_subtitles_for_entry(paths, entry_uid, cookie_rules)?;
+    let outcome = subtitles::fetch_subtitles_for_entry(paths, reader, entry_uid, cookie_rules)?;
     eprintln!(
         "info: summary {entry_uid}: subtitle fetch added {} artifact(s)",
         outcome.added
     );
-    let request = match build_summary_input(paths, entry_uid, options) {
+    let request = match build_summary_input(paths, reader, entry_uid, options) {
         Ok(input) => return Ok(input),
         Err(e) if is_no_subtitles_error(&e) => match transcription {
             Some(request) => request,
@@ -1414,8 +1410,7 @@ pub fn build_summary_input_with_subtitle_fetch(
                 let conn = database::open_or_initialize(&paths.archive_path)?;
                 let transcribable =
                     database::entry_source_info(&conn, entry_uid)?.is_some_and(|info| {
-                        transcriber::entry_is_transcribable(&conn, &paths.store_path, &info)
-                            .unwrap_or(false)
+                        transcriber::entry_is_transcribable(&conn, reader, &info).unwrap_or(false)
                     });
                 if transcribable {
                     request
@@ -1430,6 +1425,7 @@ pub fn build_summary_input_with_subtitle_fetch(
 
     transcriber::transcribe_entry(
         paths,
+        reader,
         entry_uid,
         request,
         &transcriber::TranscribeOptions {
@@ -1439,7 +1435,7 @@ pub fn build_summary_input_with_subtitle_fetch(
             on_started: None,
         },
     )?;
-    match build_summary_input(paths, entry_uid, options) {
+    match build_summary_input(paths, reader, entry_uid, options) {
         Err(e) if is_no_subtitles_error(&e) || is_unsupported_summary_content_error(&e) => Err(e
             .context(transcriber::TranscriptionUserMessage(
                 NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE.to_string(),
@@ -1570,6 +1566,7 @@ pub fn normalize_external_model(model: Option<&str>) -> Result<Option<String>> {
 /// hide a prior completed result while the new attempt is pending or running.
 pub fn summarize_entry(
     archive_paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     options: SummaryBuildOptions,
     provider: &dyn SummaryProvider,
@@ -1579,7 +1576,7 @@ pub fn summarize_entry(
     let entry_id = database::entry_id_for_uid(&conn, entry_uid)?
         .ok_or_else(|| anyhow!("entry not found: {entry_uid}"))?;
 
-    let input = build_summary_input(archive_paths, entry_uid, options)?;
+    let input = build_summary_input(archive_paths, reader, entry_uid, options)?;
     let summary_uid = database::upsert_pending_entry_summary(
         &conn,
         entry_id,
@@ -1675,7 +1672,9 @@ mod tests {
             sha256: "fixture-sha".into(),
             mime_type: "image/png".into(),
             byte_size: 4,
-            archive_file: image_file,
+            archive_file: std::sync::Arc::new(crate::blob_reader::MaterializedBlob::local(
+                image_file,
+            )),
         });
         (temp, request)
     }
@@ -1966,7 +1965,7 @@ mod tests {
         assert!(image_at < output_at);
         assert_eq!(
             args[image_at + 1],
-            request.images[0].archive_file.to_string_lossy()
+            request.images[0].archive_file.path().to_string_lossy()
         );
         assert_eq!(args.last().unwrap(), "-");
         // Without these codex refuses to run outside a trusted git repo, which
@@ -1989,7 +1988,7 @@ mod tests {
         assert!(image_at < output_at);
         assert_eq!(
             args[image_at + 1],
-            request.images[0].archive_file.to_string_lossy()
+            request.images[0].archive_file.path().to_string_lossy()
         );
         assert_eq!(args.last().unwrap(), "prompt");
         assert!(args.iter().any(|a| a == "--skip-git-repo-check"));
@@ -2259,14 +2258,17 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let path = paths.store_path.join(relpath);
-            std::fs::write(
-                &path,
-                serde_json::json!({
-                    "full_text": format!("https://t.co/{ordinal}"),
-                    "article": { "title": format!("Article {}", ordinal + 1), "plain_text": body }
-                })
-                .to_string(),
+            let json = serde_json::json!({
+                "full_text": format!("https://t.co/{ordinal}"),
+                "article": { "title": format!("Article {}", ordinal + 1), "plain_text": body }
+            })
+            .to_string();
+            let blob = crate::ingest::ingest_bytes(
+                &conn,
+                &paths.store_path,
+                json.as_bytes(),
+                Some("json"),
+                Some("application/json"),
             )
             .unwrap();
             database::add_entry_artifact(
@@ -2274,18 +2276,26 @@ mod tests {
                 &database::NewArtifact {
                     entry_id: entry.id,
                     artifact_role: "raw_tweet_json".to_string(),
-                    storage_area: "raw_tweets".to_string(),
-                    relpath: relpath.to_string(),
-                    blob_id: None,
-                    logical_path: None,
+                    storage_area: "raw".to_string(),
+                    relpath: blob.raw_relpath,
+                    blob_id: Some(blob.blob_id),
+                    logical_path: Some(relpath.to_string()),
                     metadata_json: None,
                 },
             )
             .unwrap();
         }
 
-        let input =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default()).unwrap();
+        let remote = tempfile::tempdir().unwrap();
+        std::fs::rename(paths.store_path.join("raw"), remote.path().join("raw")).unwrap();
+        let reader = crate::blob_reader::LocalBlobReader::new(remote.path());
+        let input = build_summary_input(
+            &paths,
+            &reader,
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert!(
             input
                 .request
@@ -2363,14 +2373,23 @@ mod tests {
         )
         .unwrap();
 
-        let no_artifact =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default())
-                .unwrap_err();
+        let no_artifact = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap_err();
         assert!(is_unsupported_summary_content_error(&no_artifact));
 
         add_summary_image_artifact(&paths, entry.id, 99, "primary_media", "mp4", "video/mp4", 1);
-        let video = build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default())
-            .unwrap_err();
+        let video = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap_err();
         assert!(is_unsupported_summary_content_error(&video));
 
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
@@ -2395,15 +2414,23 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let empty_text =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default())
-                .unwrap_err();
+        let empty_text = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap_err();
         assert!(is_unsupported_summary_content_error(&empty_text));
 
         std::fs::remove_file(paths.store_path.join(empty_relpath)).unwrap();
-        let read_error =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default())
-                .unwrap_err();
+        let read_error = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap_err();
         assert!(!is_unsupported_summary_content_error(&read_error));
         assert_eq!(
             UNSUPPORTED_SUMMARY_CONTENT_MESSAGE,
@@ -2536,8 +2563,13 @@ mod tests {
             "manual",
         );
 
-        let input =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
+        let input = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         let content = &input.request.content;
         assert!(
             content.starts_with("Transcript (en, manual subtitles):"),
@@ -2556,8 +2588,13 @@ mod tests {
         add_subtitle_artifact(&paths, entry_id, "empty.en.srt", "", "en", "manual");
         add_subtitle_artifact(&paths, entry_id, "auto.vtt", AUTO_EN_VTT, "", "auto");
 
-        let input =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
+        let input = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert!(
             input
                 .request
@@ -2570,9 +2607,14 @@ mod tests {
     fn youtube_summary_digest_changes_when_subtitles_added() {
         let (_temp, paths, entry_uid, entry_id) = youtube_summary_fixture();
         add_subtitle_artifact(&paths, entry_id, "auto.en.vtt", AUTO_EN_VTT, "en", "auto");
-        let sha1 = build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default())
-            .unwrap()
-            .input_sha256;
+        let sha1 = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap()
+        .input_sha256;
         add_subtitle_artifact(
             &paths,
             entry_id,
@@ -2581,17 +2623,27 @@ mod tests {
             "en",
             "manual",
         );
-        let sha2 = build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default())
-            .unwrap()
-            .input_sha256;
+        let sha2 = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap()
+        .input_sha256;
         assert_ne!(sha1, sha2);
     }
 
     #[test]
     fn youtube_summary_without_subtitles_is_no_subtitles_error() {
         let (_temp, paths, entry_uid, _entry_id) = youtube_summary_fixture();
-        let err =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap_err();
+        let err = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap_err();
         assert!(is_no_subtitles_error(&err));
         assert!(!is_unsupported_summary_content_error(&err));
     }
@@ -2599,8 +2651,13 @@ mod tests {
     #[test]
     fn non_youtube_video_without_transcript_is_unsupported() {
         let (_temp, paths, entry_uid, _entry_id) = video_summary_fixture("tiktok");
-        let err =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap_err();
+        let err = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap_err();
         assert!(is_unsupported_summary_content_error(&err));
         assert!(!is_no_subtitles_error(&err));
     }
@@ -2616,8 +2673,13 @@ mod tests {
             "en",
             "transcribed",
         );
-        let input =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
+        let input = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert!(
             input
                 .request
@@ -2703,6 +2765,7 @@ mod tests {
 
         let text_only = build_summary_input(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry.entry_uid,
             SummaryBuildOptions {
                 include_images: false,
@@ -2711,6 +2774,7 @@ mod tests {
         .unwrap();
         let visual = build_summary_input(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry.entry_uid,
             SummaryBuildOptions {
                 include_images: true,
@@ -2778,6 +2842,7 @@ mod tests {
 
         let visual = build_summary_input(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry.entry_uid,
             SummaryBuildOptions {
                 include_images: true,
@@ -2826,6 +2891,7 @@ mod tests {
         let (_temp, paths, entry) = summary_image_fixture();
         let record = summarize_entry(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry.entry_uid,
             SummaryBuildOptions::default(),
             &ResolvedModelProvider,
@@ -3036,6 +3102,7 @@ mod tests {
         let (request, calls) = fake_transcription(temp.path(), "whisper", "Whisper", None);
         let input = build_summary_input_with_subtitle_fetch(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry_uid,
             SummaryBuildOptions::default(),
             &[],
@@ -3057,6 +3124,7 @@ mod tests {
         let (_temp, paths, entry_uid, _entry_id) = youtube_offline_summary_fixture();
         let err = build_summary_input_with_subtitle_fetch(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry_uid,
             SummaryBuildOptions::default(),
             &[],
@@ -3076,6 +3144,7 @@ mod tests {
         let (request, calls) = fake_transcription(temp.path(), "whisper", "Whisper", None);
         let input = build_summary_input_with_subtitle_fetch(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry_uid,
             SummaryBuildOptions::default(),
             &[],
@@ -3099,6 +3168,7 @@ mod tests {
         let (request, _calls) = fake_transcription(temp.path(), "whisper", "Whisper", None);
         let transcribed = build_summary_input_with_subtitle_fetch(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry_uid,
             SummaryBuildOptions::default(),
             &[],
@@ -3106,8 +3176,13 @@ mod tests {
         )
         .unwrap();
         // A rebuild reuses the stored transcript: same digest, no second run.
-        let rebuilt =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
+        let rebuilt = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert_eq!(transcribed.input_sha256, rebuilt.input_sha256);
         // A better-ranked manual track replaces it and changes the digest.
         add_subtitle_artifact(
@@ -3118,8 +3193,13 @@ mod tests {
             "en",
             "manual",
         );
-        let manual =
-            build_summary_input(&paths, &entry_uid, SummaryBuildOptions::default()).unwrap();
+        let manual = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert_ne!(transcribed.input_sha256, manual.input_sha256);
     }
 
@@ -3162,6 +3242,7 @@ mod tests {
         );
         let err = build_summary_input_with_subtitle_fetch(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry_uid,
             SummaryBuildOptions::default(),
             &[],
@@ -3178,7 +3259,7 @@ mod tests {
             )
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let temp_dir = paths.store_path.join("temp");
+        let temp_dir = crate::spool::spool_path(&paths.store_path);
         assert!(
             std::fs::read_dir(&temp_dir).map_or(true, |rd| rd
                 .flatten()
@@ -3209,6 +3290,7 @@ mod tests {
         };
         let err = build_summary_input_with_subtitle_fetch(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &entry_uid,
             SummaryBuildOptions::default(),
             &[],
@@ -3387,24 +3469,44 @@ mod tests {
         )
         .unwrap();
 
-        let base =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default()).unwrap();
+        let base = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert_eq!(base.request.note, None);
 
         database::update_entry_note(&conn, &entry.entry_uid, Some("Why saved")).unwrap();
-        let with_note =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default()).unwrap();
+        let with_note = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert_eq!(with_note.request.note.as_deref(), Some("Why saved"));
         assert_ne!(with_note.input_sha256, base.input_sha256);
 
         database::update_entry_note(&conn, &entry.entry_uid, Some("Different reason")).unwrap();
-        let updated_note =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default()).unwrap();
+        let updated_note = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert_ne!(updated_note.input_sha256, with_note.input_sha256);
 
         database::update_entry_note(&conn, &entry.entry_uid, None).unwrap();
-        let cleared =
-            build_summary_input(&paths, &entry.entry_uid, SummaryBuildOptions::default()).unwrap();
+        let cleared = build_summary_input(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &entry.entry_uid,
+            SummaryBuildOptions::default(),
+        )
+        .unwrap();
         assert_eq!(cleared.input_sha256, base.input_sha256);
     }
 }

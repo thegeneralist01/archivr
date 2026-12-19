@@ -1,4 +1,7 @@
+import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
+
 export default function ImagePreview({ src, alt }) {
+  const storage = useMediaStorageError(src);
   return (
     <div
       className="preview-image-wrap"
@@ -12,19 +15,25 @@ export default function ImagePreview({ src, alt }) {
         overflow: 'hidden',
       }}
     >
-      <a href={src} target="_blank" rel="noreferrer noopener" style={{ display: 'contents' }}>
-        <img
-          src={src}
-          alt={alt || ''}
-          style={{
-            objectFit: 'contain',
-            maxHeight: '100%',
-            maxWidth: '100%',
-            display: 'block',
-            cursor: 'pointer',
-          }}
-        />
-      </a>
+      {storage.error ? (
+        <StorageOfflineNotice error={storage.error} onRetry={storage.retry} />
+      ) : (
+        <a href={src} target="_blank" rel="noreferrer noopener" style={{ display: 'contents' }}>
+          <img
+            key={storage.attempt}
+            src={src}
+            alt={alt || ''}
+            onError={storage.check}
+            style={{
+              objectFit: 'contain',
+              maxHeight: '100%',
+              maxWidth: '100%',
+              display: 'block',
+              cursor: 'pointer',
+            }}
+          />
+        </a>
+      )}
     </div>
   );
 }
