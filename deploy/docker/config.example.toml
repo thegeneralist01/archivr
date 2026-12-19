@@ -19,6 +19,13 @@ auth_db_path = "/data/archivr-auth.sqlite"
 # archive_path must point to the .archivr directory created by `archivr init`,
 # on the persistent data volume (/data by default).
 # Initialize each archive before starting the server (see Docker quickstart step 2).
+#
+# Per-archive local/remote policy, directory/SFTP/S3 backends, encryption and
+# backup settings live in <archive_path>/storage.toml, NOT this registry.
+# See docs/guide/storage.md. Keep credentials outside that file: use env:VAR,
+# file:/run/secrets/... (mounted read-only) or UI-managed auth_db: references.
+# Directory backend, spool and cache paths must exist inside the container;
+# persist unsynced local blobs and mount remote directories explicitly.
 
 [[archives]]
 id = "main"

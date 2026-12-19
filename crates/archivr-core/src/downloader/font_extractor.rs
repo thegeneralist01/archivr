@@ -2,9 +2,7 @@ use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use regex::Regex;
-use std::{fs, path::Path};
-
-use crate::hash::hash_bytes;
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct ExtractedFont {
@@ -23,8 +21,9 @@ pub struct ExtractedFont {
 /// to `/api/archives/{archive_id}/blobs/{sha256}`.
 ///
 /// Returns `(rewritten_html, Vec<ExtractedFont>)`. Each occurrence is reported
-/// individually; the caller deduplicates via `upsert_blob`.
+/// individually; ingestion deduplicates both files and blob metadata.
 pub fn extract_and_rewrite(
+    conn: &rusqlite::Connection,
     html: &str,
     store_path: &Path,
     archive_id: &str,
@@ -70,19 +69,21 @@ pub fn extract_and_rewrite(
             return caps[0].to_string();
         };
 
-        let sha256 = hash_bytes(&bytes);
-        let raw_relpath = font_raw_relpath(&sha256, ext);
-        let abs_path = store_path.join(&raw_relpath);
-
-        if !abs_path.exists() {
-            if let Some(parent) = abs_path.parent() {
-                let _ = fs::create_dir_all(parent);
+        let blob = match crate::ingest::ingest_bytes(
+            conn,
+            store_path,
+            &bytes,
+            ext.strip_prefix('.'),
+            Some(&mime),
+        ) {
+            Ok(blob) => blob,
+            Err(error) => {
+                eprintln!("warn: failed to ingest page font: {error:#}");
+                return caps[0].to_string();
             }
-            if fs::write(&abs_path, &bytes).is_err() {
-                return caps[0].to_string(); // write failed — leave as-is
-            }
-        }
-
+        };
+        let sha256 = blob.sha256;
+        let raw_relpath = blob.raw_relpath;
         fonts.push(ExtractedFont {
             sha256: sha256.clone(),
             ext: ext.to_string(),
@@ -94,13 +95,6 @@ pub fn extract_and_rewrite(
     });
 
     Ok((rewritten.into_owned(), fonts))
-}
-
-fn font_raw_relpath(sha256: &str, ext: &str) -> String {
-    let mut chars = sha256.chars();
-    let a = chars.next().unwrap_or('0');
-    let b = chars.next().unwrap_or('0');
-    format!("raw/{a}/{b}/{sha256}{ext}")
 }
 
 fn mime_to_ext(mime: &str) -> Option<&'static str> {
@@ -134,6 +128,7 @@ fn sniff_font_ext(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn html_with_woff2_font() -> String {
         let font_b64 = B64.encode(b"WOFF2FAKEDATA");
@@ -150,7 +145,13 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("raw")).unwrap();
 
         let html = html_with_woff2_font();
-        let (rewritten, fonts) = extract_and_rewrite(&html, tmp.path(), "myarchive").unwrap();
+        let (rewritten, fonts) = extract_and_rewrite(
+            &crate::database::test_connection(),
+            &html,
+            tmp.path(),
+            "myarchive",
+        )
+        .unwrap();
 
         assert_eq!(fonts.len(), 1, "should extract one font");
         let font = &fonts[0];
@@ -173,7 +174,13 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("raw")).unwrap();
 
         let html = html_with_woff2_font();
-        let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "myarchive").unwrap();
+        let (_, fonts) = extract_and_rewrite(
+            &crate::database::test_connection(),
+            &html,
+            tmp.path(),
+            "myarchive",
+        )
+        .unwrap();
 
         let font = &fonts[0];
         let raw_path = tmp.path().join(&font.raw_relpath);
@@ -194,7 +201,9 @@ mod tests {
              @font-face{{font-family:B;src:url(data:font/woff2;base64,{font_b64})}}\
              </style>"
         );
-        let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+        let (_, fonts) =
+            extract_and_rewrite(&crate::database::test_connection(), &html, tmp.path(), "x")
+                .unwrap();
         assert_eq!(fonts.len(), 2);
         assert_eq!(fonts[0].sha256, fonts[1].sha256);
         let raw_path = tmp.path().join(&fonts[0].raw_relpath);
@@ -207,7 +216,9 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("raw")).unwrap();
 
         let html = "<style>body { color: red; }</style><p>no fonts</p>";
-        let (rewritten, fonts) = extract_and_rewrite(html, tmp.path(), "x").unwrap();
+        let (rewritten, fonts) =
+            extract_and_rewrite(&crate::database::test_connection(), html, tmp.path(), "x")
+                .unwrap();
         assert_eq!(fonts.len(), 0);
         assert_eq!(rewritten, html);
     }
@@ -222,7 +233,9 @@ mod tests {
             format!("url( 'data:application/x-font-woff;base64,{data}' )"),
         ] {
             let html = format!("<style>@font-face{{src:{value}}}</style><p>{data}</p>");
-            let (rewritten, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+            let (rewritten, fonts) =
+                extract_and_rewrite(&crate::database::test_connection(), &html, tmp.path(), "x")
+                    .unwrap();
             assert_eq!(fonts[0].ext, ".woff");
             assert!(rewritten.contains(&format!(
                 "src:url(/api/archives/x/blobs/{})",
@@ -244,7 +257,9 @@ mod tests {
             ("application/x-font-otf", ".otf"),
         ] {
             let html = format!("<style>@font-face{{src:url(data:{mime};base64,{data})}}</style>");
-            let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+            let (_, fonts) =
+                extract_and_rewrite(&crate::database::test_connection(), &html, tmp.path(), "x")
+                    .unwrap();
             assert_eq!(fonts[0].ext, ext);
         }
     }
@@ -256,7 +271,9 @@ mod tests {
         let html = format!(
             "<style>@font-face{{src:url(data:application/vnd.ms-fontobject;base64,{data})}}</style>"
         );
-        let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+        let (_, fonts) =
+            extract_and_rewrite(&crate::database::test_connection(), &html, tmp.path(), "x")
+                .unwrap();
         assert_eq!(fonts[0].ext, ".eot");
         assert_eq!(
             fs::read(tmp.path().join(&fonts[0].raw_relpath)).unwrap(),
@@ -282,7 +299,13 @@ mod tests {
                 let data = B64.encode(bytes);
                 let html =
                     format!("<style>@font-face{{src:url(data:{mime};base64,{data})}}</style>");
-                let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+                let (_, fonts) = extract_and_rewrite(
+                    &crate::database::test_connection(),
+                    &html,
+                    tmp.path(),
+                    "x",
+                )
+                .unwrap();
                 assert_eq!(fonts[0].ext, ext);
             }
         }
@@ -295,14 +318,22 @@ mod tests {
         let html = format!(
             "<style>.x{{background:url( 'data:application/octet-stream;base64,{data}' )}}</style>"
         );
-        let (rewritten, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+        let (rewritten, fonts) =
+            extract_and_rewrite(&crate::database::test_connection(), &html, tmp.path(), "x")
+                .unwrap();
         assert!(fonts.is_empty());
         assert_eq!(rewritten, html);
         let standalone = format!(
             "<a href=\"data:font/woff2;base64,{}\">font</a>",
             B64.encode(b"wOF2font")
         );
-        let (rewritten, fonts) = extract_and_rewrite(&standalone, tmp.path(), "x").unwrap();
+        let (rewritten, fonts) = extract_and_rewrite(
+            &crate::database::test_connection(),
+            &standalone,
+            tmp.path(),
+            "x",
+        )
+        .unwrap();
         assert!(fonts.is_empty());
         assert_eq!(rewritten, standalone);
     }
@@ -314,7 +345,9 @@ mod tests {
 
         let font_b64 = B64.encode(b"TTFDATA");
         let html = format!("<style>@font-face{{src:url(data:font/ttf;base64,{font_b64})}}</style>");
-        let (_, fonts) = extract_and_rewrite(&html, tmp.path(), "x").unwrap();
+        let (_, fonts) =
+            extract_and_rewrite(&crate::database::test_connection(), &html, tmp.path(), "x")
+                .unwrap();
         assert_eq!(fonts[0].ext, ".ttf");
     }
 }

@@ -171,6 +171,7 @@ pub(crate) trait CrawlFetcher {
 }
 
 struct LiveFetcher<'a> {
+    conn: &'a rusqlite::Connection,
     store_path: &'a Path,
     archive_id: Option<&'a str>,
     config: &'a CaptureConfig,
@@ -187,6 +188,7 @@ impl CrawlFetcher for LiveFetcher<'_> {
 
     fn stage_page(&mut self, timestamp: &str, fetch: WebPageFetch<'_>) -> Result<StagedWebPage> {
         capture::stage_web_page(
+            self.conn,
             self.store_path,
             self.archive_id,
             timestamp,
@@ -231,6 +233,7 @@ pub(crate) fn perform_crawl(
     options: &CrawlOptions,
 ) -> Result<CaptureResult> {
     let mut fetcher = LiveFetcher {
+        conn,
         store_path: &archive_paths.store_path,
         archive_id,
         config,
@@ -466,7 +469,7 @@ impl Crawl<'_> {
         self.attempted += 1;
         let item = self.new_item(url.as_str(), final_url.as_str(), "file");
         let timestamp = capture::new_capture_timestamp();
-        let temp_dir = self.store_path.join("temp").join(&timestamp);
+        let temp_dir = crate::spool::spool_path(self.store_path).join(&timestamp);
         let staged = self
             .fetcher
             .stage_file(final_url.as_str(), cookies, &timestamp, max_bytes);
@@ -476,9 +479,7 @@ impl Crawl<'_> {
                 .ok_or_else(|| anyhow::anyhow!("no run item"))?;
             let temp_file = temp_dir.join(format!("{timestamp}{ext}"));
             let byte_size = std::fs::metadata(&temp_file)?.len() as i64;
-            if !capture::hash_exists(&hash, &ext, self.store_path)? {
-                capture::move_temp_to_raw(&temp_file, &hash, self.store_path)?;
-            }
+            capture::move_temp_to_raw(self.conn, &temp_file, &hash, self.store_path)?;
             let _ = std::fs::remove_dir_all(&temp_dir);
             let entry = capture::record_media_entry_with_metadata(
                 self.conn,
@@ -721,14 +722,13 @@ pub(crate) fn crawl_with(
                 display_metadata_json: None,
             },
         )?;
-        capture::create_structured_root(store_path, &container)?;
         database::complete_archive_run_item(conn, container_item.id, container.id)?;
         Ok(container)
     })();
     let container = match container {
         Ok(c) => c,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(store_path.join("temp").join(&timestamp));
+            let _ = std::fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
             return fail(&format!("Failed to record crawl: {e:#}"));
         }
     };
@@ -794,7 +794,7 @@ pub(crate) fn crawl_with(
             &format!("Failed to record web page: {e:#}"),
         ),
         None => {
-            let _ = std::fs::remove_dir_all(store_path.join("temp").join(&timestamp));
+            let _ = std::fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
             crawl.progress.failed += 1;
         }
     }
@@ -974,7 +974,7 @@ mod tests {
             let Some(Res::Page(links)) = res else {
                 bail!("browser failed");
             };
-            let dir = self.store_path.join("temp").join(timestamp);
+            let dir = crate::spool::spool_path(&self.store_path).join(timestamp);
             std::fs::create_dir_all(&dir)?;
             let html = format!("<title>{final_url}</title>");
             let temp_html = dir.join(format!("{timestamp}.html"));
@@ -1012,7 +1012,7 @@ mod tests {
             if max_bytes.is_some_and(|max| bytes as u64 > max) {
                 bail!("file exceeds the crawl limit");
             }
-            let dir = self.store_path.join("temp").join(timestamp);
+            let dir = crate::spool::spool_path(&self.store_path).join(timestamp);
             std::fs::create_dir_all(&dir)?;
             let body = format!("{url}{}", "x".repeat(bytes));
             std::fs::write(dir.join(format!("{timestamp}.pdf")), &body)?;

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
 
 // undefined means an untrusted or unrelated message; null means back at the start.
 export function pageNavigation(event, frameWindow, src, location) {
@@ -39,6 +40,20 @@ export default function IframePreview({ src, type, title, originalUrl }) {
   const [scriptsEnabled, setScriptsEnabled] = useState(true);
   const iframeRef = useRef(null);
   const frameSrc = type === 'page' ? pageScriptsUrl(src, scriptsEnabled) : src;
+  // An iframe "loads" even when the server answered 503, so the first load of
+  // each frame asks whether the document sits on an offline storage backend.
+  const storage = useMediaStorageError(frameSrc);
+  const checkedFrameRef = useRef(null);
+  const frameId = `${frameSrc}:${frameKey}`;
+  function handleFrameLoad() {
+    if (checkedFrameRef.current === frameId) return;
+    checkedFrameRef.current = frameId;
+    storage.check();
+  }
+  function retryFrame() {
+    storage.retry();
+    setFrameKey(key => key + 1);
+  }
   useEffect(() => { setNav(null); }, [src, type]);
   useEffect(() => {
     if (type !== 'page') return;
@@ -133,18 +148,23 @@ export default function IframePreview({ src, type, title, originalUrl }) {
           </a>
         </div>
       </div>
-      <iframe
-        key={`${frameSrc}:${frameKey}`}
-        ref={iframeRef}
-        src={frameSrc}
-        sandbox={type === 'page'
-          ? 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-forms allow-downloads'
-          : 'allow-same-origin allow-popups'}
-        allow={type === 'page' ? 'clipboard-write; autoplay' : "autoplay 'none'"}
-        referrerPolicy="no-referrer"
-        style={{ flex: 1, border: 'none', width: '100%', minHeight: 0 }}
-        title={displayTitle || (type === 'pdf' ? 'PDF preview' : 'Page preview')}
-      />
+      {storage.error ? (
+        <StorageOfflineNotice error={storage.error} onRetry={retryFrame} />
+      ) : (
+        <iframe
+          key={frameId}
+          ref={iframeRef}
+          onLoad={handleFrameLoad}
+          src={frameSrc}
+          sandbox={type === 'page'
+            ? 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-forms allow-downloads'
+            : 'allow-same-origin allow-popups'}
+          allow={type === 'page' ? 'clipboard-write; autoplay' : "autoplay 'none'"}
+          referrerPolicy="no-referrer"
+          style={{ flex: 1, border: 'none', width: '100%', minHeight: 0 }}
+          title={displayTitle || (type === 'pdf' ? 'PDF preview' : 'Page preview')}
+        />
+      )}
     </div>
   );
 }

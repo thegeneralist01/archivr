@@ -92,6 +92,7 @@ pub struct AppState {
     pub login_attempts: Arc<Mutex<HashMap<IpAddr, VecDeque<Instant>>>>,
     pub media_tokens: Arc<Mutex<HashMap<String, MediaToken>>>,
     pub view_tokens: Arc<Mutex<HashMap<String, ViewToken>>>,
+    pub(crate) storage: Arc<crate::storage_hub::StorageHub>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -476,6 +477,7 @@ pub fn app_with_state(state: AppState) -> Router {
         .merge(crate::jobs::routes())
         .merge(crate::exports::routes())
         .merge(crate::effective_config::routes())
+        .merge(crate::storage_routes::routes())
         .fallback_service(
             ServeDir::new(&static_dir)
                 .not_found_service(ServeFile::new(static_dir.join("index.html"))),
@@ -496,9 +498,21 @@ pub fn app_with_state(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Build the Axum router, constructing `AppState` from the given registry and auth DB path.
+/// Test router with its own storage hub (production builds the hub in `main` and shares it with the
+/// background coordinators).
+#[cfg(test)]
 pub fn app(registry: ServerRegistry, auth_db_path: std::path::PathBuf) -> Router {
+    let hub = crate::storage_hub::StorageHub::new(&registry, Arc::new(auth_db_path.clone()));
+    app_with_hub(registry, auth_db_path, hub)
+}
+
+pub fn app_with_hub(
+    registry: ServerRegistry,
+    auth_db_path: std::path::PathBuf,
+    storage: Arc<crate::storage_hub::StorageHub>,
+) -> Router {
     let state = AppState {
+        storage,
         registry: Arc::new(registry),
         auth_db_path: Arc::new(auth_db_path),
         login_attempts: Arc::new(Mutex::new(HashMap::new())),
@@ -790,6 +804,11 @@ async fn request_entry_summary_handler(
     // 2. Preflight extraction and SQLite cache/attempt work are synchronous
     // core operations, so keep them off the Axum runtime. This also means the
     // input claimed here is passed directly to the provider worker below.
+    let reader = std::sync::Arc::new(
+        archivr_storage::resolver::StorageBlobReader::new(state.storage.manager(&archive_id)?)
+            .map_err(anyhow::Error::from)?,
+    );
+    let preflight_reader = reader.clone();
     let preflight_paths = archive_paths.clone();
     let preflight_uid = entry_uid.clone();
     let provider_kind = provider.kind().to_string();
@@ -814,6 +833,7 @@ async fn request_entry_summary_handler(
         // extraction, whose own missing-entry error includes the uid.
         let input = match summarizer::build_summary_input(
             &preflight_paths,
+            preflight_reader.as_ref(),
             &preflight_uid,
             summary_options,
         ) {
@@ -838,7 +858,7 @@ async fn request_entry_summary_handler(
                         |info| {
                             archivr_core::transcriber::entry_is_transcribable(
                                 &conn,
-                                &preflight_paths.store_path,
+                                preflight_reader.as_ref(),
                                 &info,
                             )
                             .unwrap_or(false)
@@ -922,6 +942,7 @@ async fn request_entry_summary_handler(
                     };
                     let input = summarizer::build_summary_input_with_subtitle_fetch(
                         &archive_paths,
+                        reader.as_ref(),
                         &entry_uid_bg,
                         summary_options,
                         &cookie_rules,
@@ -1105,7 +1126,6 @@ async fn entry_transcription_handler(
     Path((archive_id, entry_uid)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let paths = archive::read_archive_paths(&mounted.archive_path).map_err(ApiError::from)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     let is_guest = matches!(auth_user, AuthUser::Guest);
     if is_guest && !database::is_entry_publicly_accessible(&conn, &entry_uid)? {
@@ -1122,10 +1142,19 @@ async fn entry_transcription_handler(
             "tracks": tracks,
         })));
     }
-    let transcribable =
-        archivr_core::transcriber::entry_is_transcribable(&conn, &paths.store_path, &info)?;
-    let transcription = database::latest_completed_entry_transcription(&conn, info.entry_id)?;
-    let attempt = database::latest_entry_transcription_attempt(&conn, info.entry_id)?;
+    let reader =
+        archivr_storage::resolver::StorageBlobReader::new(state.storage.manager(&archive_id)?)
+            .map_err(anyhow::Error::from)?;
+    let entry_id = info.entry_id;
+    let (conn, transcribable) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let transcribable =
+            archivr_core::transcriber::entry_is_transcribable(&conn, &reader, &info)?;
+        Ok((conn, transcribable))
+    })
+    .await
+    .map_err(|e| ApiError::internal(&format!("transcription preflight failed: {e}")))??;
+    let transcription = database::latest_completed_entry_transcription(&conn, entry_id)?;
+    let attempt = database::latest_entry_transcription_attempt(&conn, entry_id)?;
     Ok(Json(serde_json::json!({
         "entry_uid": entry_uid,
         "transcribable": transcribable,
@@ -1173,6 +1202,11 @@ async fn request_entry_transcription_handler(
         Accepted(String),
     }
 
+    let reader = std::sync::Arc::new(
+        archivr_storage::resolver::StorageBlobReader::new(state.storage.manager(&archive_id)?)
+            .map_err(anyhow::Error::from)?,
+    );
+    let preflight_reader = reader.clone();
     let preflight_paths = archive_paths.clone();
     let preflight_uid = entry_uid.clone();
     let preflight_lang = language.clone();
@@ -1193,7 +1227,7 @@ async fn request_entry_transcription_handler(
         };
         if !archivr_core::transcriber::entry_is_transcribable(
             &conn,
-            &preflight_paths.store_path,
+            preflight_reader.as_ref(),
             &info,
         )? {
             return Ok(Preflight::NotTranscribable);
@@ -1267,6 +1301,7 @@ async fn request_entry_transcription_handler(
             };
             archivr_core::transcriber::transcribe_entry(
                 &archive_paths,
+                reader.as_ref(),
                 &entry_uid_bg,
                 &request,
                 &archivr_core::transcriber::TranscribeOptions {
@@ -1447,7 +1482,19 @@ async fn serve_artifact(
         .artifacts
         .get(artifact_index)
         .ok_or(ApiError::not_found("artifact index out of range"))?;
-    let file_path = archive::resolve_artifact_path(&paths.store_path, artifact)?;
+    let blob = database::placement::blob_row_for_artifact_relpath(&conn, &artifact.relpath)?;
+    let resolver = state.storage.resolver(&archive_id)?;
+    let legacy_path = if blob.is_none() {
+        Some(archive::resolve_artifact_path(&paths.store_path, artifact)?)
+    } else {
+        None
+    };
+    let byte_size = blob.as_ref().map(|b| b.byte_size as u64).or_else(|| {
+        legacy_path
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|m| m.len())
+    });
     // Only browser navigations (a tab or a frame) get page mode; API clients such as the
     // MCP server read the stored bytes (with Range support) under the static policy.
     let is_navigation = req
@@ -1460,8 +1507,27 @@ async fn serve_artifact(
         && detail.summary.entity_kind == "page"
         && artifact.artifact_role == "primary_media"
         && (artifact.relpath.ends_with(".html") || artifact.relpath.ends_with(".htm"))
-        && std::fs::metadata(&file_path).is_ok_and(|m| m.len() <= PAGE_REWRITE_MAX_BYTES)
+        && byte_size.is_some_and(|size| size <= PAGE_REWRITE_MAX_BYTES)
     {
+        let materialized = if let Some(blob) = &blob {
+            match resolver.materialize_with_context(blob).await {
+                Ok(guard) => guard,
+                Err(failure) => {
+                    return Ok(with_token_cors(
+                        crate::storage_hub::read_error_response(
+                            failure.error,
+                            resolver.manager(),
+                            failure.backend_id.as_deref(),
+                        ),
+                        token_authenticated,
+                    ));
+                }
+            }
+        } else {
+            archivr_core::blob_reader::MaterializedBlob::local(
+                legacy_path.clone().expect("legacy artifact path"),
+            )
+        };
         let context = archive::crawl_page_context(&conn, &entry_uid)?;
         let scope_entry_uid = context
             .as_ref()
@@ -1506,10 +1572,9 @@ async fn serve_artifact(
             .original_url
             .clone()
             .or_else(|| page_url.clone());
-        let path = file_path.clone();
         let rewrite_archive_id = archive_id.clone();
         let rewritten = tokio::task::spawn_blocking(move || {
-            let html = std::fs::read_to_string(&path).ok()?;
+            let html = std::fs::read_to_string(materialized.path()).ok()?;
             let opts = archivr_core::page_view::ViewRewrite {
                 page_url: page_url.as_deref(),
                 original_url: original_url.as_deref(),
@@ -1552,12 +1617,19 @@ async fn serve_artifact(
             return Ok(with_token_cors(response, token_authenticated));
         }
     }
-    let mut response = ServeFile::new(&file_path)
-        .oneshot(req)
-        .await
-        .unwrap()
-        .into_response();
-    if artifact.artifact_role == "subtitle" && artifact.relpath.ends_with(".vtt") {
+    let mut response = if let Some(blob) = &blob {
+        crate::storage_hub::serve_stored_blob(resolver, blob, req).await
+    } else {
+        ServeFile::new(legacy_path.expect("legacy artifact path"))
+            .oneshot(req)
+            .await
+            .unwrap()
+            .into_response()
+    };
+    if response.status().is_success()
+        && artifact.artifact_role == "subtitle"
+        && artifact.relpath.ends_with(".vtt")
+    {
         response.headers_mut().insert(
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderValue::from_static("text/vtt; charset=utf-8"),
@@ -1722,6 +1794,16 @@ async fn serve_entry_favicon(
         .iter()
         .find(|a| a.artifact_role == "favicon")
         .ok_or(ApiError::not_found("no favicon for this entry"))?;
+    if let Some(blob) =
+        database::placement::blob_row_for_artifact_relpath(&conn, &artifact.relpath)?
+    {
+        return Ok(crate::storage_hub::serve_stored_blob(
+            state.storage.resolver(&archive_id)?,
+            &blob,
+            req,
+        )
+        .await);
+    }
     let file_path = archive::resolve_artifact_path(&paths.store_path, artifact)?;
     Ok(ServeFile::new(&file_path)
         .oneshot(req)
@@ -1738,7 +1820,6 @@ async fn serve_blob(
     req: Request,
 ) -> Result<Response, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let paths = archive::read_archive_paths(&mounted.archive_path)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     let token = lookup_view_token(&state, params.vt.as_deref(), &archive_id);
     let token_valid = if let Some(token) = token {
@@ -1756,24 +1837,11 @@ async fn serve_blob(
             return Err(ApiError::not_found("blob not found"));
         }
     }
-    let blob = database::get_blob_by_sha256(&conn, &sha256)?
+    let blob = database::placement::blob_row_by_sha256(&conn, &sha256)?
         .ok_or(ApiError::not_found("blob not found"))?;
-    let file_path = paths.store_path.join(&blob.raw_relpath);
-    let canonical_file = file_path
-        .canonicalize()
-        .map_err(|_| ApiError::not_found("blob file not found"))?;
-    let canonical_store = paths
-        .store_path
-        .canonicalize()
-        .map_err(|_| ApiError::internal("invalid store path"))?;
-    if !canonical_file.starts_with(&canonical_store) {
-        return Err(ApiError::not_found("blob not found"));
-    }
-    let mut response = ServeFile::new(&canonical_file)
-        .oneshot(req)
-        .await
-        .unwrap()
-        .into_response();
+    let mut response =
+        crate::storage_hub::serve_stored_blob(state.storage.resolver(&archive_id)?, &blob, req)
+            .await;
     // A blob may itself contain HTML. Direct navigation must never grant it
     // an authenticated same-origin execution context.
     response.headers_mut().insert(
@@ -2221,9 +2289,12 @@ async fn generate_thread_title_handler(
         Some(&openai_overrides),
     )
     .map_err(|e| ApiError::bad_request(&format!("{e:#}")))?;
+    let reader =
+        archivr_storage::resolver::StorageBlobReader::new(state.storage.manager(&archive_id)?)
+            .map_err(anyhow::Error::from)?;
     let uid = entry_uid.clone();
     let title = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
-        let input = thread_title::load_thread_title_input(&paths, &uid)
+        let input = thread_title::load_thread_title_input(&paths, &reader, &uid)
             .map_err(|e| thread_title_load_error(&uid, e))?
             .ok_or_else(|| ApiError::not_found("entry not found"))?;
         let title = thread_title::generate_thread_title(&cfg, &input).map_err(|e| {
@@ -2515,6 +2586,7 @@ async fn capture_handler(
     let archive_paths =
         archive::read_archive_paths(&mounted.archive_path).map_err(ApiError::from)?;
 
+    ensure_storage_space(&state, &archive_id, &archive_paths).await?;
     let locator = body.locator.trim().to_string();
     // A file:// locator is accepted only for a file staged by upload_handler under
     // temp/uploads/ (it is also tracked for cleanup). Anything else would let an API
@@ -2532,7 +2604,7 @@ async fn capture_handler(
     }
     let staged_upload_path: Option<std::path::PathBuf> = if locator.starts_with("file://") {
         let file_path = std::path::PathBuf::from(locator.trim_start_matches("file://"));
-        let staging_dir = archive_paths.store_path.join("temp").join("uploads");
+        let staging_dir = archive_paths.spool_path.join("uploads");
         match (file_path.canonicalize(), staging_dir.canonicalize()) {
             (Ok(canonical_file), Ok(canonical_staging))
                 if canonical_file.starts_with(&canonical_staging) =>
@@ -2630,10 +2702,14 @@ async fn capture_handler(
     };
 
     // Spawn background capture.
+    let reader =
+        archivr_storage::resolver::StorageBlobReader::new(state.storage.manager(&archive_id)?)
+            .map_err(anyhow::Error::from)?;
     let quality = body.quality.clone();
     let archive_path = mounted.archive_path.clone();
     let job_uid_bg = job_uid.clone();
     let archive_id_bg = archive_id.clone();
+    let storage_coordinator = state.storage.coordinator(&archive_id);
     tokio::task::spawn_blocking(move || {
         let conn = match database::open_or_initialize(&archive_path) {
             Ok(c) => c,
@@ -2646,6 +2722,7 @@ async fn capture_handler(
         match catch_job_panic("capture job", &job_uid_bg, || {
             capture::perform_capture(
                 &archive_paths,
+                &reader,
                 &locator,
                 Some(&archive_id_bg),
                 quality.as_deref(),
@@ -2660,6 +2737,7 @@ async fn capture_handler(
                     && let Err(e) = catch_job_panic("auto thread title", &job_uid_bg, || {
                         thread_title::auto_title_run_threads(
                             &archive_paths,
+                            &reader,
                             &result.run_uid,
                             providers,
                         )
@@ -2701,6 +2779,9 @@ async fn capture_handler(
                     None,
                 )
                 .ok();
+                if let Some(coordinator) = &storage_coordinator {
+                    coordinator.wake();
+                }
                 // Clean up staged upload file — content is now in the raw store.
                 // `staged` is already the canonicalized path (safe to remove_file directly).
                 // Also attempt to remove the now-empty UUID parent dir; fails silently if
@@ -2768,6 +2849,7 @@ async fn capture_text_handler(
     let archive_paths =
         archive::read_archive_paths(&mounted.archive_path).map_err(ApiError::from)?;
 
+    ensure_storage_space(&state, &archive_id, &archive_paths).await?;
     // Create job record in the archive DB.
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     let created_by = jobs::caller_user_uid(&state, &auth_user)?;
@@ -2784,6 +2866,7 @@ async fn capture_text_handler(
     let job_uid_bg = job_uid.clone();
     let archive_path = mounted.archive_path.clone();
     let archive_id_bg = archive_id.clone();
+    let storage_coordinator = state.storage.coordinator(&archive_id);
 
     tokio::task::spawn_blocking(move || {
         let conn = match database::open_or_initialize(&archive_path) {
@@ -2821,6 +2904,9 @@ async fn capture_text_handler(
                     None,
                 )
                 .ok();
+                if let Some(coordinator) = &storage_coordinator {
+                    coordinator.wake();
+                }
             }
             Err(e) => {
                 database::fail_capture_job_and_run(&conn, &job_uid_bg, &format!("{e:#}")).ok();
@@ -2834,6 +2920,45 @@ async fn capture_text_handler(
     ))
 }
 
+/// On disk pressure, synchronously reclaim only verified, policy-eligible local replicas.
+async fn ensure_storage_space(
+    state: &AppState,
+    archive_id: &str,
+    paths: &archive::ArchivePaths,
+) -> Result<(), ApiError> {
+    let manager = state.storage.manager(archive_id)?;
+    if manager.configured()
+        && archivr_core::ingest::disk_space(&paths.store_path)?
+            .is_some_and(|disk| disk.free < manager.config().local.min_free_disk_bytes)
+    {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            archivr_storage::workers::evict_local(manager, false, None),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => eprintln!("warn: disk-pressure eviction: {error}"),
+            Err(_) => eprintln!("warn: disk-pressure eviction exceeded 30 seconds"),
+        }
+    }
+    archivr_core::ingest::check_min_free_space(&paths.archive_path, &paths.store_path).map_err(
+        |error| {
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::StorageFull)
+            {
+                ApiError {
+                    status: StatusCode::INSUFFICIENT_STORAGE,
+                    message: error.to_string(),
+                }
+            } else {
+                ApiError::from(error)
+            }
+        },
+    )
+}
+
 async fn upload_handler(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -2845,9 +2970,11 @@ async fn upload_handler(
     let archive_paths =
         archive::read_archive_paths(&mounted.archive_path).map_err(ApiError::from)?;
 
+    ensure_storage_space(&state, &archive_id, &archive_paths).await?;
+
     // Stage under temp/uploads/<uuid>/<safe_name> so Source::Local derives the
     // entry title from Path::file_name() of the locator rather than the uuid.
-    let staging_base = archive_paths.store_path.join("temp").join("uploads");
+    let staging_base = archive_paths.spool_path.join("uploads");
 
     while let Some(mut field) = multipart
         .next_field()
@@ -2927,6 +3054,9 @@ async fn upload_handler(
             .map(|m| m.len() as i64)
             .unwrap_or(0);
 
+        if let Some(coordinator) = state.storage.coordinator(&archive_id) {
+            coordinator.wake();
+        }
         let locator = format!("file://{}", staged_path.display());
         return Ok((
             StatusCode::OK,
@@ -2964,7 +3094,7 @@ async fn delete_upload_handler(
         return Err(ApiError::bad_request("locator must be a file:// URI"));
     }
     let file_path = std::path::PathBuf::from(body.locator.trim_start_matches("file://"));
-    let staging_dir = archive_paths.store_path.join("temp").join("uploads");
+    let staging_dir = archive_paths.spool_path.join("uploads");
 
     // Canonicalize both sides before the prefix check (path-traversal guard).
     let (canonical_file, canonical_staging) =
@@ -3046,8 +3176,12 @@ async fn rearchive_handler(
         note: None,
     };
 
+    let reader =
+        archivr_storage::resolver::StorageBlobReader::new(state.storage.manager(&archive_id)?)
+            .map_err(anyhow::Error::from)?;
     let job_uid_bg = job_uid.clone();
     let archive_path = mounted.archive_path.clone();
+    let storage_coordinator = state.storage.coordinator(&archive_id);
     tokio::task::spawn_blocking(move || {
         let conn = match database::open_or_initialize(&archive_path) {
             Ok(c) => c,
@@ -3058,7 +3192,7 @@ async fn rearchive_handler(
         };
         database::update_capture_job_status(&conn, &job_uid_bg, "running", None, None, None).ok();
         match catch_job_panic("rearchive job", &job_uid_bg, || {
-            capture::perform_rearchive(&archive_paths, &entry_uid, &capture_config)
+            capture::perform_rearchive(&archive_paths, &reader, &entry_uid, &capture_config)
         }) {
             Ok(result) => {
                 if result.status == "completed" {
@@ -3071,6 +3205,9 @@ async fn rearchive_handler(
                         None,
                     )
                     .ok();
+                    if let Some(coordinator) = &storage_coordinator {
+                        coordinator.wake();
+                    }
                 } else {
                     // "not_a_tweet" or "scraper_failed" — surface as a job failure
                     // so the client sees a meaningful error message.
@@ -3970,159 +4107,124 @@ struct BlobCleanupScanResponse {
     orphaned_blob_rows: usize,
     deletable_files: usize,
     total_bytes: u64,
+    grace_seconds: u64,
+    pending_remote_deletions: usize,
 }
 
-/// GET /api/archives/:archive_id/blob-cleanup
-/// Returns stats on orphaned blob DB rows and unreferenced raw files.
-/// Returns 409 if any capture job is pending or running.
+#[derive(serde::Deserialize, Default)]
+struct BlobCleanupQuery {
+    grace_seconds: Option<u64>,
+    include_remote: Option<bool>,
+}
+
+fn cleanup_cutoff(query: &BlobCleanupQuery) -> Result<(u64, String), ApiError> {
+    let grace = query.grace_seconds.unwrap_or(900);
+    if grace < 60 || grace > i64::MAX as u64 {
+        return Err(ApiError::bad_request("grace_seconds must be at least 60"));
+    }
+    let duration = chrono::Duration::try_seconds(grace as i64)
+        .ok_or_else(|| ApiError::bad_request("grace_seconds is too large"))?;
+    let cutoff = chrono::Utc::now()
+        .checked_sub_signed(duration)
+        .ok_or_else(|| ApiError::bad_request("grace_seconds is too large"))?;
+    Ok((
+        grace,
+        cutoff.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    ))
+}
+
+fn ensure_cleanup_idle(conn: &rusqlite::Connection) -> Result<(), ApiError> {
+    if database::has_active_capture_jobs(conn)? || database::has_pending_subtitle_fetches(conn)? {
+        return Err(ApiError::conflict(
+            "captures or subtitle fetches are in progress; wait for them to finish",
+        ));
+    }
+    Ok(())
+}
+
+/// Grace protects files committed locally before artifact references are registered.
 async fn blob_cleanup_scan_handler(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(archive_id): Path<String>,
+    Query(query): Query<BlobCleanupQuery>,
 ) -> Result<Json<BlobCleanupScanResponse>, ApiError> {
     auth_user.require_role(ROLE_ADMIN)?;
     let mounted = mounted_archive(&state, &archive_id)?;
-    let paths = archive::read_archive_paths(&mounted.archive_path)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
-
-    if database::has_active_capture_jobs(&conn)? {
-        return Err(ApiError::conflict(
-            "captures are in progress; wait for them to finish before scanning",
-        ));
+    ensure_cleanup_idle(&conn)?;
+    let (grace_seconds, cutoff) = cleanup_cutoff(&query)?;
+    let candidates = database::storage_ops::gc_candidates(&conn, &cutoff)?;
+    let mut deletable_files = 0;
+    let mut total_bytes = 0;
+    for blob in &candidates {
+        let local = database::placement::get_blob_location(&conn, blob.id, "local")?;
+        if local.is_some() {
+            deletable_files += 1;
+            total_bytes += blob.byte_size as u64;
+        }
+        if query.include_remote.unwrap_or(false) {
+            total_bytes += database::placement::list_blob_locations(&conn, blob.id)?
+                .iter()
+                .filter(|l| l.backend_id != "local")
+                .map(|l| l.stored_size as u64)
+                .sum::<u64>();
+        }
     }
-    if database::has_pending_subtitle_fetches(&conn)? {
-        return Err(ApiError::conflict(
-            "subtitle fetches are in progress; wait for summaries to finish before scanning",
-        ));
-    }
-
-    let referenced = database::all_referenced_file_relpaths(&conn)?;
-    let orphaned_blob_rows = database::list_orphaned_blob_rows(&conn)?.len();
-    let orphaned_files = collect_orphaned_disk_files(&paths.store_path, &referenced)
-        .map_err(|e| ApiError::internal(&format!("disk scan failed: {e:#}")))?;
-    let total_bytes: u64 = orphaned_files.iter().map(|(_, sz)| sz).sum();
-
     Ok(Json(BlobCleanupScanResponse {
-        orphaned_blob_rows,
-        deletable_files: orphaned_files.len(),
+        orphaned_blob_rows: candidates.len(),
+        deletable_files,
         total_bytes,
+        grace_seconds,
+        pending_remote_deletions: database::storage_ops::pending_deletion_count(&conn)?,
     }))
 }
 
-/// DELETE /api/archives/:archive_id/blob-cleanup
-/// Deletes orphaned blob DB rows and unreferenced raw files.
-/// Re-checks for active captures immediately before executing to close the TOCTOU window.
 async fn blob_cleanup_delete_handler(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(archive_id): Path<String>,
+    Query(query): Query<BlobCleanupQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth_user.require_role(ROLE_ADMIN)?;
     let mounted = mounted_archive(&state, &archive_id)?;
     let paths = archive::read_archive_paths(&mounted.archive_path)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
-
-    // Re-check immediately before acting (closes the TOCTOU gap between scan and delete).
-    if database::has_active_capture_jobs(&conn)? {
-        return Err(ApiError::conflict(
-            "captures are in progress; wait for them to finish before cleaning up",
-        ));
-    }
-    if database::has_pending_subtitle_fetches(&conn)? {
-        return Err(ApiError::conflict(
-            "subtitle fetches are in progress; wait for summaries to finish before cleaning up",
-        ));
-    }
-
-    // Collect the set of protected relpaths and the files to delete BEFORE mutating the DB.
-    // This ensures the referenced set is consistent with the rows we're about to remove.
-    let referenced = database::all_referenced_file_relpaths(&conn)?;
-    let files_to_delete = collect_orphaned_disk_files(&paths.store_path, &referenced)
-        .map_err(|e| ApiError::internal(&format!("disk scan failed: {e:#}")))?;
-
-    // Second guard: re-check after the disk walk, which can be slow.
-    // A capture that started during the walk may have moved files into raw/ before
-    // writing its DB rows; those files would appear orphaned but must not be deleted.
-    if database::has_active_capture_jobs(&conn)? {
-        return Err(ApiError::conflict(
-            "a capture started during the scan; retry after all captures finish",
-        ));
-    }
-    if database::has_pending_subtitle_fetches(&conn)? {
-        return Err(ApiError::conflict(
-            "a subtitle fetch started during the scan; retry after summaries finish",
-        ));
-    }
-
-    // Delete orphaned blob rows from the database.
-    let deleted_blob_rows = database::delete_orphaned_blob_rows(&conn)?;
-
-    // Delete the unreferenced disk files.
-    let mut freed_bytes: u64 = 0;
-    let mut deleted_files: usize = 0;
-    let mut errors: Vec<String> = Vec::new();
-    for (path, size) in &files_to_delete {
-        match std::fs::remove_file(path) {
-            Ok(()) => {
-                freed_bytes += *size;
+    ensure_cleanup_idle(&conn)?;
+    let (grace_seconds, cutoff) = cleanup_cutoff(&query)?;
+    let gc = database::storage_ops::garbage_collect(&conn, &cutoff).map_err(|error| {
+        if database::has_active_capture_jobs(&conn).unwrap_or(false)
+            || database::has_pending_subtitle_fetches(&conn).unwrap_or(false)
+        {
+            ApiError::conflict("captures or subtitle fetches are in progress")
+        } else {
+            ApiError::from(error)
+        }
+    })?;
+    let mut deleted_files = 0;
+    let mut freed_bytes = 0;
+    let mut errors = Vec::new();
+    for (relpath, size) in gc.local {
+        match database::storage_ops::unlink_local_orphan(&conn, &paths.store_path, &relpath, None) {
+            Ok(true) => {
                 deleted_files += 1;
+                freed_bytes += size;
             }
-            Err(e) => errors.push(format!("{}: {e}", path.display())),
+            Ok(false) => {}
+            Err(error) => errors.push(format!("{relpath}: {error:#}")),
         }
     }
-
-    eprintln!(
-        "info: blob cleanup for '{}': {} blob rows, {} files deleted, {} bytes freed, {} errors",
-        archive_id,
-        deleted_blob_rows,
-        deleted_files,
-        freed_bytes,
-        errors.len()
-    );
-
+    if let Some(coordinator) = state.storage.coordinator(&archive_id) {
+        coordinator.wake();
+    }
     Ok(Json(serde_json::json!({
-        "deleted_blob_rows": deleted_blob_rows,
+        "deleted_blob_rows": gc.blobs,
         "deleted_files": deleted_files,
         "freed_bytes": freed_bytes,
         "errors": errors,
+        "grace_seconds": grace_seconds,
+        "queued_remote_deletions": gc.queued_remote_deletions,
     })))
-}
-
-/// Walk `raw/` and `raw_tweets/` under `store_path` and return every file whose
-/// relpath (relative to `store_path`, forward-slash separated) is absent from
-/// `referenced`.  Each entry is `(absolute_path, byte_size)`.
-fn collect_orphaned_disk_files(
-    store_path: &std::path::Path,
-    referenced: &std::collections::HashSet<String>,
-) -> anyhow::Result<Vec<(std::path::PathBuf, u64)>> {
-    let mut result = Vec::new();
-    for subdir in &["raw", "raw_tweets"] {
-        let dir = store_path.join(subdir);
-        if !dir.exists() {
-            continue;
-        }
-        let mut stack = vec![dir];
-        while let Some(current) = stack.pop() {
-            for entry in std::fs::read_dir(&current)? {
-                let entry = entry?;
-                let path = entry.path();
-                let ft = entry.file_type()?;
-                if ft.is_dir() {
-                    stack.push(path);
-                } else if ft.is_file()
-                    && let Ok(rel) = path.strip_prefix(store_path)
-                {
-                    // Normalise to forward slashes (relevant on Windows if ever deployed there).
-                    let relpath = rel.to_string_lossy().replace('\\', "/");
-                    if !referenced.contains(&relpath) {
-                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                        result.push((path, size));
-                    }
-                }
-            }
-        }
-    }
-    Ok(result)
 }
 
 async fn create_token(
@@ -6226,6 +6328,11 @@ mod tests {
         );
         let unsupported = summarizer::build_summary_input(
             &archive::read_archive_paths(&archive_path).unwrap(),
+            &archivr_core::blob_reader::LocalBlobReader::new(
+                archive::read_archive_paths(&archive_path)
+                    .unwrap()
+                    .store_path,
+            ),
             &entry.entry_uid,
             summarizer::SummaryBuildOptions::default(),
         )
@@ -6382,6 +6489,11 @@ mod tests {
         let entry = make_test_youtube_entry(&archive_path, "youtube-test:offline");
         let no_subtitles = summarizer::build_summary_input(
             &archive::read_archive_paths(&archive_path).unwrap(),
+            &archivr_core::blob_reader::LocalBlobReader::new(
+                archive::read_archive_paths(&archive_path)
+                    .unwrap()
+                    .store_path,
+            ),
             &entry.entry_uid,
             summarizer::SummaryBuildOptions::default(),
         )
@@ -8736,6 +8848,10 @@ mod tests {
             archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
         }
         let state = AppState {
+            storage: crate::storage_hub::StorageHub::new(
+                &ServerRegistry::default(),
+                Arc::new(PathBuf::new()),
+            ),
             registry: Arc::new(ServerRegistry {
                 archives: vec![],
                 bind: None,
@@ -8801,6 +8917,10 @@ mod tests {
             archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
         }
         let state = AppState {
+            storage: crate::storage_hub::StorageHub::new(
+                &ServerRegistry::default(),
+                Arc::new(PathBuf::new()),
+            ),
             registry: Arc::new(ServerRegistry {
                 archives: vec![],
                 bind: None,
@@ -11271,6 +11391,10 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
         }
         let state = AppState {
+            storage: crate::storage_hub::StorageHub::new(
+                &ServerRegistry::default(),
+                Arc::new(PathBuf::new()),
+            ),
             registry: Arc::new(ServerRegistry {
                 archives: vec![],
                 bind: None,
@@ -11640,7 +11764,7 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
     }
 
     #[tokio::test]
-    async fn blob_cleanup_delete_removes_orphan_and_preserves_referenced() {
+    async fn blob_cleanup_delete_preserves_recent_ingest_and_untracked_files() {
         let dir = tempfile::tempdir().unwrap();
         let store_path = dir.path().join("store");
         let paths =
@@ -11732,11 +11856,8 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
 
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_json(response).await;
-        assert_eq!(body["deleted_blob_rows"], 1, "one orphaned DB row removed");
-        assert_eq!(
-            body["deleted_files"], 2,
-            "orphan blob file and extra disk file removed"
-        );
+        assert_eq!(body["deleted_blob_rows"], 0, "grace protects recent ingest");
+        assert_eq!(body["deleted_files"], 0);
         assert!(body["errors"].as_array().unwrap().is_empty());
 
         assert!(
@@ -11744,12 +11865,12 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             "referenced file must be preserved"
         );
         assert!(
-            !store_path.join(orphan_relpath).exists(),
-            "orphaned blob file must be deleted"
+            store_path.join(orphan_relpath).exists(),
+            "recent orphaned blob file must be preserved during grace"
         );
         assert!(
-            !store_path.join(extra_relpath).exists(),
-            "extra disk-only file must be deleted"
+            store_path.join(extra_relpath).exists(),
+            "disk-only files are handled by age-filtered reconciliation"
         );
     }
 
@@ -11842,6 +11963,7 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             auth_db_path: None,
         };
         let state = AppState {
+            storage: crate::storage_hub::StorageHub::new(&registry, Arc::new(auth_path.clone())),
             registry: Arc::new(registry),
             auth_db_path: Arc::new(auth_path),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),

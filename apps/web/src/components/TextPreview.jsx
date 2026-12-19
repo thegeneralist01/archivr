@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { fetchArtifactText } from '../api'
+import { fetchArtifactText, isStorageError } from '../api'
+import StorageOfflineNotice from './StorageOfflineNotice'
 
 /**
  * Renders the primary_media artifact of a text/document entry as plain text.
@@ -12,6 +13,7 @@ import { fetchArtifactText } from '../api'
 export default function TextPreview({ src, mime, title }) {
   const [text, setText] = useState(null)
   const [error, setError] = useState(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -20,15 +22,22 @@ export default function TextPreview({ src, mime, title }) {
     fetchArtifactText(src, { signal: controller.signal })
       .then(setText)
       .catch(e => {
-        if (e.name !== 'AbortError') setError(e.message || String(e))
+        if (e.name !== 'AbortError') setError(e)
       })
     return () => controller.abort()
-  }, [src])
+  }, [src, attempt])
 
+  if (error && isStorageError(error)) {
+    return (
+      <div className="text-preview">
+        <StorageOfflineNotice error={error} onRetry={() => setAttempt(n => n + 1)} />
+      </div>
+    )
+  }
   if (error) {
     return (
       <div className="text-preview text-preview--error">
-        Failed to load text: {error}
+        Failed to load text: {error.message || String(error)}
       </div>
     )
   }

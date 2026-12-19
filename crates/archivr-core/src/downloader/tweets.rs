@@ -10,7 +10,7 @@ use std::{
     sync::LazyLock,
 };
 
-use crate::{downloader::store, twitter::parse_tweet_id};
+use crate::twitter::parse_tweet_id;
 
 /// Returns the part of an `http(s)://` URL after the host (no leading `/`, query and
 /// fragment kept) when the host is an X/Twitter host; `None` for any other input.
@@ -92,10 +92,11 @@ fn build_scraper_args(
     args
 }
 
-/// Runs the scraper into a staging dir, rewrites assets into raw/, moves tweet JSONs
-/// to `raw_tweets/`, and returns their store-relative relpaths (e.g. `"raw_tweets/tweet-123.json"`).
+/// Runs the scraper in the spool, ingests its assets and JSON into raw/,
+/// and returns immutable canonical store-relative JSON paths.
 /// The staging dir starts empty so all files found there are exactly the touched set.
 fn run_scraper_staged(
+    conn: &rusqlite::Connection,
     tweet_id: &str,
     thread: bool,
     store_path: &Path,
@@ -103,17 +104,16 @@ fn run_scraper_staged(
     cookies: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let invocation_cwd = env::current_dir().context("Failed to read current working directory")?;
+    let _cleanup = crate::spool::CleanupDir(crate::spool::spool_path(store_path).join(timestamp));
 
-    // staging_dir = store_path/temp/{timestamp}/tweet_stage/
+    // staging_dir = spool/{timestamp}/tweet_stage/
     // staging_tweets_dir = staging_dir/raw_tweets/  ← scraper writes JSONs here
     // Scraper media-dir = staging_dir/media/
-    let staging_dir = store_path.join("temp").join(timestamp).join("tweet_stage");
+    let staging_dir = crate::spool::spool_path(store_path)
+        .join(timestamp)
+        .join("tweet_stage");
     let staging_tweets_dir = staging_dir.join("raw_tweets");
     fs::create_dir_all(&staging_tweets_dir)?;
-
-    // Final destination for tweet JSONs.
-    let output_dir = store_path.join("raw_tweets");
-    fs::create_dir_all(&output_dir)?;
 
     let python = env::var_os("ARCHIVR_TWEET_PYTHON").unwrap_or_else(|| OsString::from("python3"));
     let scraper_path = env::var_os("ARCHIVR_TWEET_SCRAPER")
@@ -124,8 +124,7 @@ fn run_scraper_staged(
     let credentials_file: PathBuf;
     let has_twitter_cookies = cookies.contains_key("ct0") && cookies.contains_key("auth_token");
     if has_twitter_cookies {
-        let cf = store_path
-            .join("temp")
+        let cf = crate::spool::spool_path(store_path)
             .join(timestamp)
             .join("twitter-creds.txt");
         let creds_str = cookies
@@ -233,16 +232,13 @@ fn run_scraper_staged(
         .collect();
     staged_jsons.sort();
 
-    // Rewrite asset paths and move staged JSONs to final destination raw_tweets/.
+    // Embed canonical asset paths before ingesting the immutable JSON blobs.
     let mut relpaths = Vec::with_capacity(staged_jsons.len());
     let mut archived_assets = HashMap::new();
     for staged_path in &staged_jsons {
-        let filename = staged_path
-            .file_name()
-            .context("tweet JSON path has no filename")?;
-        let dest = output_dir.join(filename);
         let contents = fs::read_to_string(staged_path)?;
         let rewritten = rewrite_json_asset_paths(
+            conn,
             &contents,
             &staging_tweets_dir,
             &staging_dir,
@@ -251,23 +247,11 @@ fn run_scraper_staged(
         )?;
 
         if rewritten != contents {
-            fs::write(&dest, rewritten).with_context(|| {
-                format!("failed to write rewritten tweet JSON to {}", dest.display())
-            })?;
-            let _ = fs::remove_file(staged_path);
-        } else {
-            fs::rename(staged_path, &dest)
-                .or_else(|_| {
-                    fs::copy(staged_path, &dest).map(|_| ())?;
-                    fs::remove_file(staged_path)
-                })
-                .with_context(|| {
-                    format!("failed to move staged tweet JSON to {}", dest.display())
-                })?;
+            fs::write(staged_path, rewritten)?;
         }
-
-        let filename_str = filename.to_string_lossy();
-        relpaths.push(format!("raw_tweets/{filename_str}"));
+        let blob =
+            crate::ingest::ingest_file(conn, store_path, staged_path, Some("application/json"))?;
+        relpaths.push(blob.raw_relpath);
     }
 
     // Clean up the staging directory (media already moved to raw/ by rewrite_tweet_outputs).
@@ -279,9 +263,11 @@ fn run_scraper_staged(
 /// Archives a tweet (or full thread) identified by `path`.
 ///
 /// Returns store-relative relpaths of all tweet JSON files registered for this capture.
-/// For single tweets already on disk, returns the existing file path without re-downloading.
-/// For new or thread captures, stages output in a temp dir then moves to `raw_tweets/`.
+/// For single tweets already archived, resolves the logical artifact without re-downloading.
+/// New or thread captures stage in the spool before content-addressed ingestion.
 pub fn archive(
+    conn: &rusqlite::Connection,
+    reader: &dyn crate::blob_reader::BlobReader,
     path: &str,
     thread: bool,
     store_path: &Path,
@@ -289,21 +275,21 @@ pub fn archive(
     cookies: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
-    let root_json = store_path
-        .join("raw_tweets")
-        .join(format!("tweet-{tweet_id}.json"));
-    if !thread && root_json.exists() {
-        // Already present; skip re-download, return the existing file for artifact registration.
-        return Ok(vec![format!("raw_tweets/tweet-{tweet_id}.json")]);
+    if !thread
+        && let Some(relpath) = crate::database::existing_tweet_relpath(conn, &tweet_id)?
+        && reader.materialize(&relpath).is_ok()
+    {
+        return Ok(vec![relpath]);
     }
-    run_scraper_staged(&tweet_id, thread, store_path, timestamp, cookies)
+    run_scraper_staged(conn, &tweet_id, thread, store_path, timestamp, cookies)
 }
 
-/// Re-archives a tweet or thread, replacing files in `raw_tweets/` with fresh content.
-/// Always runs the scraper; output is staged before replacing existing files.
+/// Re-archives a tweet or thread as new immutable JSON blobs.
+/// Always runs the scraper; existing artifacts remain intact until the caller swaps them.
 /// Returns store-relative relpaths of all produced tweet JSON files.
 /// If the scraper fails (tweet deleted/private), returns an error; existing files are untouched.
 pub fn rearchive(
+    conn: &rusqlite::Connection,
     path: &str,
     thread: bool,
     store_path: &Path,
@@ -311,7 +297,7 @@ pub fn rearchive(
     cookies: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
-    run_scraper_staged(&tweet_id, thread, store_path, timestamp, cookies)
+    run_scraper_staged(conn, &tweet_id, thread, store_path, timestamp, cookies)
 }
 
 /// Removes the `scraping_summary.json` file left by the scraper, if present.
@@ -326,14 +312,14 @@ fn cleanup_summary(output_dir: &Path) -> Result<()> {
 /// Returns a lazily-compiled regex matching `"avatar_local_path": "..."` in JSON.
 fn avatar_regex() -> &'static Regex {
     static REGEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#""avatar_local_path": "([^"\n]+)""#).unwrap());
+        LazyLock::new(|| Regex::new(r#""avatar_local_path"\s*:\s*"([^"\n]+)""#).unwrap());
     &REGEX
 }
 
 /// Returns a lazily-compiled regex matching `"local_path": "..."` in JSON.
 fn media_regex() -> &'static Regex {
     static REGEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?m)"local_path": "([^"\n]+)""#).unwrap());
+        LazyLock::new(|| Regex::new(r#""local_path"\s*:\s*"([^"\n]+)""#).unwrap());
     &REGEX
 }
 
@@ -342,6 +328,7 @@ fn media_regex() -> &'static Regex {
 /// JSON string. `archived_assets` is a cache to avoid re-archiving the same
 /// file when it is referenced by multiple tweets.
 fn rewrite_json_asset_paths(
+    conn: &rusqlite::Connection,
     contents: &str,
     output_dir: &Path,
     temp_dir: &Path,
@@ -360,6 +347,7 @@ fn rewrite_json_asset_paths(
         for captures in avatar_regex().captures_iter(contents) {
             let old_path = &captures[1];
             let new_path = archive_asset_reference(
+                conn,
                 old_path,
                 output_dir,
                 store_path,
@@ -368,7 +356,7 @@ fn rewrite_json_asset_paths(
             )?;
             if old_path != new_path {
                 rewritten = rewritten.replace(
-                    &format!(r#""avatar_local_path": "{old_path}""#),
+                    &captures[0],
                     &format!(r#""avatar_local_path": "{new_path}""#),
                 );
             }
@@ -378,13 +366,17 @@ fn rewrite_json_asset_paths(
     if has_media {
         for captures in media_regex().captures_iter(contents) {
             let old_path = &captures[1];
-            let new_path =
-                archive_asset_reference(old_path, temp_dir, store_path, "media", archived_assets)?;
+            let new_path = archive_asset_reference(
+                conn,
+                old_path,
+                temp_dir,
+                store_path,
+                "media",
+                archived_assets,
+            )?;
             if old_path != new_path {
-                rewritten = rewritten.replace(
-                    &format!(r#""local_path": "{old_path}""#),
-                    &format!(r#""local_path": "{new_path}""#),
-                );
+                rewritten =
+                    rewritten.replace(&captures[0], &format!(r#""local_path": "{new_path}""#));
             }
         }
     }
@@ -396,6 +388,7 @@ fn rewrite_json_asset_paths(
 /// with `"raw/"`) are returned unchanged. Results are cached in `archived_assets`
 /// by `"<kind>:<old_path>"` key to deduplicate work across TOML files.
 fn archive_asset_reference(
+    conn: &rusqlite::Connection,
     old_path: &str,
     base_dir: &Path,
     store_path: &Path,
@@ -419,7 +412,20 @@ fn archive_asset_reference(
         );
     }
 
-    let relative_path = store::archive_staged_file(&absolute_path, store_path)?;
+    let mime = absolute_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(|ext| match ext.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "png" => Some("image/png"),
+            "webp" => Some("image/webp"),
+            "gif" => Some("image/gif"),
+            "avif" => Some("image/avif"),
+            _ => None,
+        });
+    let relative_path = PathBuf::from(
+        crate::ingest::ingest_file(conn, store_path, &absolute_path, mime)?.raw_relpath,
+    );
     let relative_path = relative_path.to_string_lossy().replace('\\', "/");
     archived_assets.insert(key, relative_path.clone());
 
@@ -515,7 +521,9 @@ mod tests {
     fn test_rewrite_json_asset_paths_rearchives_assets() {
         let store_path = unique_path("archivr-tweet-store");
         let output_dir = store_path.join("raw_tweets");
-        let temp_dir = store_path.join("temp").join("ts").join("tweets");
+        let temp_dir = crate::spool::spool_path(&store_path)
+            .join("ts")
+            .join("tweets");
         fs::create_dir_all(&output_dir).unwrap();
         fs::create_dir_all(temp_dir.join("media").join("avatars")).unwrap();
         fs::create_dir_all(temp_dir.join("media").join("123")).unwrap();
@@ -537,6 +545,7 @@ mod tests {
 }"#;
 
         let rewritten = rewrite_json_asset_paths(
+            &crate::database::test_connection(),
             contents,
             &output_dir,
             &temp_dir,
@@ -615,45 +624,128 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn test_archive_skips_existing_tweet_status_url() {
+    fn test_archive_reuses_readable_tweet_and_recaptures_missing_cached_json() {
         let _guard = env_lock();
-        let store_path = unique_path("archivr-tweet-skip");
-        let output_dir = store_path.join("raw_tweets");
-        fs::create_dir_all(&output_dir).unwrap();
-        fs::create_dir_all(store_path.join("temp")).unwrap();
-        fs::write(
-            output_dir.join("tweet-2107253221244715130.json"),
-            r#"{"id":"2107253221244715130"}"#,
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::archive::initialize_archive(
+            temp.path(),
+            &temp.path().join("store"),
+            "tweet",
+            false,
         )
         .unwrap();
-
-        let credentials = store_path.join("creds.txt");
-        fs::write(&credentials, "ct0=test;auth_token=test").unwrap();
-        set_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE", &credentials);
-
+        let conn = crate::database::open_or_initialize(&paths.archive_path).unwrap();
+        let blob = crate::ingest::ingest_bytes(
+            &conn,
+            &paths.store_path,
+            br#"{"id":"123"}"#,
+            Some("json"),
+            Some("application/json"),
+        )
+        .unwrap();
+        let user = crate::database::ensure_default_user(&conn).unwrap();
+        let run = crate::database::create_archive_run(&conn, user, 1).unwrap();
+        let si = crate::database::upsert_source_identity(
+            &conn,
+            "x",
+            "tweet",
+            Some("123"),
+            None,
+            "tweet:123",
+        )
+        .unwrap();
+        let entry = crate::database::create_archived_entry(
+            &conn,
+            &crate::database::NewEntry {
+                source_identity_id: si,
+                archive_run_id: run.id,
+                parent_entry_id: None,
+                root_entry_id: None,
+                created_by_user_id: user,
+                owned_by_user_id: user,
+                source_kind: "x".into(),
+                entity_kind: "tweet".into(),
+                title: None,
+                visibility: "private".into(),
+                representation_kind: "tweet_json".into(),
+                source_metadata_json: r#"{"tweet_id":"123"}"#.into(),
+                display_metadata_json: None,
+            },
+        )
+        .unwrap();
+        crate::database::add_entry_artifact(
+            &conn,
+            &crate::database::NewArtifact {
+                entry_id: entry.id,
+                artifact_role: "raw_tweet_json".into(),
+                storage_area: "raw".into(),
+                relpath: blob.raw_relpath.clone(),
+                blob_id: Some(blob.blob_id),
+                logical_path: Some("tweet-123.json".into()),
+                metadata_json: None,
+            },
+        )
+        .unwrap();
         let relpaths = archive(
-            "https://x.com/eriknewsha/status/2107253221244715130",
+            &conn,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            "https://x.com/author/status/123",
             false,
-            &store_path,
+            &paths.store_path,
             "ts",
             &HashMap::new(),
         )
         .unwrap();
+        assert_eq!(relpaths, vec![blob.raw_relpath.clone()]);
+        assert!(!paths.store_path.join("raw_tweets").exists());
 
-        assert_eq!(relpaths, vec!["raw_tweets/tweet-2107253221244715130.json"]);
-
-        remove_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE");
-        let _ = fs::remove_dir_all(store_path);
+        fs::remove_file(paths.store_path.join(&blob.raw_relpath)).unwrap();
+        let script = temp.path().join("fresh-tweet.sh");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output-dir" ]; then out="$2"; shift; fi
+  shift
+done
+printf '{"id":"123","full_text":"fresh capture"}' > "$out/tweet-123.json"
+"#,
+        )
+        .unwrap();
+        set_test_env("ARCHIVR_TWEET_PYTHON", "/bin/sh");
+        set_test_env("ARCHIVR_TWEET_SCRAPER", &script);
+        let cookies = HashMap::from([
+            ("ct0".into(), "test".into()),
+            ("auth_token".into(), "test".into()),
+        ]);
+        let fresh = archive(
+            &conn,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            "tweet:123",
+            false,
+            &paths.store_path,
+            "fresh",
+            &cookies,
+        )
+        .unwrap();
+        let contents = fs::read_to_string(paths.store_path.join(&fresh[0])).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&contents).unwrap()["full_text"],
+            "fresh capture"
+        );
+        remove_test_env("ARCHIVR_TWEET_PYTHON");
+        remove_test_env("ARCHIVR_TWEET_SCRAPER");
     }
 
     #[test]
     fn test_archive_flattens_tweets_and_rewrites_assets_with_stub_scraper() {
         let _guard = env_lock();
         let store_path = unique_path("archivr-tweet-integration");
-        let output_dir = store_path.join("raw_tweets");
-        fs::create_dir_all(&output_dir).unwrap();
-        fs::create_dir_all(store_path.join("temp")).unwrap();
+        fs::create_dir_all(&store_path).unwrap();
+        let conn = crate::database::test_connection();
+        fs::create_dir_all(crate::spool::spool_path(&store_path)).unwrap();
 
         let credentials = store_path.join("creds.txt");
         fs::write(&credentials, "ct0=test;auth_token=test").unwrap();
@@ -712,13 +804,24 @@ EOF
         set_test_env("ARCHIVR_TWEET_SCRAPER", &script);
         set_test_env("ARCHIVR_TWEET_PYTHON", "/bin/sh");
 
-        let relpaths = archive("tweet:123", false, &store_path, "ts", &HashMap::new()).unwrap();
-        let tweet_file = output_dir.join("tweet-123.json");
+        let relpaths = archive(
+            &conn,
+            &crate::blob_reader::LocalBlobReader::new(&store_path),
+            "tweet:123",
+            false,
+            &store_path,
+            "ts",
+            &HashMap::new(),
+        )
+        .unwrap();
+        let tweet_file = store_path.join(&relpaths[0]);
         let contents = fs::read_to_string(&tweet_file).unwrap();
 
         assert!(!relpaths.is_empty());
         assert!(tweet_file.exists());
-        assert!(!output_dir.join("scraping_summary.json").exists());
+        assert!(!store_path.join("raw_tweets").exists());
+        assert!(!store_path.join("structured").exists());
+        assert!(!crate::spool::spool_path(&store_path).join("ts").exists());
         assert!(contents.contains(r#""avatar_local_path": "raw/"#));
         assert!(contents.contains(r#""local_path": "raw/"#));
         assert!(

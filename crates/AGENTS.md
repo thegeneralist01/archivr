@@ -1,14 +1,15 @@
-# Rust workspace: core, server, CLI
+# Rust workspace: core, storage, server, CLI
 
 Repo-wide rules are in the root [AGENTS.md](../AGENTS.md). Read the [architecture overview](../docs/architecture/overview.md) before a structural change.
 
 ## Architecture & Data Flow
 
-Three crates with a strict ownership split — **core owns truth; CLI and server are adapters**:
+Four crates with a strict ownership split — **core owns truth; storage, CLI and server are adapters**:
 
 - `crates/archivr-core` — domain library: capture orchestration, SQLite schema/CRUD, downloaders, hashing. New archive features start here.
+- `crates/archivr-storage` — asynchronous directory/SFTP/S3 backends, ARCHENC1 encryption, read cache/resolver, sync/eviction/cleanup workers and backup/restore. Depends on synchronous core; never the reverse.
 - `crates/archivr-server` — Axum HTTP API + auth + static frontend serving.
-- `crates/archivr-cli` — clap-based CLI (`archivr` binary): `init`, `archive`, `yt-dlp status|update` subcommands.
+- `crates/archivr-cli` — clap-based CLI (`archivr` binary): `init`, `archive`, `storage`, `yt-dlp status|update` subcommands; global `--archive <path>` supports scripted use.
 
 Capture flow: locator → `determine_source()` (`crates/archivr-core/src/capture.rs`) routes by platform/shorthand (`yt:`, `x:`, `tweet:` …) → platform downloader (`downloader/ytdlp.rs`, `tweets.rs`, `singlefile.rs`, `http.rs`, `local.rs`) stages into `temp/` → SHA3-256 dedup (`hash.rs`, `downloader/store.rs`) moves blobs to `raw/A/B/HASH.EXT` → rows written to `archivr.sqlite` (runs, entries, artifacts, blobs) → served via `/api/archives/:id/...`. `CaptureConfig` carries per-request toggles (uBlock, reader mode, Freedium mirror, YouTube subtitles, etc.); when `via_freedium` is set, the fetch URL is rewritten through `freedium-mirror.cfd` while the canonical DB URL stays the original locator.
 
@@ -81,7 +82,7 @@ remains synchronous: the server puts provider work in its blocking boundary rath
 Entry free-text search includes summary text (and generated JSON tags inside it) from the latest completed summary only.
 Pending and failed rows do not match, and a newer pending or failed request does not hide an older completed summary.
 
-Per-archive layout (created by `archivr init`): `.archivr/` (name, store_path, `archivr.sqlite`) + sibling `store/` (`raw/`, `raw_tweets/`, `structured/`, `temp/`). Server-level auth lives in a **separate** `archivr-auth.sqlite` (users, sessions, API tokens, role bits GUEST=1/USER=2/ADMIN=4/OWNER=8; per-action role masks (e.g. `reorder_children_role_bits`) and per-provider thread-title models (`title_model_<kind>`) live on its `instance_settings` row).
+Per-archive layout: `.archivr/` (name, store_path, `archivr.sqlite`, optional non-secret `storage.toml`) + the configured store (`raw/` immutable content-addressed blobs, `temp/` local spool, `cache/` disposable read cache). New data never creates `raw_tweets/` or `structured/`; legacy tweet JSON migrates into `raw/` without changing artifact ordering, and new `structured_root_relpath` values are empty. Logical artifact relpaths stay immutable; `blob_locations` owns physical placement, and server/CLI inject the storage-backed core `BlobReader` for remote-capable reads. Server-level auth lives in a **separate** `archivr-auth.sqlite` (users, sessions, API tokens, write-only storage secrets, role bits GUEST=1/USER=2/ADMIN=4/OWNER=8; per-action role masks and per-provider thread-title models live on its `instance_settings` row). See [Storage and recovery](../docs/guide/storage.md) for user configuration and key-loss consequences.
 
 The server mounts multiple archives from a TOML registry (`crates/archivr-server/src/registry.rs`); routes are parameterized by `:archive_id`.
 
@@ -103,10 +104,11 @@ CI runs `cargo fmt --check`, clippy with `-D warnings` and `cargo test --workspa
 ## Code Conventions & Common Patterns
 
 - **Errors**: `anyhow::Result<T>` everywhere in core; no custom error enums. The server converts to `ApiError { status, message }` (`routes.rs`) with helpers `not_found`/`bad_request`/`unauthorized`/`forbidden`; any `anyhow` error maps to 500.
-- **Async**: Tokio only at the server boundary (`#[tokio::main]`, async handlers, `tokio::spawn` for the 24h session-cleanup task). **Core is synchronous** — blocking `reqwest`, subprocess downloaders, sync `rusqlite`. Keep it that way; don't introduce async into archivr-core.
+- **Async**: Tokio at the server and storage boundaries (backend I/O and background workers). **Core is synchronous** — blocking `reqwest`, subprocess downloaders, sync `rusqlite`, synchronous `BlobReader` trait. Server and CLI inject the storage bridge; don't introduce async or a dependency on `archivr-storage` into core.
 - **State**: Axum `AppState { registry, auth_db_path, login_attempts }` via `State` extractor; middleware stack = `setup_guard` (503 until owner exists) → `login_rate_limit` (5/15min per IP) → `security_headers`.
 - **Auth extraction**: `AuthUser` implements `FromRequestParts` — session cookie (`session`) or `Authorization: Bearer` token (stored SHA3-256-hashed). Passwords are Argon2. Read-scope Bearer tokens are limited to GET/HEAD/OPTIONS by `token_scope.rs`. Target-aware admin rules (manage, not self, last owner) go through `guards.rs`; don't re-implement them inline. Keep `file://` capture locators limited to staged uploads (`temp/uploads/`) in the API; the CLI is the only place local paths are read directly.
 - **Logging**: `eprintln!` with `info:`/`warn:` prefixes. No `tracing`/`log` — don't add structured logging piecemeal.
+- **Storage env**: `ARCHIVR_STORAGE_SPOOL_DIR` and `ARCHIVR_STORAGE_CACHE_DIR` override local working/cache paths; `ARCHIVR_STORAGE_GC_GRACE_SECONDS` defaults to 86400, `ARCHIVR_STORAGE_SYNC_CONCURRENCY` to 4, and `ARCHIVR_STORAGE_ALLOW_INSECURE_PERMS` to false. Register changes in effective config's `storage` group. `storage.toml` stores only `env:`/`file:`/server-only `auth_db:` secret references; CLI cannot resolve `auth_db:`. Storage has typed `StorageError` for retry/HTTP classification; core still uses `anyhow`.
 - **External tools by env var**: `ARCHIVR_YT_DLP`, `ARCHIVR_DENO`, `ARCHIVR_JS_RUNTIME`, `ARCHIVR_CHROME`, `ARCHIVR_SINGLE_FILE`, `ARCHIVR_TWEET_PYTHON`, `ARCHIVR_TWEET_SCRAPER`, `ARCHIVR_STATIC_DIR`, `ARCHIVR_BIND`, `ARCHIVR_FFMPEG`. Local transcription: `ARCHIVR_TRANSCRIBE_ENGINES` (the gate; unset = off), `ARCHIVR_TRANSCRIBE_TIMEOUT` (default 3600s, whole job), `ARCHIVR_WHISPER_BACKEND` (`whisper_cpp`|`script`) / `ARCHIVR_WHISPER_CLI` / `ARCHIVR_WHISPER_MODEL` / `ARCHIVR_WHISPER_LANGUAGES`, `ARCHIVR_PARAKEET_CLI` / `ARCHIVR_PARAKEET_MODEL` / `ARCHIVR_PARAKEET_LANGUAGES`, `ARCHIVR_PHONON2_CLI` / `ARCHIVR_PHONON2_MODEL`. Downloaders shell out to subprocesses; resolve binaries through these vars. Env helpers (`required_env`, `env_or`, `optional_env`, `env_timeout`, `resolve_cli`) live in `env_config.rs`; bounded subprocesses go through `process::run_with_timeout` (yt-dlp calls keep `ytdlp.rs`'s private runner).
 - **yt-dlp is resolved, not just read**: `ARCHIVR_YT_DLP` (set by the flake wrappers) is only the
   *pinned candidate* handed to `resolve_yt_dlp()` (`downloader/ytdlp.rs`), which compares it against a

@@ -156,3 +156,45 @@ describe('entry transcription API', () => {
     expect(err.status).toBe(409)
   })
 })
+
+describe('storage API', () => {
+  function recordFetch(makeResponse = () => Response.json({ job_id: 17 }, { status: 202 })) {
+    const calls = []
+    globalThis.fetch = async (url, options = {}) => {
+      calls.push({ url, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : undefined })
+      return makeResponse()
+    }
+    return calls
+  }
+
+  test('actions, delete, cleanup and pin send the design §13 shapes', async () => {
+    const calls = recordFetch()
+    await api.runStorageScrub('a', { backendId: 'pc-sftp', mode: 'deep' })
+    await api.runStorageReconcile('a', { backendId: 'pc-sftp' })
+    await api.runStorageSync('a')
+    await api.deleteStorageBackend('a', 'pc sftp', { force: true })
+    await api.scanOrphanBlobs('a', { graceSeconds: 120 })
+    await api.setEntryStoragePin('a', 'e1', true)
+    expect(calls.map(c => `${c.method} ${c.url}`)).toEqual([
+      'POST /api/archives/a/storage/actions/scrub',
+      'POST /api/archives/a/storage/actions/reconcile',
+      'POST /api/archives/a/storage/actions/sync',
+      'DELETE /api/archives/a/storage/backends/pc%20sftp?force=true',
+      'GET /api/archives/a/blob-cleanup?grace_seconds=120',
+      'POST /api/archives/a/entries/e1/storage/pin',
+    ])
+    expect(calls[0].body).toEqual({ backend_id: 'pc-sftp', mode: 'deep', sample_percent: 100 })
+    expect(calls[1].body).toEqual({ backend_id: 'pc-sftp', delete_orphans: false, grace_seconds: 86400 })
+    expect(calls[2].body).toEqual({ backend_id: null })
+    expect(calls[5].body).toEqual({ pinned_local: true })
+  })
+
+  test('errors carry the HTTP status and the storage fields', async () => {
+    recordFetch(() => Response.json({
+      error: 'Blobs exist only on this backend.', code: 'storage_backend_offline', backend_label: 'Home PC SSD',
+    }, { status: 409, headers: { 'Retry-After': '10' } }))
+    const err = await api.deleteStorageBackend('a', 'pc-sftp').catch(e => e)
+    expect(err.message).toBe('Blobs exist only on this backend.')
+    expect(err).toMatchObject({ status: 409, code: 'storage_backend_offline', backend_label: 'Home PC SSD', retry_after_seconds: 10 })
+  })
+})

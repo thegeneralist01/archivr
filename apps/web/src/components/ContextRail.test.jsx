@@ -14,7 +14,6 @@ function makeVideoDetail(overrides = {}) {
       original_url: null,
     },
     note: null,
-    structured_root_relpath: 'entries/ent_vid',
     source_metadata_json: '{}',
     display_metadata_json: null,
     artifacts: [

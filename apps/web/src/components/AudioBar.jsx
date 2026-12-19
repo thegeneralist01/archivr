@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { sourceIconSvg } from '../utils';
+import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
 
 function formatTime(secs) {
   if (!isFinite(secs) || isNaN(secs)) return '--:--';
@@ -14,6 +15,12 @@ export default function AudioBar({ entry, src, archiveId, seekTo = null, seekSeq
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(NaN);
   const [volume, setVolume] = useState(1.0);
+  const storage = useMediaStorageError(src);
+
+  // Retry reloads the same element once the notice is cleared.
+  useEffect(() => {
+    if (storage.attempt > 0) audioRef.current?.load();
+  }, [storage.attempt]);
 
   // Load and reset state whenever src changes — play only on explicit user action
   useEffect(() => {
@@ -86,6 +93,7 @@ export default function AudioBar({ entry, src, archiveId, seekTo = null, seekSeq
         onTimeUpdate={() => setCurrentTime(audioRef.current?.currentTime ?? 0)}
         onLoadedMetadata={() => setDuration(audioRef.current?.duration ?? NaN)}
         onDurationChange={() => setDuration(audioRef.current?.duration ?? NaN)}
+        onError={storage.check}
         style={{ display: 'none' }}
       />
 
@@ -140,56 +148,62 @@ export default function AudioBar({ entry, src, archiveId, seekTo = null, seekSeq
         </div>
 
         {/* Center: play/pause + seek + time */}
-        <div
-          className="audio-bar-controls"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            flex: '1 1 0',
-            minWidth: 0,
-          }}
-        >
-          <button
-            onClick={handlePlayPause}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+        {storage.error ? (
+          <div className="audio-bar-controls" style={{ flex: '1 1 0', minWidth: 0 }}>
+            <StorageOfflineNotice error={storage.error} onRetry={storage.retry} compact />
+          </div>
+        ) : (
+          <div
+            className="audio-bar-controls"
             style={{
-              background: 'none',
-              border: 'none',
-              cursor: 'pointer',
-              padding: '4px',
-              color: 'var(--ink)',
-              flexShrink: 0,
-              fontSize: '1.2rem',
-              lineHeight: 1,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              flex: '1 1 0',
+              minWidth: 0,
             }}
           >
-            {isPlaying ? '⏸' : '▶'}
-          </button>
-
-          <span
-            style={{ fontSize: '0.75rem', color: 'var(--muted)', whiteSpace: 'nowrap', flexShrink: 0 }}
-          >
-            {formatTime(currentTime)}
-          </span>
-
-          <input
-            type="range"
-            min={0}
-            max={isFinite(duration) ? duration : 0}
-            step={0.1}
-            value={isFinite(currentTime) ? currentTime : 0}
-            onChange={handleSeek}
-            aria-label="Seek"
-            style={{ flex: 1, minWidth: 0, accentColor: 'var(--accent)' }}
-          />
-
-          <span
-            style={{ fontSize: '0.75rem', color: 'var(--muted)', whiteSpace: 'nowrap', flexShrink: 0 }}
-          >
-            {formatTime(duration)}
-          </span>
-        </div>
+            <button
+              onClick={handlePlayPause}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              style={{
+                background: 'none',
+                border: 'none',
+                cursor: 'pointer',
+                padding: '4px',
+                color: 'var(--ink)',
+                flexShrink: 0,
+                fontSize: '1.2rem',
+                lineHeight: 1,
+              }}
+            >
+              {isPlaying ? '⏸' : '▶'}
+            </button>
+  
+            <span
+              style={{ fontSize: '0.75rem', color: 'var(--muted)', whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              {formatTime(currentTime)}
+            </span>
+  
+            <input
+              type="range"
+              min={0}
+              max={isFinite(duration) ? duration : 0}
+              step={0.1}
+              value={isFinite(currentTime) ? currentTime : 0}
+              onChange={handleSeek}
+              aria-label="Seek"
+              style={{ flex: 1, minWidth: 0, accentColor: 'var(--accent)' }}
+            />
+  
+            <span
+              style={{ fontSize: '0.75rem', color: 'var(--muted)', whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              {formatTime(duration)}
+            </span>
+          </div>
+        )}
 
         {/* Right: volume + close */}
         <div

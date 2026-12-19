@@ -94,11 +94,11 @@ Two further restrictions apply:
 
 ## Tool catalogue
 
-There are 73 tools in total. 67 are registered by default and the 6 `credentials` tools are opt-in.
+There are 76 tools in total. 70 are registered by default and the 6 `credentials` tools are opt-in.
 
 Columns: **Role** is the minimum role for the tool to be shown. The server still enforces it. **Class** is `read`, `write` or `destructive`. `open-world` means the tool makes outbound requests to arbitrary URLs or to a configured LLM provider. Destructive tools require a literal `confirm: true` argument and refuse the call without it.
 
-### Core (14 tools, default on)
+### Core (15 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
@@ -108,6 +108,7 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `list_entries` | user | read | List archived root entries as compact rows, newest first. |
 | `search_entries` | user | read | Search entries with free text and prefix filters (`source:`, `type:`, `url:`, `title:`, `after:`, `before:`, `tag:`). |
 | `get_entry` | user | read | Get one entry, including its purpose in `note` (null if absent); `include` adds tags, collections, summary, metadata or artifacts. |
+| `entry_storage` | user | read | Show per-artifact local/remote placement, pinning and availability, including offline-only content. |
 | `list_entry_children` | user | read | List a container entry's direct children (playlist videos, thread posts) in display order, paged. |
 | `rename_entry` | user | write | Set an entry's title. |
 | `set_entry_note` | user | write | Set an entry's purpose (`note` field, max 4000 Unicode characters after trimming); null or blank clears it. |
@@ -171,7 +172,7 @@ The optional `note` field records the **purpose** of a capture — why something
 | `revoke_session` | user | destructive | Sign out one of your browser sessions by `session_handle`. |
 | `revoke_other_sessions` | user | destructive | Sign out all of your browser sessions except the current one. |
 
-### Admin (16 tools, default on)
+### Admin (18 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
@@ -189,8 +190,10 @@ The optional `note` field records the **purpose** of a capture — why something
 | `update_instance_settings` | admin | write | Partially update instance settings. Some fields are inert (see Known limitations). |
 | `update_ytdlp` | admin | write, open-world | Download and install the latest yt-dlp and deno on the server (can take minutes). |
 | `delete_cookie_rule` | admin | destructive | Permanently delete a download cookie rule by `rule_uid`. |
-| `blob_cleanup_scan` | admin | read | Dry run: count orphaned blobs and the bytes a cleanup would free. Changes nothing. |
-| `blob_cleanup_run` | admin | destructive | Permanently delete orphaned blobs to free disk space (run the scan first). |
+| `blob_cleanup_scan` | admin | read | Dry run: count orphaned blobs, reclaimable bytes and pending remote deletions; optional `grace_seconds` (minimum 60, default 900) and `include_remote`. |
+| `blob_cleanup_run` | admin | destructive | Remove local orphans and queue remote deletions; accepts the scan's grace/remote options (run the scan first). |
+| `storage_status` | admin | read | Summarize storage policy, encryption/key availability, disk usage, backend health, sync/delete backlog and last backup/scrub. |
+| `storage_run` | admin | destructive | Queue `sync`, `backup`, `scrub` or `reconcile`; requires `confirm: true` and returns a numeric storage `job_id`. |
 
 ### Credentials (6 tools, opt-in: add `credentials` to `ARCHIVR_MCP_TOOLSETS`)
 
@@ -202,6 +205,20 @@ The optional `note` field records the **purpose** of a capture — why something
 | `reset_user_password` | admin | write | Set another user's password; signs them out everywhere, optionally revoking their tokens. |
 | `create_cookie_rule` | admin | write | Add a download cookie rule; cookie values are stored server-side and never echoed back. |
 | `update_cookie_rule` | admin | write | Change a cookie rule; passing `cookies` replaces the whole cookie set. |
+
+### Remote storage
+
+Storage tools require a server with [remote and tiered storage](../../docs/guide/storage.md).
+`entry_storage` is in the core toolset; `storage_status` and `storage_run` are admin-only.
+`storage_run` requires `backend_id` for scrub/reconcile, accepts it optionally for sync, and uses the configured
+backup targets for backup. Scrub accepts `mode: "fast" | "deep"` and `sample_percent` (1–100).
+Reconcile is a dry run unless `delete_orphans: true`; its `grace_seconds` defaults to 86400.
+Arguments for a different action are refused rather than silently ignored.
+
+Storage actions return immediately with `job_id`, **not** a capture `job_uid`; monitor their results in
+Settings → Storage. `get_capture_job` does not accept a storage job id.
+Backend CRUD, credentials/secrets and encryption setup are intentionally web-UI only; recovery keys must not
+enter an MCP transcript. Entry pin/offload controls and storage policy editing also remain in the web UI.
 
 ## Resources
 
@@ -256,7 +273,7 @@ A staged upload is deleted if the capture fails.
 - **Tokens.** The bearer token is sent only to `ARCHIVR_URL`. Redirects are refused with an "unexpected redirect" error, so the token is not forwarded elsewhere.
 - **Redaction.** The token, including escaped variants, is removed from every returned string and log line. `Bearer` values are replaced, and sensitive keys in JSON output are scrubbed.
 - **Logging.** Log lines are fixed messages written to stderr. Stdout is never used for logs.
-- **Destructive operations.** The 14 destructive tools require `confirm: true`.
+- **Destructive operations.** The 15 destructive tools require `confirm: true`.
 - **Secrets in model context.** The `credentials` toolset is off by default for this reason. `create_api_token` returns the raw token once, and that value enters the model's context and transcript. `change_password`, `create_user`, `reset_user_password`, `create_cookie_rule` and `update_cookie_rule` also pass passwords or cookie values through the model's context. Cookie values are never echoed back by the server.
 - **Untrusted archived content.** Archived pages, posts and text can contain instructions aimed at the model. Archived content is prefixed with an untrusted-content notice.
 - **Output limits.** List tools return 25 rows by default and at most 100. Text output is capped at `ARCHIVR_MCP_MAX_OUTPUT_CHARS`.
@@ -268,6 +285,7 @@ A staged upload is deleted if the capture fails.
 - Read-only mode is a registration filter in this server. The read-scope token rule on the Archivr side is what stops writes made with a read-scope token.
 - Admin, credential and job tools need an Archivr server that includes PR #40 (see Requirements).
 - The only transport is stdio. There is no HTTP transport.
+- Backend CRUD, secrets and encryption setup are intentionally web-UI only. Storage maintenance and entry placement are exposed by the storage tools above.
 
 ## Development
 

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use sha3::{Digest, Sha3_256};
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 /// Computes the SHA3-256 hex digest of `data` directly on raw bytes.
 pub fn hash_bytes(data: &[u8]) -> String {
@@ -9,11 +9,19 @@ pub fn hash_bytes(data: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Reads `path` fully and returns its SHA3-256 hex digest.
-/// Uses raw bytes — correct for both text and binary files.
+/// Streams raw bytes through SHA3-256 with bounded memory.
 pub fn hash_file(path: &Path) -> Result<String> {
-    let buf = std::fs::read(path)?;
-    Ok(hash_bytes(&buf))
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut hasher = Sha3_256::new();
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Hashes an arbitrary string (used for legacy callers; prefer `hash_bytes`).
@@ -27,10 +35,10 @@ mod tests {
 
     #[test]
     fn hash_bytes_and_hash_file_agree_on_same_data() {
-        let data = b"hello archivr fonts";
+        let data: Vec<u8> = (0..3 * 1024 * 1024 + 17).map(|i| (i % 251) as u8).collect();
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), data).unwrap();
-        assert_eq!(hash_bytes(data), hash_file(tmp.path()).unwrap());
+        std::fs::write(tmp.path(), &data).unwrap();
+        assert_eq!(hash_bytes(&data), hash_file(tmp.path()).unwrap());
     }
 
     #[test]

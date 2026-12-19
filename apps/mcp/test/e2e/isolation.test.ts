@@ -12,6 +12,9 @@ type Route = { method: string; path: string; body?: unknown };
 
 const UID = "usr_dummy";
 const ROLE = "dummy-role";
+const STORAGE = `/api/archives/${ARCHIVE_ID}/storage`;
+const BACKEND = "backend_dummy";
+const ENTRY = "entry_dummy";
 
 /**
  * Every `/api/admin/*` route registered by archivr-server, with a method and dummy body per
@@ -48,10 +51,25 @@ const ADMIN_ROUTES: Route[] = [
   { method: "GET", path: `/api/archives/${ARCHIVE_ID}/info` },
   { method: "GET", path: `/api/archives/${ARCHIVE_ID}/blob-cleanup` },
   { method: "DELETE", path: `/api/archives/${ARCHIVE_ID}/blob-cleanup` },
+  { method: "GET", path: `${STORAGE}/status` },
+  { method: "PUT", path: `${STORAGE}/policy`, body: { local: { mode: "local_only", keep_local_below_bytes: 1048576, max_local_bytes: null, min_local_age_hours: 168, min_free_disk_bytes: 2147483648, read_cache_max_bytes: 2147483648, read_cache_small_threshold_bytes: 4194304 }, backup: { enabled: false, target_backends: [], interval_minutes: 360, retain_count: 14, encrypt: false } } },
+  { method: "POST", path: `${STORAGE}/backends`, body: { id: BACKEND, label: "Dummy", kind: "directory", enabled: false, priority: 10, required_for_eviction: false, encrypt: false, prefix: "dummy", config: { path: "/nonexistent", expected_uuid: "550e8400-e29b-41d4-a716-446655440000" }, secrets: {}, secret_refs: {}, init_directory: false } },
+  { method: "PATCH", path: `${STORAGE}/backends/${BACKEND}`, body: { label: "Dummy" } },
+  { method: "DELETE", path: `${STORAGE}/backends/${BACKEND}` },
+  { method: "POST", path: `${STORAGE}/backends/${BACKEND}/test`, body: { write_probe: false } },
+  { method: "POST", path: `${STORAGE}/sftp/probe-host-key`, body: { host: "127.0.0.1", port: 1 } },
+  { method: "POST", path: `${STORAGE}/encryption/init`, body: { recovery_key: null, key_ref: null } },
+  { method: "POST", path: `${STORAGE}/actions/sync`, body: { backend_id: BACKEND } },
+  { method: "POST", path: `${STORAGE}/actions/backup`, body: {} },
+  { method: "POST", path: `${STORAGE}/actions/scrub`, body: { backend_id: BACKEND, mode: "fast", sample_percent: 100 } },
+  { method: "POST", path: `${STORAGE}/actions/reconcile`, body: { backend_id: BACKEND, delete_orphans: false, grace_seconds: 86400 } },
+  { method: "GET", path: `${STORAGE}/jobs` },
+  { method: "POST", path: `/api/archives/${ARCHIVE_ID}/entries/${ENTRY}/storage/pin`, body: { pinned_local: true } },
+  { method: "POST", path: `/api/archives/${ARCHIVE_ID}/entries/${ENTRY}/storage/offload`, body: {} },
 ];
 
 /** `/api/admin/users/{uid}/status` -> `/api/admin/users/{}/status` (also maps our dummy ids). */
-const DUMMY_SEGMENTS = new Set([UID, "tok_dummy", ROLE, "rule_dummy", "user", ARCHIVE_ID]);
+const DUMMY_SEGMENTS = new Set([UID, "tok_dummy", ROLE, "rule_dummy", "user", ARCHIVE_ID, BACKEND, ENTRY]);
 const template = (p: string) =>
   p
     .split("/")
@@ -67,7 +85,7 @@ function adminRoutesInSource(): string[] | null {
   const found = new Set<string>();
   for (const file of readdirSync(src).filter((f) => f.endsWith(".rs"))) {
     const text = readFileSync(join(src, file), "utf8");
-    for (const m of text.matchAll(/\.route\(\s*"(\/api\/(?:admin\/[^"]*|archives\/\{archive_id\}\/(?:info|blob-cleanup)))"/g)) {
+    for (const m of text.matchAll(/\.route\(\s*"(\/api\/(?:admin\/[^"]*|archives\/\{archive_id\}\/(?:info|blob-cleanup|storage\/[^"]*|entries\/\{[^{}"/]+\}\/storage\/(?:pin|offload))))"/g)) {
       found.add(template(m[1]!));
     }
   }
@@ -130,6 +148,11 @@ describe.skipIf(E2E_DISABLED)("e2e isolation checklist", () => {
     }
     // And an unknown id on an admin route is 404 for an admin, so the user 403 above came first.
     expect((await rest("GET", `/api/admin/users/${UID}/tokens`, tok(fx.cast.admin))).status).toBe(404);
+  });
+
+  test("isolation: storage encryption setup requires OWNER, not ADMIN", async () => {
+    const response = await rest("POST", `${STORAGE}/encryption/init`, tok(fx.cast.admin), { recovery_key: null, key_ref: null });
+    expect(response.status).toBe(403);
   });
 
   // ── ADMIN cannot touch OWNER or another ADMIN; OWNER can ──────────────────

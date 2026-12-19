@@ -9,6 +9,10 @@ mod guards;
 mod jobs;
 mod registry;
 mod routes;
+mod storage_hub;
+mod storage_routes;
+#[cfg(test)]
+mod storage_serve_tests;
 #[cfg(test)]
 mod test_support;
 mod token_scope;
@@ -93,11 +97,18 @@ async fn main() -> Result<()> {
             .join("archivr-auth.sqlite")
     });
 
-    let app = routes::app(registry.clone(), auth_db_path.clone());
+    let storage =
+        storage_hub::StorageHub::new(&registry, std::sync::Arc::new(auth_db_path.clone()));
+    let app = routes::app_with_hub(registry.clone(), auth_db_path.clone(), storage.clone());
 
     // On startup, mark any jobs that were 'running' when the server last stopped as 'failed'.
     for archive in &registry.archives {
         if let Ok(conn) = archivr_core::database::open_or_initialize(&archive.archive_path) {
+            archivr_core::database::placement::fail_running_storage_jobs(&conn)
+                .with_context(|| format!("failed to recover storage jobs for '{}'", archive.id))?;
+            archivr_core::database::storage_ops::recover_storage(&conn).with_context(|| {
+                format!("failed to recover storage leases for '{}'", archive.id)
+            })?;
             match archivr_core::database::fail_stalled_capture_jobs(&conn) {
                 Ok(n) if n > 0 => eprintln!(
                     "info: marked {n} stalled capture job(s) as failed in '{}'",
@@ -139,7 +150,15 @@ async fn main() -> Result<()> {
         let Ok(paths) = archivr_core::archive::read_archive_paths(&archive.archive_path) else {
             continue;
         };
-        match archivr_core::capture::backfill_x_article_titles(&paths) {
+        archivr_core::ingest::migrate_raw_tweets_v1(&paths)
+            .with_context(|| format!("failed to migrate tweet storage for '{}'", archive.id))?;
+        let reader =
+            archivr_storage::resolver::StorageBlobReader::new(storage.manager(&archive.id)?)?;
+        match tokio::task::spawn_blocking(move || {
+            archivr_core::capture::backfill_x_article_titles(&paths, &reader)
+        })
+        .await?
+        {
             Ok(0) => {}
             Ok(n) => eprintln!(
                 "info: retitled {n} X Article entr{} in '{}'",
@@ -160,13 +179,20 @@ async fn main() -> Result<()> {
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
     for archive in &registry.archives {
         if let Ok(paths) = archivr_core::archive::read_archive_paths(&archive.archive_path) {
-            let uploads_dir = paths.store_path.join("temp").join("uploads");
+            let uploads_dir = paths.spool_path.join("uploads");
             prune_stale_upload_dirs(&uploads_dir, prune_cutoff, true);
             archivr_core::export::prune_stale_export_dirs(
                 &paths.store_path,
                 std::time::Duration::from_secs(6 * 60 * 60),
             );
         }
+    }
+
+    for archive in &registry.archives {
+        let coordinator =
+            archivr_storage::coordinator::Coordinator::new(storage.source(&archive.id));
+        storage.set_coordinator(&archive.id, coordinator.clone());
+        coordinator.start();
     }
 
     // Spawn maintenance task: session cleanup + staged-upload pruning, every 24 h.
@@ -188,7 +214,7 @@ async fn main() -> Result<()> {
             for archive in &cleanup_registry.archives {
                 if let Ok(paths) = archivr_core::archive::read_archive_paths(&archive.archive_path)
                 {
-                    let uploads_dir = paths.store_path.join("temp").join("uploads");
+                    let uploads_dir = paths.spool_path.join("uploads");
                     prune_stale_upload_dirs(&uploads_dir, prune_cutoff, false);
                 }
             }

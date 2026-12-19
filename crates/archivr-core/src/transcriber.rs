@@ -841,11 +841,19 @@ fn is_media_artifact(artifact: &database::RoleArtifact) -> bool {
 
 /// The first `primary_media` artifact (id order) that is an audio/video file
 /// present in the store.
-fn select_audio_source(store_path: &Path, primary: &[database::RoleArtifact]) -> Option<PathBuf> {
-    primary.iter().find_map(|artifact| {
-        let path = store_path.join(&artifact.relpath);
-        (is_media_artifact(artifact) && path.is_file()).then_some(path)
-    })
+fn select_audio_source(
+    reader: &dyn crate::blob_reader::BlobReader,
+    primary: &[database::RoleArtifact],
+) -> Option<std::sync::Arc<crate::blob_reader::MaterializedBlob>> {
+    primary
+        .iter()
+        .filter(|artifact| is_media_artifact(artifact))
+        .find_map(|artifact| {
+            reader
+                .materialize(&artifact.relpath)
+                .ok()
+                .map(std::sync::Arc::new)
+        })
 }
 
 /// True when the entry has an audio/video `primary_media` or `media` artifact,
@@ -876,19 +884,19 @@ fn has_http_url(info: &database::EntrySourceInfo) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AudioSource {
     /// An archived audio/video `primary_media` or `media` file.
-    Archived(PathBuf),
+    Archived(std::sync::Arc<crate::blob_reader::MaterializedBlob>),
     /// No archived media: an audio-only yt-dlp download of the original URL.
     Download(String),
 }
 
 fn resolve_audio_source(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     info: &database::EntrySourceInfo,
 ) -> Result<Option<AudioSource>> {
     for role in ["primary_media", "media"] {
         let artifacts = database::list_entry_artifacts_by_role(conn, info.entry_id, role)?;
-        if let Some(path) = select_audio_source(store_path, &artifacts) {
+        if let Some(path) = select_audio_source(reader, &artifacts) {
             return Ok(Some(AudioSource::Archived(path)));
         }
     }
@@ -903,10 +911,10 @@ fn resolve_audio_source(
 /// download the audio from.
 pub fn entry_is_transcribable(
     conn: &rusqlite::Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     info: &database::EntrySourceInfo,
 ) -> Result<bool> {
-    Ok(resolve_audio_source(conn, store_path, info)?.is_some())
+    Ok(resolve_audio_source(conn, reader, info)?.is_some())
 }
 
 /// DB-only check used by `EntryDetail`: true when the entry carries an
@@ -970,11 +978,12 @@ pub(crate) static TRANSCRIBE_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// carries a [`TranscriptionUserMessage`]; the full diagnostic is logged here.
 pub fn transcribe_entry(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     request: &TranscriptionRequest,
     options: &TranscribeOptions<'_>,
 ) -> Result<usize> {
-    let result = transcribe_entry_inner(paths, entry_uid, request, options);
+    let result = transcribe_entry_inner(paths, reader, entry_uid, request, options);
     if let Err(e) = &result {
         eprintln!("warn: transcription {entry_uid}: {e:#}");
     }
@@ -983,6 +992,7 @@ pub fn transcribe_entry(
 
 fn transcribe_entry_inner(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     request: &TranscriptionRequest,
     options: &TranscribeOptions<'_>,
@@ -1012,7 +1022,7 @@ fn transcribe_entry_inner(
         .ok_or_else(|| anyhow!("entry not found: {entry_uid}"))?;
     let store_path = &paths.store_path;
     if !options.even_with_subtitles
-        && subtitles::usable_subtitle_count(&conn, store_path, info.entry_id)? > 0
+        && subtitles::usable_subtitle_count(&conn, reader, info.entry_id)? > 0
     {
         eprintln!(
             "info: transcription {entry_uid}: a usable subtitle track already exists; skipping"
@@ -1043,7 +1053,7 @@ fn transcribe_entry_inner(
         );
     }
 
-    let Some(source) = resolve_audio_source(&conn, store_path, &info)? else {
+    let Some(source) = resolve_audio_source(&conn, reader, &info)? else {
         return if is_yt_dlp_media_source(&info) || has_media_artifact(&conn, info.entry_id)? {
             Err(with_user_message(
                 anyhow!("no archived audio/video file and no http(s) media URL to download from"),
@@ -1059,26 +1069,30 @@ fn transcribe_entry_inner(
 
     // 4. Job dir.
     let job_name = format!("transcribe-{}", Uuid::new_v4().simple());
-    let job = store_path.join("temp").join(&job_name);
+    let job = crate::spool::spool_path(store_path).join(&job_name);
     fs::create_dir_all(&job).with_context(|| format!("failed to create {}", job.display()))?;
     let _job_guard = TempDirGuard(job.clone());
 
     // 5. Audio source: archived media, else an audio-only yt-dlp download.
-    let input = match source {
-        AudioSource::Archived(path) => path,
+    let input = match &source {
+        AudioSource::Archived(blob) => std::borrow::Cow::Borrowed(blob.path()),
         AudioSource::Download(url) => {
             let budget =
                 remaining_budget(deadline).map_err(|e| with_user_message(e, timed_out()))?;
-            let cookies = capture::resolve_cookies_for_url(options.cookie_rules, &url);
-            ytdlp::download_audio_for_transcription(&url, store_path, &job_name, &cookies, budget)
+            let cookies = capture::resolve_cookies_for_url(options.cookie_rules, url);
+            std::borrow::Cow::Owned(
+                ytdlp::download_audio_for_transcription(
+                    url, store_path, &job_name, &cookies, budget,
+                )
                 .map_err(|e| {
-                let copy = if Instant::now() >= deadline {
-                    timed_out()
-                } else {
-                    no_audio_message(label)
-                };
-                with_user_message(e, copy)
-            })?
+                    let copy = if Instant::now() >= deadline {
+                        timed_out()
+                    } else {
+                        no_audio_message(label)
+                    };
+                    with_user_message(e, copy)
+                })?,
+            )
         }
     };
 
@@ -1153,7 +1167,7 @@ fn transcribe_entry_inner(
         format: "vtt".to_string(),
         original_language: original_language.map(str::to_string),
     };
-    let archived = subtitles::archive_staged_subtitles(store_path, vec![staged])
+    let archived = subtitles::archive_staged_subtitles(&conn, store_path, vec![staged])
         .into_iter()
         .next()
         .ok_or_else(|| {
@@ -1738,7 +1752,7 @@ mod tests {
     }
 
     fn no_transcribe_dirs_left(paths: &ArchivePaths) -> bool {
-        let temp = paths.store_path.join("temp");
+        let temp = crate::spool::spool_path(&paths.store_path);
         !fs::read_dir(&temp).is_ok_and(|rd| {
             rd.flatten()
                 .any(|e| e.file_name().to_string_lossy().starts_with("transcribe-"))
@@ -1764,6 +1778,7 @@ mod tests {
         fs::create_dir_all(store.path().join("raw")).unwrap();
         fs::write(store.path().join("raw/a.mp4"), b"x").unwrap();
         fs::write(store.path().join("raw/p.html"), b"x").unwrap();
+        let reader = crate::blob_reader::LocalBlobReader::new(store.path());
         let artifact = |id, relpath: &str, mime: Option<&str>| database::RoleArtifact {
             id,
             relpath: relpath.to_string(),
@@ -1771,29 +1786,34 @@ mod tests {
             metadata_json: None,
         };
         assert_eq!(
-            select_audio_source(store.path(), &[artifact(1, "raw/a.mp4", Some("video/mp4"))]),
-            Some(store.path().join("raw/a.mp4"))
+            select_audio_source(&reader, &[artifact(1, "raw/a.mp4", Some("video/mp4"))]),
+            Some(std::sync::Arc::new(
+                crate::blob_reader::MaterializedBlob::local(
+                    store.path().join("raw/a.mp4").canonicalize().unwrap()
+                )
+            ))
         );
         assert_eq!(
-            select_audio_source(store.path(), &[artifact(1, "raw/missing.mp4", None)]),
+            select_audio_source(&reader, &[artifact(1, "raw/missing.mp4", None)]),
+            None
+        );
+        assert_eq!(
+            select_audio_source(&reader, &[artifact(1, "raw/p.html", Some("text/html"))]),
             None
         );
         assert_eq!(
             select_audio_source(
-                store.path(),
-                &[artifact(1, "raw/p.html", Some("text/html"))]
-            ),
-            None
-        );
-        assert_eq!(
-            select_audio_source(
-                store.path(),
+                &reader,
                 &[
                     artifact(1, "raw/missing.m4a", None),
                     artifact(2, "raw/a.mp4", None)
                 ]
             ),
-            Some(store.path().join("raw/a.mp4"))
+            Some(std::sync::Arc::new(
+                crate::blob_reader::MaterializedBlob::local(
+                    store.path().join("raw/a.mp4").canonicalize().unwrap()
+                )
+            ))
         );
     }
 
@@ -1808,7 +1828,17 @@ mod tests {
             language: Some("en"),
             ..Default::default()
         };
-        assert_eq!(transcribe_entry(&paths, &uid, &request, &opts).unwrap(), 1);
+        assert_eq!(
+            transcribe_entry(
+                &paths,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+                &uid,
+                &request,
+                &opts
+            )
+            .unwrap(),
+            1
+        );
 
         let rows = subtitle_rows(&paths, entry_id);
         assert_eq!(rows.len(), 1);
@@ -1833,8 +1863,14 @@ mod tests {
         let (temp, paths, uid, _) = youtube_entry("youtube-test:offline", true);
         let request = stub_request(temp.path(), "#!/bin/sh\nexec sleep 30\n", 1);
         let started = Instant::now();
-        let err =
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &uid,
+            &request,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
         let msg = transcription_user_message(&err).unwrap();
         assert!(msg.contains("timed out after 1 seconds"), "{msg}");
@@ -1851,8 +1887,14 @@ mod tests {
             "#!/bin/sh\necho 'cannot open /secret/path' >&2\nexit 1\n",
             30,
         );
-        let err =
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &uid,
+            &request,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         let msg = transcription_user_message(&err).unwrap();
         assert_eq!(msg, engine_exit_message("Whisper"));
         assert!(!msg.contains("/secret/path"));
@@ -1867,8 +1909,14 @@ mod tests {
         let (temp, paths, uid, entry_id) = youtube_entry("youtube-test:offline", true);
         let body = "#!/bin/sh\nprefix=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-of\" ]; then prefix=\"$2\"; shift; fi\n  shift\ndone\nprintf 'WEBVTT\\n' > \"$prefix.vtt\"\n";
         let request = stub_request(temp.path(), body, 30);
-        let err =
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &uid,
+            &request,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         assert_eq!(
             transcription_user_message(&err).as_deref(),
             Some(NO_SUBTITLES_AFTER_TRANSCRIPTION_MESSAGE)
@@ -1882,8 +1930,14 @@ mod tests {
         let _g = env_guard();
         let (temp, paths, uid, _) = youtube_entry("youtube-test:offline", true);
         let request = stub_request(temp.path(), "#!/bin/sh\nexit 0\n", 30);
-        let err =
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &uid,
+            &request,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
             Some(no_transcript_file_message("Whisper"))
@@ -1900,7 +1954,9 @@ mod tests {
             "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nexisting words\n",
         )
         .unwrap();
+        let conn = database::open_or_initialize(&paths.archive_path).unwrap();
         let archived = subtitles::archive_staged_subtitles(
+            &conn,
             &paths.store_path,
             vec![StagedSubtitle {
                 path: staged_path,
@@ -1931,7 +1987,14 @@ mod tests {
             },
         };
         assert_eq!(
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap(),
+            transcribe_entry(
+                &paths,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+                &uid,
+                &request,
+                &TranscribeOptions::default()
+            )
+            .unwrap(),
             0
         );
         assert_eq!(subtitle_rows(&paths, entry_id).len(), 1);
@@ -1945,7 +2008,17 @@ mod tests {
             on_started: Some(&on_started),
             ..Default::default()
         };
-        assert_eq!(transcribe_entry(&paths, &uid, &stub_req, &opts).unwrap(), 1);
+        assert_eq!(
+            transcribe_entry(
+                &paths,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+                &uid,
+                &stub_req,
+                &opts
+            )
+            .unwrap(),
+            1
+        );
         assert!(started.load(Ordering::SeqCst));
         assert_eq!(subtitle_rows(&paths, entry_id).len(), 2);
     }
@@ -1964,8 +2037,14 @@ mod tests {
                 ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
             },
         };
-        let err =
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &uid,
+            &request,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
             Some(no_audio_message("Whisper"))
@@ -1984,8 +2063,14 @@ mod tests {
             "bad-ffmpeg",
             "#!/bin/sh\necho 'no audio stream' >&2\nexit 1\n",
         );
-        let err =
-            transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap_err();
+        let err = transcribe_entry(
+            &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+            &uid,
+            &request,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         assert_eq!(
             transcription_user_message(&err),
             Some(extraction_failed_message("Whisper"))
@@ -2008,6 +2093,7 @@ mod tests {
         };
         let err = transcribe_entry(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &uid,
             &request,
             &TranscribeOptions {
@@ -2038,6 +2124,7 @@ mod tests {
         assert_eq!(
             transcribe_entry(
                 &paths,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
                 &uid,
                 &request,
                 &TranscribeOptions {
@@ -2059,7 +2146,14 @@ mod tests {
         );
         let req2 = stub_request(t2.path(), STUB_WHISPER, 30);
         assert_eq!(
-            transcribe_entry(&p2, &u2, &req2, &TranscribeOptions::default()).unwrap(),
+            transcribe_entry(
+                &p2,
+                &crate::blob_reader::LocalBlobReader::new(&p2.store_path),
+                &u2,
+                &req2,
+                &TranscribeOptions::default()
+            )
+            .unwrap(),
             1
         );
         assert_eq!(subtitle_rows(&p2, id2).len(), 1);
@@ -2073,8 +2167,22 @@ mod tests {
         );
         let conn3 = database::open_or_initialize(&p3.archive_path).unwrap();
         let info3 = database::entry_source_info(&conn3, &u3).unwrap().unwrap();
-        assert!(!entry_is_transcribable(&conn3, &p3.store_path, &info3).unwrap());
-        let err = transcribe_entry(&p3, &u3, &req2, &TranscribeOptions::default()).unwrap_err();
+        assert!(
+            !entry_is_transcribable(
+                &conn3,
+                &crate::blob_reader::LocalBlobReader::new(&p3.store_path),
+                &info3
+            )
+            .unwrap()
+        );
+        let err = transcribe_entry(
+            &p3,
+            &crate::blob_reader::LocalBlobReader::new(&p3.store_path),
+            &u3,
+            &req2,
+            &TranscribeOptions::default(),
+        )
+        .unwrap_err();
         assert!(is_not_transcribable_error(&err));
         assert_eq!(
             transcription_user_message(&err).as_deref(),
@@ -2147,7 +2255,14 @@ mod tests {
                         transcriber: Box::new(OverlapProbe { active, max_seen }),
                         settings: TranscriptionSettings { ffmpeg },
                     };
-                    transcribe_entry(&paths, &uid, &request, &TranscribeOptions::default()).unwrap()
+                    transcribe_entry(
+                        &paths,
+                        &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+                        &uid,
+                        &request,
+                        &TranscribeOptions::default(),
+                    )
+                    .unwrap()
                 })
             })
             .collect();

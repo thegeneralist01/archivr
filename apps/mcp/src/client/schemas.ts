@@ -123,7 +123,7 @@ export const EntryTranscriptionRecordSchema = looseObject({
 export const EntryDetailSchema = looseObject({
   summary: EntrySummarySchema,
   note: nullableString.optional(),
-  structured_root_relpath: z.string(),
+  structured_root_relpath: z.string(), // Empty for content-addressed archives; retained for older servers.
   source_metadata_json: z.string(),
   display_metadata_json: nullableString,
   artifacts: z.array(EntryArtifactSummarySchema),
@@ -561,12 +561,105 @@ export const BlobCleanupScanSchema = looseObject({
   orphaned_blob_rows: z.number(),
   deletable_files: z.number(),
   total_bytes: z.number(),
+  grace_seconds: z.number().optional(),
+  pending_remote_deletions: z.number().optional(),
 });
 export const BlobCleanupResultSchema = looseObject({
   deleted_blob_rows: z.number(),
   deleted_files: z.number(),
   freed_bytes: z.number(),
   errors: z.array(z.string()),
+  queued_remote_deletions: z.number().optional(),
+});
+
+// ── Storage (remote storage contract §13) ───────────────────────────────────
+
+export const StorageBackendStatusSchema = looseObject({
+  id: z.string(),
+  label: z.string(),
+  kind: z.enum(["directory", "sftp", "s3"]),
+  enabled: z.boolean(),
+  priority: z.number(),
+  required_for_eviction: z.boolean(),
+  encrypt: z.boolean(),
+  status: z.enum(["online", "degraded", "offline", "misconfigured", "unknown"]),
+  error_code: nullableString,
+  last_error: nullableString,
+  last_ok_at: nullableString,
+  last_sync_at: nullableString,
+  last_backup_at: nullableString,
+  last_scrub_at: nullableString,
+  present_count: z.number(),
+  present_bytes: z.number(),
+  pending_upload_count: z.number(),
+  pending_upload_bytes: z.number(),
+  pending_delete_count: z.number(),
+});
+
+export const StorageStatusSchema = looseObject({
+  archive_uid: z.string(),
+  configured: z.boolean(),
+  policy: looseObject({
+    mode: z.enum(["local_only", "remote_primary", "tiered", "replicated"]),
+    keep_local_below_bytes: z.number(),
+    max_local_bytes: z.number().nullable(),
+    min_local_age_hours: z.number(),
+    min_free_disk_bytes: z.number(),
+    read_cache_max_bytes: z.number(),
+    read_cache_small_threshold_bytes: z.number(),
+  }),
+  backup: looseObject({
+    enabled: z.boolean(),
+    target_backends: z.array(z.string()),
+    interval_minutes: z.number(),
+    retain_count: z.number(),
+    encrypt: z.boolean(),
+    last_backup_at: nullableString,
+  }),
+  encryption: looseObject({
+    enabled: z.boolean(),
+    key_id: nullableString,
+    key_loaded: z.boolean(),
+    key_ref_kind: z.enum(["env", "file", "auth_db"]).nullable(),
+  }),
+  local: looseObject({
+    blob_count: z.number(),
+    blob_bytes: z.number(),
+    cache_bytes: z.number(),
+    spool_bytes: z.number(),
+    disk_free_bytes: z.number(),
+    disk_total_bytes: z.number(),
+  }),
+  only_local_count: z.number(),
+  only_local_bytes: z.number(),
+  backends: z.array(StorageBackendStatusSchema),
+});
+
+export const StorageActionAcceptedSchema = looseObject({ job_id: z.number().int().positive() });
+
+export const EntryStorageSchema = looseObject({
+  pinned_local: z.boolean(),
+  summary: looseObject({
+    all_local: z.boolean(),
+    remote_backends: z.array(z.string()),
+    offline_only: z.boolean(),
+  }),
+  artifacts: z.array(looseObject({
+    artifact_index: z.number(),
+    artifact_role: z.string(),
+    sha256: z.string(),
+    byte_size: z.number(),
+    pinned_local: z.boolean(),
+    local: z.boolean(),
+    available: z.boolean(),
+    locations: z.array(looseObject({
+      backend_id: z.string(),
+      backend_label: z.string(),
+      state: z.enum(["present", "uploading", "missing", "corrupt"]),
+      encrypted: z.boolean(),
+      backend_status: z.enum(["online", "degraded", "offline", "misconfigured", "unknown"]),
+    })),
+  })),
 });
 
 // ── Error body ──────────────────────────────────────────────────────────────

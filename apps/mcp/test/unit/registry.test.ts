@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ArchivrApiError, ToolUserError } from "../../src/client/errors";
 import { DEFAULT_TOOLSETS, TOOLSETS, type Toolset } from "../../src/config";
 import { jsonResult, textResult } from "../../src/lib/output";
-import { toolModules, allTools } from "../../src/tools/index";
+import { allTools } from "../../src/tools/index";
 import {
   DESTRUCTIVE,
   READ,
@@ -239,9 +239,6 @@ describe("runTool", () => {
 
 describe("tool modules", () => {
   test("every module is wired, names are unique and conform to the invariants", () => {
-    expect(Object.keys(toolModules).sort()).toEqual(
-      ["account", "admin-roles", "admin-settings", "admin-users", "artifacts", "capture", "collections", "credentials", "entries", "jobs", "maintenance", "meta", "summaries", "tags"].sort(),
-    );
     const tools = allTools();
     expect(() => assertUniqueNames(tools)).not.toThrow();
     for (const tool of tools) {

@@ -704,7 +704,7 @@ pub fn download(
 
     let ytdlp = resolve_yt_dlp();
 
-    let temp_dir = store_path.join("temp").join(timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     std::fs::create_dir_all(&temp_dir)?;
 
     let cookie_file = write_stage_cookie_file(&temp_dir, &path, cookies)?;
@@ -786,7 +786,7 @@ pub fn download_subtitles(
 ) -> Result<Vec<StagedSubtitle>> {
     let ytdlp = resolve_yt_dlp();
 
-    let temp_dir = store_path.join("temp").join(stage_key);
+    let temp_dir = crate::spool::spool_path(store_path).join(stage_key);
     std::fs::create_dir_all(&temp_dir)?;
 
     let cookie_file = write_stage_cookie_file(&temp_dir, url, cookies)?;
@@ -852,7 +852,7 @@ pub fn download_audio_for_transcription(
     cookies: &HashMap<String, String>,
     timeout: Duration,
 ) -> Result<PathBuf> {
-    let temp_dir = store_path.join("temp").join(stage_key);
+    let temp_dir = crate::spool::spool_path(store_path).join(stage_key);
     std::fs::create_dir_all(&temp_dir)?;
 
     let cookie_file = write_stage_cookie_file(&temp_dir, url, cookies)?;

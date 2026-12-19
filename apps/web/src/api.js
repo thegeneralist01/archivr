@@ -131,9 +131,15 @@ export async function saveEntrySummary(archiveId, entryUid, { tldr, summary, tag
 // Text artifacts are served by the same entry-artifact endpoint as previews.
 // Keep credentials explicit because this helper is also used by public/private
 // archive views, and preserve the previous concise HTTP error contract.
+// A storage failure (remote backend offline, …) keeps its JSON fields so the
+// preview can say where the file lives.
 export async function fetchArtifactText(src, { signal } = {}) {
   const response = await fetch(src, { credentials: 'same-origin', signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const err = await responseError(response);
+    if (!isStorageError(err)) err.message = `HTTP ${response.status}`;
+    throw err;
+  }
   return response.text();
 }
 
@@ -718,14 +724,173 @@ export async function deleteCollection(archiveId, collUid) {
 }
 
 // ── Blob / orphan cleanup ─────────────────────────────────────────────────────
-export async function scanOrphanBlobs(archiveId) {
-  return getJson(`/api/archives/${archiveId}/blob-cleanup`)
+// `graceSeconds` (server minimum 60, default 900) skips blobs ingested more
+// recently. GET adds `pending_remote_deletions`; DELETE adds
+// `queued_remote_deletions` (remote copies are removed by the backend workers).
+function blobCleanupUrl(archiveId, graceSeconds) {
+  const query = Number.isInteger(graceSeconds) ? `?grace_seconds=${graceSeconds}` : ''
+  return `/api/archives/${archiveId}/blob-cleanup${query}`
 }
 
-export async function deleteOrphanBlobs(archiveId) {
-  const res = await fetch(`/api/archives/${archiveId}/blob-cleanup`, { method: 'DELETE' })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error ?? res.statusText) }
-  return res.json()
+export async function scanOrphanBlobs(archiveId, { graceSeconds } = {}) {
+  return storageRequest(blobCleanupUrl(archiveId, graceSeconds))
+}
+
+export async function deleteOrphanBlobs(archiveId, { graceSeconds } = {}) {
+  return storageRequest(blobCleanupUrl(archiveId, graceSeconds), { method: 'DELETE' })
+}
+
+// ── Storage (design 2026-12-19-remote-storage §13) ──────────────────────────
+// Every failure throws an Error with the server's message, `status`, and for
+// storage failures the `code`, `backend_id`, `backend_label` and
+// `retry_after_seconds` fields.
+
+const STORAGE_ERROR_FIELDS = ['code', 'backend_id', 'backend_label', 'retry_after_seconds'];
+
+async function responseError(res) {
+  const text = await res.text().catch(() => '');
+  let body = null;
+  try { body = JSON.parse(text); } catch { /* non-JSON body */ }
+  const err = new Error((typeof body?.error === 'string' && body.error) || `HTTP ${res.status}`);
+  err.status = res.status;
+  if (body && typeof body === 'object') {
+    for (const key of STORAGE_ERROR_FIELDS) {
+      if (body[key] != null) err[key] = body[key];
+    }
+  }
+  if (err.retry_after_seconds == null) {
+    const retryAfter = Number(res.headers?.get?.('Retry-After'));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) err.retry_after_seconds = retryAfter;
+  }
+  return err;
+}
+
+export function isStorageError(err) {
+  return typeof err?.code === 'string' && err.code.startsWith('storage_');
+}
+
+async function storageRequest(url, { method = 'GET', body, signal } = {}) {
+  const options = { method, signal };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, options);
+  if (!res.ok) throw await responseError(res);
+  return res.status === 204 ? null : res.json();
+}
+
+const storageUrl = (archiveId, path) => `/api/archives/${archiveId}/storage${path}`;
+const backendUrl = (archiveId, backendId, suffix = '') =>
+  storageUrl(archiveId, `/backends/${encodeURIComponent(backendId)}${suffix}`);
+
+export async function fetchStorageStatus(archiveId, { signal } = {}) {
+  return storageRequest(storageUrl(archiveId, '/status'), { signal });
+}
+
+// Both sections are full replacements. Resolves to the new status document.
+export async function updateStoragePolicy(archiveId, { local, backup }) {
+  return storageRequest(storageUrl(archiveId, '/policy'), { method: 'PUT', body: { local, backup } });
+}
+
+export async function createStorageBackend(archiveId, backend) {
+  return storageRequest(storageUrl(archiveId, '/backends'), { method: 'POST', body: backend });
+}
+
+// Secret values: omitted = unchanged, "" = clear, non-empty = set.
+export async function updateStorageBackend(archiveId, backendId, patch) {
+  return storageRequest(backendUrl(archiveId, backendId), { method: 'PATCH', body: patch });
+}
+
+// 409 when blobs exist only on this backend; `force` removes it anyway.
+export async function deleteStorageBackend(archiveId, backendId, { force = false } = {}) {
+  return storageRequest(backendUrl(archiveId, backendId, force ? '?force=true' : ''), { method: 'DELETE' });
+}
+
+// A failed check is still HTTP 200 with `ok: false`, `error_code` and `error`.
+export async function testStorageBackend(archiveId, backendId, { writeProbe = false } = {}) {
+  return storageRequest(backendUrl(archiveId, backendId, '/test'), { method: 'POST', body: { write_probe: writeProbe } });
+}
+
+// Resolves to { host_key_sha256, key_type } for the user to verify and pin.
+export async function probeSftpHostKey(archiveId, { host, port }) {
+  return storageRequest(storageUrl(archiveId, '/sftp/probe-host-key'), { method: 'POST', body: { host, port } });
+}
+
+// OWNER. Resolves once to { key_id, recovery_key, recovery_kit_text }; 409 when
+// encryption is already enabled. A null keyRef stores the key in the auth DB.
+export async function initStorageEncryption(archiveId, { recoveryKey = null, keyRef = null } = {}) {
+  return storageRequest(storageUrl(archiveId, '/encryption/init'), {
+    method: 'POST',
+    body: { recovery_key: recoveryKey, key_ref: keyRef },
+  });
+}
+
+// Storage actions resolve to { job_id }.
+export async function runStorageSync(archiveId, { backendId = null } = {}) {
+  return storageRequest(storageUrl(archiveId, '/actions/sync'), { method: 'POST', body: { backend_id: backendId } });
+}
+
+export async function runStorageBackup(archiveId) {
+  return storageRequest(storageUrl(archiveId, '/actions/backup'), { method: 'POST', body: {} });
+}
+
+export async function runStorageScrub(archiveId, { backendId, mode, samplePercent = 100 }) {
+  return storageRequest(storageUrl(archiveId, '/actions/scrub'), {
+    method: 'POST',
+    body: { backend_id: backendId, mode, sample_percent: samplePercent },
+  });
+}
+
+export async function runStorageReconcile(archiveId, { backendId, deleteOrphans = false, graceSeconds = 86400 }) {
+  return storageRequest(storageUrl(archiveId, '/actions/reconcile'), {
+    method: 'POST',
+    body: { backend_id: backendId, delete_orphans: deleteOrphans, grace_seconds: graceSeconds },
+  });
+}
+
+export async function fetchStorageJobs(archiveId, { kind, limit, signal } = {}) {
+  const params = new URLSearchParams();
+  if (kind) params.set('kind', kind);
+  if (limit) params.set('limit', String(limit));
+  const query = params.toString() ? `?${params}` : '';
+  return storageRequest(storageUrl(archiveId, `/jobs${query}`), { signal });
+}
+
+export async function fetchEntryStorage(archiveId, entryUid, { signal } = {}) {
+  return storageRequest(`/api/archives/${archiveId}/entries/${entryUid}/storage`, { signal });
+}
+
+// Resolves to the entry placement document.
+export async function setEntryStoragePin(archiveId, entryUid, pinnedLocal) {
+  return storageRequest(`/api/archives/${archiveId}/entries/${entryUid}/storage/pin`, {
+    method: 'POST',
+    body: { pinned_local: pinnedLocal },
+  });
+}
+
+// Clears the pin and queues sync + eviction. Resolves to { job_id }.
+export async function offloadEntryStorage(archiveId, entryUid) {
+  return storageRequest(`/api/archives/${archiveId}/entries/${entryUid}/storage/offload`, { method: 'POST', body: {} });
+}
+
+// <img>, <video> and <iframe> cannot read a failed response, so after a load
+// error the preview re-requests one byte of the same URL to learn why.
+// Resolves to the storage error (see responseError) or null when the URL loads
+// or failed for another reason.
+export async function probeStorageError(url, { signal } = {}) {
+  let res;
+  try {
+    res = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'same-origin', signal });
+  } catch {
+    return null;
+  }
+  if (res.ok) {
+    res.body?.cancel?.().catch?.(() => {});
+    return null;
+  }
+  const err = await responseError(res);
+  return isStorageError(err) ? err : null;
 }
 
 // ── Re-archive ────────────────────────────────────────────────────────────────

@@ -155,6 +155,10 @@ in
         ARCHIVR_PHONON2_CLI, LLM provider settings). Merged over defaults that
         point HOME, XDG_CACHE_HOME and HF_HOME into the state directory, so
         Python transcription engines can cache downloaded weights.
+        Non-secret ARCHIVR_STORAGE_* overrides may be set here. Storage policy
+        and backends live in each archive's .archivr/storage.toml, not the
+        generated server registry. Never put storage credentials or recovery
+        keys here: use environmentFile or systemd credentials instead.
       '';
     };
 
@@ -178,7 +182,15 @@ in
       default = null;
       description = ''
         Optional systemd EnvironmentFile (KEY=value lines) for settings that
-        should stay out of the Nix store, such as LLM API keys.
+        should stay out of the Nix store, such as LLM API keys and storage
+        credentials referenced by env:VARIABLE in .archivr/storage.toml.
+        For file: references, supply service-readable protected secret files,
+        or add systemd.services.archivr-server.serviceConfig.LoadCredential
+        entries and reference their private copies under
+        /run/credentials/archivr-server.service/. Use string paths, not Nix
+        file literals, for secret sources. Custom writable spool/cache paths
+        and directory backends outside the archive also need ReadWritePaths
+        and, where applicable, mount dependencies. See docs/guide/storage.md.
       '';
     };
   };

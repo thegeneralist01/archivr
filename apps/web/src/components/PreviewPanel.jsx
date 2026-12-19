@@ -6,6 +6,7 @@ import TweetPreview from './TweetPreview';
 import TextPreview from './TextPreview';
 import SitePreview from './SitePreview';
 import TranscriptView from './TranscriptView';
+import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
 import { trackDisplayLabel } from '../transcripts';
 import { useEntryTranscription } from '../useEntryTranscription';
 
@@ -17,6 +18,24 @@ const CONTENT_TYPES = {
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
   mkv: 'video/x-matroska', avi: 'video/x-msvideo', m4v: 'video/mp4', ogv: 'video/ogg',
 };
+
+// The inline player swaps itself for a notice when the file is on an
+// unreachable storage backend.
+function InlineAudio({ audioRef, src, onTimeUpdate }) {
+  const storage = useMediaStorageError(src);
+  if (storage.error) return <StorageOfflineNotice error={storage.error} onRetry={storage.retry} />;
+  return (
+    <audio
+      key={storage.attempt}
+      ref={audioRef}
+      src={src}
+      controls
+      onTimeUpdate={onTimeUpdate}
+      onError={storage.check}
+      style={{ marginTop: '8px', width: '100%', maxWidth: '400px' }}
+    />
+  );
+}
 
 export default function PreviewPanel({
   archiveId,
@@ -235,12 +254,10 @@ export default function PreviewPanel({
             <span style={{ color: 'var(--ink)', fontSize: '0.95rem', fontWeight: 600 }}>
               {summary.title || entryUid}
             </span>
-            <audio
-              ref={audioRef}
+            <InlineAudio
+              audioRef={audioRef}
               src={primaryMediaUrl}
-              controls
               onTimeUpdate={e => setCurrentTime(e.currentTarget.currentTime)}
-              style={{ marginTop: '8px', width: '100%', maxWidth: '400px' }}
             />
             {showTranscriptDrawer && (
               <button

@@ -6,7 +6,7 @@ use crate::hash::hash_file;
 pub fn save(path: String, store_path: &Path, timestamp: &String) -> Result<String> {
     println!("Saving path: {path}");
 
-    let temp_dir = store_path.join("temp").join(timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     std::fs::create_dir_all(&temp_dir)?;
 
     let in_file = Path::new(path.trim_start_matches("file://"));

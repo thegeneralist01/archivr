@@ -14,8 +14,7 @@ use uuid::Uuid;
 
 use crate::archive::ArchivePaths;
 use crate::capture;
-use crate::database::{self, BlobRecord, NewArtifact};
-use crate::downloader::store;
+use crate::database::{self, NewArtifact};
 use crate::downloader::ytdlp::{self, StagedSubtitle, SubtitleKind, language_base};
 
 pub const SUBTITLE_ARTIFACT_ROLE: &str = "subtitle";
@@ -23,6 +22,28 @@ pub const SUBTITLE_ORIGIN_CAPTURE: &str = "capture";
 pub const SUBTITLE_ORIGIN_SUMMARY_FETCH: &str = "summary_fetch";
 /// Origin of a track produced by local transcription (`kind: "transcribed"`).
 pub const SUBTITLE_ORIGIN_TRANSCRIPTION: &str = "transcription";
+
+/// Artifact format survives content deduplication to a blob with another extension.
+pub fn artifact_format(
+    relpath: &str,
+    mime: &str,
+    metadata_json: Option<&str>,
+) -> Option<SubtitleFormat> {
+    metadata_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|json| {
+            json["format"]
+                .as_str()
+                .and_then(|format| SubtitleFormat::detect(format, ""))
+        })
+        .or_else(|| {
+            let ext = Path::new(relpath)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("");
+            SubtitleFormat::detect(ext, mime)
+        })
+}
 
 /// Result of [`fetch_subtitles_for_entry`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -101,6 +122,7 @@ pub struct SubtitleTrackMeta {
 /// Moves staged subtitle files into `raw/`. Files that fail to archive or have
 /// an unsupported format are logged and skipped — subtitles never fail a capture.
 pub fn archive_staged_subtitles(
+    conn: &Connection,
     store_path: &Path,
     staged: Vec<StagedSubtitle>,
 ) -> Vec<ArchivedSubtitle> {
@@ -114,7 +136,9 @@ pub fn archive_staged_subtitles(
             );
             continue;
         };
-        match store::archive_staged_file(&sub.path, store_path) {
+        match crate::ingest::ingest_file(conn, store_path, &sub.path, Some(format.mime()))
+            .map(|blob| PathBuf::from(blob.raw_relpath))
+        {
             Ok(raw_relpath) => archived.push(ArchivedSubtitle {
                 raw_relpath,
                 language: sub.language,
@@ -196,11 +220,11 @@ pub fn sanitize_model_name(model: &str) -> String {
 
 /// Inserts one `subtitle` artifact per row with the given metadata, in one
 /// `BEGIN IMMEDIATE` transaction; rows whose blob is already a subtitle of
-/// the entry, or whose file can't be stat'ed, are skipped. Refreshes the
+/// the entry are skipped. Refreshes the
 /// entry's cached bytes and returns the number of rows inserted.
 fn insert_subtitle_rows(
     conn: &Connection,
-    store_path: &Path,
+    _store_path: &Path,
     entry_id: i64,
     rows: &[(&ArchivedSubtitle, serde_json::Value)],
 ) -> Result<usize> {
@@ -219,23 +243,8 @@ fn insert_subtitle_rows(
             .and_then(|s| s.to_str())
             .with_context(|| format!("subtitle path has no hash stem: {relpath}"))?
             .to_string();
-        let byte_size = match fs::metadata(store_path.join(&sub.raw_relpath)) {
-            Ok(meta) => meta.len() as i64,
-            Err(e) => {
-                eprintln!("warn: skipping archived subtitle {relpath}: {e:#}");
-                continue;
-            }
-        };
-        let blob_id = database::upsert_blob(
-            &tx,
-            &BlobRecord {
-                sha256,
-                byte_size,
-                mime_type: Some(sub.format.mime().to_string()),
-                extension: Some(sub.format.extension().to_string()),
-                raw_relpath: relpath.clone(),
-            },
-        )?;
+        let blob_id =
+            database::blob_id_by_sha256(&tx, &sha256)?.context("subtitle was not ingested")?;
         if database::entry_has_artifact_blob(&tx, entry_id, SUBTITLE_ARTIFACT_ROLE, blob_id)? {
             continue;
         }
@@ -262,19 +271,22 @@ fn insert_subtitle_rows(
 /// transcript. Unreadable or unsupported files do not count.
 pub(crate) fn usable_subtitle_count(
     conn: &Connection,
-    store_path: &Path,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_id: i64,
 ) -> Result<usize> {
     let artifacts = database::list_entry_artifacts_by_role(conn, entry_id, SUBTITLE_ARTIFACT_ROLE)?;
     Ok(artifacts
         .iter()
         .filter(|a| {
-            let ext = Path::new(&a.relpath)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("");
-            SubtitleFormat::detect(ext, a.mime_type.as_deref().unwrap_or("")).is_some()
-                && fs::read_to_string(store_path.join(&a.relpath))
+            artifact_format(
+                &a.relpath,
+                a.mime_type.as_deref().unwrap_or(""),
+                a.metadata_json.as_deref(),
+            )
+            .is_some()
+                && reader
+                    .materialize(&a.relpath)
+                    .and_then(|blob| fs::read_to_string(blob.path()).map_err(Into::into))
                     .map(|raw| !subtitle_to_transcript(&raw).is_empty())
                     .unwrap_or(false)
         })
@@ -305,6 +317,7 @@ pub(crate) fn existing_original_language(
 /// errors propagate.
 pub fn fetch_subtitles_for_entry(
     paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     entry_uid: &str,
     cookie_rules: &[database::CookieRule],
 ) -> Result<SubtitleFetchOutcome> {
@@ -327,7 +340,7 @@ pub fn fetch_subtitles_for_entry(
     };
 
     let store_path = &paths.store_path;
-    if usable_subtitle_count(&conn, store_path, info.entry_id)? > 0 {
+    if usable_subtitle_count(&conn, reader, info.entry_id)? > 0 {
         return Ok(nothing_added());
     }
 
@@ -352,7 +365,7 @@ pub fn fetch_subtitles_for_entry(
     };
 
     let stage_key = format!("subs-{}", Uuid::new_v4().simple());
-    let stage_dir = store_path.join("temp").join(&stage_key);
+    let stage_dir = crate::spool::spool_path(store_path).join(&stage_key);
     let staged = match ytdlp::download_subtitles(
         &url, store_path, &stage_key, &request, &cookies, timeout,
     ) {
@@ -366,7 +379,7 @@ pub fn fetch_subtitles_for_entry(
             });
         }
     };
-    let archived = archive_staged_subtitles(store_path, staged);
+    let archived = archive_staged_subtitles(&conn, store_path, staged);
     let _ = fs::remove_dir_all(&stage_dir);
 
     let added = register_subtitle_artifacts(
@@ -531,12 +544,11 @@ pub fn list_entry_subtitle_tracks(
         if role != SUBTITLE_ARTIFACT_ROLE {
             continue;
         }
-        let ext = Path::new(&relpath)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default();
-        let Some(fmt) = SubtitleFormat::detect(ext, mime_type.as_deref().unwrap_or_default())
-        else {
+        let Some(fmt) = artifact_format(
+            &relpath,
+            mime_type.as_deref().unwrap_or_default(),
+            metadata_json.as_deref(),
+        ) else {
             continue;
         };
         let meta = parse_subtitle_metadata(metadata_json.as_deref());
@@ -793,7 +805,7 @@ mod tests {
     }
 
     fn stage_vtt(store_path: &Path, name: &str, body: &str) -> StagedSubtitle {
-        let dir = store_path.join("temp").join("stage");
+        let dir = crate::spool::spool_path(store_path).join("stage");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         fs::write(&path, body).unwrap();
@@ -804,6 +816,49 @@ mod tests {
             format: "vtt".to_string(),
             original_language: Some("de".to_string()),
         }
+    }
+
+    #[test]
+    fn subtitle_format_survives_dedup_to_text_blob_and_remote_materialization() {
+        let (_temp, paths, entry) = archive_fixture("youtube", "video", None);
+        let conn = database::open_or_initialize(&paths.archive_path).unwrap();
+        let body = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHallo Welt\n";
+        let text = crate::ingest::ingest_bytes(
+            &conn,
+            &paths.store_path,
+            body.as_bytes(),
+            Some("txt"),
+            Some("text/plain"),
+        )
+        .unwrap();
+        let archived = archive_staged_subtitles(
+            &conn,
+            &paths.store_path,
+            vec![stage_vtt(&paths.store_path, "same.vtt", body)],
+        );
+        assert_eq!(archived[0].raw_relpath.to_string_lossy(), text.raw_relpath);
+        register_subtitle_artifacts(
+            &conn,
+            &paths.store_path,
+            entry.id,
+            &archived,
+            SUBTITLE_ORIGIN_CAPTURE,
+        )
+        .unwrap();
+        let tracks = list_entry_subtitle_tracks(&conn, entry.id).unwrap();
+        assert_eq!(tracks[0].format, "vtt");
+        let remote = tempfile::tempdir().unwrap();
+        fs::rename(paths.store_path.join("raw"), remote.path().join("raw")).unwrap();
+        let reader = crate::blob_reader::LocalBlobReader::new(remote.path());
+        assert_eq!(usable_subtitle_count(&conn, &reader, entry.id).unwrap(), 1);
+        let input = crate::summarizer::build_summary_input(
+            &paths,
+            &reader,
+            &entry.entry_uid,
+            crate::summarizer::SummaryBuildOptions::default(),
+        )
+        .unwrap();
+        assert!(input.request.content.contains("Hallo Welt"));
     }
 
     #[test]
@@ -818,6 +873,7 @@ mod tests {
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
 
         let first = archive_staged_subtitles(
+            &conn,
             store_path,
             vec![stage_vtt(store_path, "a.de-orig.vtt", body)],
         );
@@ -837,6 +893,7 @@ mod tests {
 
         // Same bytes fetched again: raw move dedupes, registration skips.
         let second = archive_staged_subtitles(
+            &conn,
             store_path,
             vec![stage_vtt(store_path, "b.de-orig.vtt", body)],
         );
@@ -868,7 +925,12 @@ mod tests {
         assert_eq!(stored["origin"], SUBTITLE_ORIGIN_CAPTURE);
 
         assert_eq!(
-            usable_subtitle_count(&conn, store_path, entry.id).unwrap(),
+            usable_subtitle_count(
+                &conn,
+                &crate::blob_reader::LocalBlobReader::new(store_path),
+                entry.id
+            )
+            .unwrap(),
             1
         );
         assert_eq!(
@@ -883,24 +945,50 @@ mod tests {
         // Each of these returns before any yt-dlp process could be spawned.
         let (_t1, web_paths, web) = archive_fixture("web", "page", Some("https://example.com/"));
         assert_eq!(
-            fetch_subtitles_for_entry(&web_paths, &web.entry_uid, &[]).unwrap(),
+            fetch_subtitles_for_entry(
+                &web_paths,
+                &crate::blob_reader::LocalBlobReader::new(&web_paths.store_path),
+                &web.entry_uid,
+                &[]
+            )
+            .unwrap(),
             SubtitleFetchOutcome::default()
         );
 
         let (_t2, offline_paths, offline) =
             archive_fixture("youtube", "video", Some("youtube-test:offline"));
         assert_eq!(
-            fetch_subtitles_for_entry(&offline_paths, &offline.entry_uid, &[]).unwrap(),
+            fetch_subtitles_for_entry(
+                &offline_paths,
+                &crate::blob_reader::LocalBlobReader::new(&offline_paths.store_path),
+                &offline.entry_uid,
+                &[]
+            )
+            .unwrap(),
             SubtitleFetchOutcome::default()
         );
 
         let (_t3, no_url_paths, no_url) = archive_fixture("youtube", "video", None);
         assert_eq!(
-            fetch_subtitles_for_entry(&no_url_paths, &no_url.entry_uid, &[]).unwrap(),
+            fetch_subtitles_for_entry(
+                &no_url_paths,
+                &crate::blob_reader::LocalBlobReader::new(&no_url_paths.store_path),
+                &no_url.entry_uid,
+                &[]
+            )
+            .unwrap(),
             SubtitleFetchOutcome::default()
         );
 
-        assert!(fetch_subtitles_for_entry(&web_paths, "entry_missing", &[]).is_err());
+        assert!(
+            fetch_subtitles_for_entry(
+                &web_paths,
+                &crate::blob_reader::LocalBlobReader::new(&web_paths.store_path),
+                "entry_missing",
+                &[]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -911,6 +999,7 @@ mod tests {
         let conn = database::open_or_initialize(&paths.archive_path).unwrap();
         // An unusable (empty) track still carries the original language.
         let archived = archive_staged_subtitles(
+            &conn,
             store_path,
             vec![stage_vtt(store_path, "e.de-orig.vtt", "WEBVTT\n")],
         );
@@ -923,7 +1012,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            fetch_subtitles_for_entry(&paths, &entry.entry_uid, &[]).unwrap(),
+            fetch_subtitles_for_entry(
+                &paths,
+                &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
+                &entry.entry_uid,
+                &[]
+            )
+            .unwrap(),
             SubtitleFetchOutcome {
                 added: 0,
                 original_language: Some("de".to_string()),
@@ -949,7 +1044,7 @@ mod tests {
             s
         };
 
-        let first = archive_staged_subtitles(store_path, vec![staged("t1.vtt")]);
+        let first = archive_staged_subtitles(&conn, store_path, vec![staged("t1.vtt")]);
         assert_eq!(first.len(), 1);
         assert_eq!(
             register_transcript_artifact(
@@ -963,7 +1058,7 @@ mod tests {
             .unwrap(),
             1
         );
-        let second = archive_staged_subtitles(store_path, vec![staged("t2.vtt")]);
+        let second = archive_staged_subtitles(&conn, store_path, vec![staged("t2.vtt")]);
         assert_eq!(
             register_transcript_artifact(
                 &conn,

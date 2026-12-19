@@ -21,11 +21,12 @@ describe("response schemas parse the shapes the server sends", () => {
   test("entries, detail, summary", () => {
     expect(S.EntrySummaryListSchema.parse([entry])).toHaveLength(1);
     const detail = S.EntryDetailSchema.parse({
-      summary: entry, structured_root_relpath: "x", source_metadata_json: "{}", display_metadata_json: null,
+      summary: entry, structured_root_relpath: "", source_metadata_json: "{}", display_metadata_json: null,
       artifacts: [{ artifact_role: "primary", storage_area: "raw", relpath: "a/b", byte_size: null }],
       latest_summary: summaryRecord, summary_attempt: null,
     });
     expect(detail.artifacts[0]?.byte_size).toBeNull();
+    expect(detail.structured_root_relpath).toBe("");
     expect(S.EntrySummaryResponseSchema.parse({ entry_uid: "e", summary: null }).attempt).toBeUndefined();
     expect(S.EntrySummaryResponseSchema.parse({ entry_uid: "e", summary: summaryRecord, attempt: null }).attempt).toBeNull();
     expect(S.RequestSummaryResponseSchema.parse({ ...summaryRecord, status: "pending" }).status).toBe("pending");

@@ -21,7 +21,8 @@ Content is stored in SQLite with SHA3-256 blob deduplication, hierarchical tags,
 - **Social media** — YouTube (videos, shorts, playlists, channels with sync mode; subtitles saved with each video by default), X/Twitter (tweet and thread JSON + media), Instagram, TikTok, Facebook, Reddit, Snapchat via yt-dlp
 - **Web pages** — self-contained HTML snapshots via SingleFile + Chromium; optional Freedium mirror for paywalled articles; reader mode
 - **Text notes and local files** — byte-preserving plain-text or Markdown notes; any file from disk via the CLI
-- **Deduplication** — content-addressed blob store shared by all captures; identical files are stored once
+- **Deduplication** — immutable, content-addressed blobs; identical files within an archive are stored once
+- **Remote and tiered storage** — local disks, SFTP and S3-compatible backends; small-file retention, client-side encryption, database backups and fresh-machine [recovery](docs/guide/storage.md)
 - **Tags and search** — hierarchical tag tree and full-text search, including the latest completed summary
 - **Multiple archives** — one server mounts any number of archives from a TOML config
 - **Role-based auth** — Guest / User / Admin / Owner and custom roles; session cookies and scoped, expiring API tokens; Argon2 passwords

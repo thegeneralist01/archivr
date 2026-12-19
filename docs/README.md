@@ -9,6 +9,7 @@ Repository-wide documentation. Each module also documents itself in its own `REA
 | [Getting started](guide/getting-started.md) | Run with Nix or Docker, create the owner account |
 | [Capturing content](guide/capturing.md) | Supported inputs, playlists and channels, quality, subtitles, local transcription, text notes, deep links |
 | [Configuration](guide/configuration.md) | Server TOML config and every `ARCHIVR_*` environment variable, including LLM providers |
+| [Storage and recovery](guide/storage.md) | Local/remote/tiered storage, directory/SFTP/S3 backends, encryption, backups and fresh-machine restore |
 | [yt-dlp and Deno](guide/yt-dlp.md) | Keeping yt-dlp and its JS runtime current, troubleshooting |
 | [Deployment](guide/deployment.md) | Security, NixOS module, Docker |
 | [Keyboard shortcuts](guide/keyboard.md) | Vim-style navigation of the web UI |

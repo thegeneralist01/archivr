@@ -278,7 +278,7 @@ fn download_response_capped(
         return Err(over_limit(max));
     }
 
-    let temp_dir = store_path.join("temp").join(timestamp);
+    let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     std::fs::create_dir_all(&temp_dir).context("failed to create temp dir")?;
 
     let out_file = temp_dir.join(format!("{timestamp}{extension}"));
@@ -715,6 +715,7 @@ mod tests {
         .unwrap();
         let result = crate::capture::perform_capture(
             &paths,
+            &crate::blob_reader::LocalBlobReader::new(&paths.store_path),
             &format!("http://{addr}/one-time.pdf"),
             None,
             None,

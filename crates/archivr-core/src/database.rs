@@ -1,3 +1,7 @@
+pub mod placement;
+pub mod storage_admin;
+pub mod storage_ops;
+
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -7,6 +11,13 @@ use uuid::Uuid;
 
 pub const DATABASE_FILE_NAME: &str = "archivr.sqlite";
 pub const DEFAULT_USERNAME: &str = "local-admin";
+
+#[cfg(test)]
+pub(crate) fn test_connection() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    initialize_schema(&conn).unwrap();
+    conn
+}
 
 #[derive(Debug, Clone)]
 pub struct ArchiveRun {
@@ -313,7 +324,24 @@ pub fn open_or_initialize(archive_path: &Path) -> Result<Connection> {
             archive_path.display()
         )
     })?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     initialize_schema(&conn)?;
+    Ok(conn)
+}
+
+/// Opens an archive database that `open_or_initialize` has already set up, without running the
+/// schema/migration pass. That pass writes, so a connection opened while another connection on the
+/// same thread holds a write transaction (a capture reading back a blob it just ingested) would
+/// wait out `busy_timeout` and fail. Storage read paths and workers use this.
+pub fn open_existing(archive_path: &Path) -> Result<Connection> {
+    let conn = Connection::open(database_path(archive_path)).with_context(|| {
+        format!(
+            "failed to open archive database in {}",
+            archive_path.display()
+        )
+    })?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(conn)
 }
 
@@ -608,6 +636,8 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
         )?;
     }
 
+    initialize_storage_schema(conn)?;
+
     // Migration: add notes_json column to existing capture_jobs tables.
     // Silently ignored when the column already exists (idempotent).
     let _ = conn.execute("ALTER TABLE capture_jobs ADD COLUMN notes_json TEXT", []);
@@ -734,6 +764,262 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Stable archive identity, created once even when several processes open an archive.
+pub fn archive_uid(conn: &Connection) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT archive_uid FROM archive_meta WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn initialize_storage_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS archive_meta (
+            id INTEGER PRIMARY KEY CHECK(id = 1), archive_uid TEXT NOT NULL, created_at TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS storage_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS idx_blobs_raw_relpath ON blobs(raw_relpath);
+         CREATE TABLE IF NOT EXISTS blob_locations (
+            blob_id INTEGER NOT NULL REFERENCES blobs(id) ON DELETE CASCADE,
+            backend_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('present','uploading','missing','corrupt')),
+            object_key TEXT NOT NULL, stored_size INTEGER NOT NULL, stored_sha256 TEXT,
+            encrypted INTEGER NOT NULL DEFAULT 0, key_id TEXT, verified_at TEXT, last_error TEXT,
+            retry_count INTEGER NOT NULL DEFAULT 0, next_retry_at TEXT, updated_at TEXT NOT NULL,
+            PRIMARY KEY(blob_id, backend_id));
+         CREATE INDEX IF NOT EXISTS idx_blob_locations_backend_state ON blob_locations(backend_id,state,next_retry_at);
+         CREATE INDEX IF NOT EXISTS idx_blob_locations_object_key ON blob_locations(backend_id,object_key);
+         CREATE TABLE IF NOT EXISTS storage_deletions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, backend_id TEXT NOT NULL, object_key TEXT NOT NULL,
+            blob_sha256 TEXT NOT NULL, created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TEXT, last_error TEXT, UNIQUE(backend_id,object_key));
+         CREATE INDEX IF NOT EXISTS idx_storage_deletions_due ON storage_deletions(backend_id,next_retry_at);
+         CREATE INDEX IF NOT EXISTS idx_storage_deletions_sha ON storage_deletions(blob_sha256);
+         CREATE TABLE IF NOT EXISTS storage_leases (
+            lease_key TEXT PRIMARY KEY, owner_id TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS storage_backend_status (
+            backend_id TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status IN ('online','degraded','offline','misconfigured')),
+            last_ok_at TEXT, last_error_at TEXT, last_error TEXT, error_code TEXT,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0, next_probe_at TEXT,
+            last_sync_at TEXT, last_backup_at TEXT, last_scrub_at TEXT);
+         CREATE TABLE IF NOT EXISTS storage_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_kind TEXT NOT NULL CHECK(job_kind IN ('sync','evict','backup','scrub','reconcile','migrate')),
+            backend_id TEXT, status TEXT NOT NULL CHECK(status IN ('running','completed','failed')),
+            summary_json TEXT NOT NULL DEFAULT '{}', error_text TEXT, started_at TEXT NOT NULL, finished_at TEXT);
+         CREATE INDEX IF NOT EXISTS idx_storage_jobs_kind_started ON storage_jobs(job_kind,started_at DESC);"
+    )?;
+    let _ = conn.execute(
+        "ALTER TABLE blobs ADD COLUMN pinned_local INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE blobs ADD COLUMN last_ingested_at TEXT", []);
+    let has_identity: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM archive_meta WHERE id=1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_identity {
+        conn.execute(
+            "INSERT OR IGNORE INTO archive_meta(id,archive_uid,created_at) VALUES(1,?1,?2)",
+            params![Uuid::new_v4().to_string(), now_timestamp()],
+        )?;
+    }
+    if !storage_migration_applied(conn, "backfill_local_blob_locations_v1")? {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        if !storage_migration_applied(&tx, "backfill_local_blob_locations_v1")? {
+            tx.execute(
+                "UPDATE blobs SET last_ingested_at = created_at WHERE last_ingested_at IS NULL",
+                [],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO blob_locations(blob_id,backend_id,state,object_key,stored_size,updated_at)
+                 SELECT id,'local','present',raw_relpath,byte_size,?1 FROM blobs",
+                [now_timestamp()],
+            )?;
+            mark_storage_migration(&tx, "backfill_local_blob_locations_v1")?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+pub fn storage_migration_applied(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM storage_migrations WHERE name = ?1)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn mark_storage_migration(conn: &Connection, name: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO storage_migrations(name,applied_at) VALUES(?1,?2)",
+        params![name, now_timestamp()],
+    )?;
+    Ok(())
+}
+
+/// Chooses the canonical path and publishes prepared bytes under the same short
+/// write lock as placement metadata. `publish` may only perform the final atomic
+/// rename/unlink and SQL reads: hashing, copying and file fsync must finish first.
+pub(crate) fn commit_ingested_blob(
+    conn: &Connection,
+    blob: &BlobRecord,
+    publish: impl FnOnce(&Connection, &BlobRecord) -> Result<()>,
+) -> Result<(i64, BlobRecord, bool)> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let existing = get_blob_by_sha256(&tx, &blob.sha256)?;
+    let reused = existing.is_some();
+    let canonical = existing.unwrap_or_else(|| blob.clone());
+    publish(&tx, &canonical)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO blobs(sha256,byte_size,mime_type,extension,raw_relpath,created_at,last_ingested_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?6)",
+        params![blob.sha256,blob.byte_size,blob.mime_type,blob.extension,blob.raw_relpath,now_timestamp()],
+    )?;
+    let id = blob_id_by_sha256(&tx, &blob.sha256)?.context("ingested blob disappeared")?;
+    tx.execute(
+        "UPDATE blobs SET last_ingested_at = ?1 WHERE id = ?2",
+        params![now_timestamp(), id],
+    )?;
+    tx.execute(
+        "DELETE FROM storage_deletions WHERE blob_sha256 = ?1",
+        [&blob.sha256],
+    )?;
+    tx.execute(
+        "INSERT INTO blob_locations(blob_id,backend_id,state,object_key,stored_size,verified_at,updated_at)
+         VALUES(?1,'local','present',?2,?3,?4,?4)
+         ON CONFLICT(blob_id,backend_id) DO UPDATE SET state='present',object_key=excluded.object_key,
+         stored_size=excluded.stored_size,encrypted=0,key_id=NULL,stored_sha256=NULL,
+         verified_at=excluded.verified_at,updated_at=excluded.updated_at,last_error=NULL,retry_count=0,next_retry_at=NULL",
+        params![id,canonical.raw_relpath,canonical.byte_size,now_timestamp()],
+    )?;
+    tx.commit()?;
+    Ok((id, canonical, reused))
+}
+
+/// Marks an existing blob as re-captured without claiming any new physical placement.
+pub fn touch_ingested_blob(conn: &Connection, blob_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE blobs SET last_ingested_at=?1 WHERE id=?2",
+        params![now_timestamp(), blob_id],
+    )?;
+    conn.execute(
+        "DELETE FROM storage_deletions WHERE blob_sha256=(SELECT sha256 FROM blobs WHERE id=?1)",
+        [blob_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn local_blob_is_present(conn: &Connection, sha256: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM blob_locations l JOIN blobs b ON b.id=l.blob_id
+         WHERE b.sha256=?1 AND l.backend_id='local' AND l.state='present')",
+        [sha256],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn blob_id_by_sha256(conn: &Connection, sha256: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT id FROM blobs WHERE sha256 = ?1", [sha256], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+pub fn blob_by_relpath(conn: &Connection, relpath: &str) -> Result<Option<(i64, BlobRecord)>> {
+    Ok(conn.query_row(
+        "SELECT id,sha256,byte_size,mime_type,extension,raw_relpath FROM blobs WHERE raw_relpath=?1",
+        [relpath], |row| Ok((row.get(0)?, BlobRecord {
+            sha256:row.get(1)?, byte_size:row.get(2)?, mime_type:row.get(3)?,
+            extension:row.get(4)?, raw_relpath:row.get(5)?,
+        })),
+    ).optional()?)
+}
+
+/// Resolves logical tweet filenames without depending on their physical storage layout.
+pub fn tweet_artifact_relpath(
+    conn: &Connection,
+    entry_id: i64,
+    tweet_id: &str,
+) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT relpath FROM entry_artifacts WHERE entry_id = ?1 AND artifact_role = 'raw_tweet_json'
+         AND logical_path = ?2 ORDER BY id LIMIT 1",
+        params![entry_id,format!("tweet-{tweet_id}.json")], |row| row.get(0),
+    ).optional()?)
+}
+
+pub fn existing_tweet_relpath(conn: &Connection, tweet_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT ea.relpath FROM entry_artifacts ea JOIN archived_entries e ON e.id=ea.entry_id
+         JOIN source_identities si ON si.id=e.source_identity_id
+         WHERE si.source_kind='x' AND si.external_id=?1 AND ea.artifact_role='raw_tweet_json'
+         AND ea.logical_path=?2 ORDER BY ea.id DESC LIMIT 1",
+            params![tweet_id, format!("tweet-{tweet_id}.json")],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub fn legacy_tweet_artifacts(conn: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut stmt=conn.prepare("SELECT id,relpath FROM entry_artifacts WHERE storage_area='raw_tweets' AND artifact_role='raw_tweet_json' ORDER BY id")?;
+    Ok(stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn migrate_tweet_artifact(
+    conn: &Connection,
+    id: i64,
+    relpath: &str,
+    blob_id: i64,
+    logical_path: &str,
+) -> Result<()> {
+    conn.execute("UPDATE entry_artifacts SET storage_area='raw',relpath=?1,blob_id=?2,logical_path=?3 WHERE id=?4 AND storage_area='raw_tweets'",
+        params![relpath,blob_id,logical_path,id])?;
+    Ok(())
+}
+
+pub fn get_storage_secret(conn: &Connection, secret_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT value_text FROM storage_secrets WHERE secret_id=?1",
+            [secret_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+pub fn set_storage_secret(
+    conn: &Connection,
+    secret_id: &str,
+    value: &str,
+    updated_by: Option<i64>,
+) -> Result<()> {
+    conn.execute("INSERT INTO storage_secrets(secret_id,value_text,updated_at,updated_by) VALUES(?1,?2,?3,?4)
+        ON CONFLICT(secret_id) DO UPDATE SET value_text=excluded.value_text,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+        params![secret_id,value,now_timestamp(),updated_by])?;
+    Ok(())
+}
+pub fn delete_storage_secret(conn: &Connection, secret_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM storage_secrets WHERE secret_id=?1",
+        [secret_id],
+    )?;
+    Ok(())
+}
+pub fn storage_secret_is_set(conn: &Connection, secret_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM storage_secrets WHERE secret_id=?1)",
+        [secret_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -824,6 +1110,13 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
             created_at    TEXT NOT NULL,
             last_login_at TEXT,
             summary_provider TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS storage_secrets (
+            secret_id TEXT PRIMARY KEY,
+            value_text TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            updated_by INTEGER
         );
 
         CREATE TABLE IF NOT EXISTS cookie_rules (
@@ -3027,11 +3320,14 @@ pub fn delete_entry(conn: &Connection, entry_uid: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Metadata-only compatibility helper for fixtures and legacy callers.
+/// Production writers must use `ingest_file`/`ingest_bytes`, which ensure durable
+/// placement before committing metadata. This helper also records local placement.
 pub fn upsert_blob(conn: &Connection, blob: &BlobRecord) -> Result<i64> {
     conn.execute(
         "INSERT OR IGNORE INTO blobs (
-            sha256, byte_size, mime_type, extension, raw_relpath, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            sha256, byte_size, mime_type, extension, raw_relpath, created_at, last_ingested_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
         params![
             blob.sha256,
             blob.byte_size,
@@ -3046,6 +3342,11 @@ pub fn upsert_blob(conn: &Connection, blob: &BlobRecord) -> Result<i64> {
         "SELECT id FROM blobs WHERE sha256 = ?1",
         [blob.sha256.as_str()],
         |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO blob_locations(blob_id,backend_id,state,object_key,stored_size,updated_at)
+         SELECT id,'local','present',raw_relpath,byte_size,?1 FROM blobs WHERE id=?2",
+        params![now_timestamp(),id],
     )?;
     Ok(id)
 }
@@ -3176,7 +3477,7 @@ pub fn create_archived_entry(conn: &Connection, entry: &NewEntry) -> Result<Arch
 
 fn insert_and_enroll_entry(conn: &Connection, entry: &NewEntry) -> Result<ArchivedEntry> {
     let entry_uid = public_id("entry");
-    let structured_root_relpath = format!("structured/{entry_uid}");
+    let structured_root_relpath = String::new();
 
     conn.execute(
         "INSERT INTO archived_entries (
@@ -4121,7 +4422,7 @@ fn public_id(prefix: &str) -> String {
     format!("{prefix}_{}", Uuid::new_v4().simple())
 }
 
-fn now_timestamp() -> String {
+pub fn now_timestamp() -> String {
     Utc::now().to_rfc3339()
 }
 
@@ -4301,6 +4602,60 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn storage_backfill_runs_once_and_keeps_archive_identity_stable() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE blobs(id INTEGER PRIMARY KEY,sha256 TEXT NOT NULL UNIQUE,
+            byte_size INTEGER NOT NULL,mime_type TEXT,extension TEXT,raw_relpath TEXT NOT NULL,created_at TEXT NOT NULL);
+            INSERT INTO blobs VALUES(1,'old',5,NULL,NULL,'raw/o/l/old','2000-01-01');").unwrap();
+        initialize_schema(&conn).unwrap();
+        let uid = archive_uid(&conn).unwrap();
+        assert_eq!(Uuid::parse_str(&uid).unwrap().get_version_num(), 4);
+        let location:(String,i64,String)=conn.query_row("SELECT object_key,stored_size,last_ingested_at FROM blob_locations JOIN blobs ON blobs.id=blob_id WHERE blob_id=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+        assert_eq!(location, ("raw/o/l/old".into(), 5, "2000-01-01".into()));
+        conn.execute("DELETE FROM blob_locations", []).unwrap();
+        initialize_schema(&conn).unwrap();
+        assert_eq!(archive_uid(&conn).unwrap(), uid);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM blob_locations", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "opening must never resurrect evicted local locations"
+        );
+    }
+
+    #[test]
+    fn storage_secrets_replace_and_delete_without_affecting_other_keys() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize_auth_schema(&conn).unwrap();
+        assert!(!storage_secret_is_set(&conn, "a").unwrap());
+        set_storage_secret(&conn, "a", "first", Some(42)).unwrap();
+        set_storage_secret(&conn, "b", "other", None).unwrap();
+        set_storage_secret(&conn, "a", "replacement", Some(43)).unwrap();
+        assert!(storage_secret_is_set(&conn, "a").unwrap());
+        assert_eq!(
+            get_storage_secret(&conn, "a").unwrap().as_deref(),
+            Some("replacement")
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT updated_by FROM storage_secrets WHERE secret_id='a'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            43
+        );
+        delete_storage_secret(&conn, "a").unwrap();
+        assert!(!storage_secret_is_set(&conn, "a").unwrap());
+        assert_eq!(get_storage_secret(&conn, "a").unwrap(), None);
+        assert_eq!(
+            get_storage_secret(&conn, "b").unwrap().as_deref(),
+            Some("other")
+        );
     }
 
     #[test]

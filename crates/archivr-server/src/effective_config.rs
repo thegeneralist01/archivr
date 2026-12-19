@@ -33,7 +33,7 @@ pub fn routes() -> Router<AppState> {
 /// One `ARCHIVR_*` environment variable read by the workspace.
 pub(crate) struct EnvSpec {
     pub name: &'static str,
-    /// One of `server`, `tools`, `summaries`, `titles`, `transcription`.
+    /// One of `server`, `tools`, `summaries`, `titles`, `transcription`, `storage`.
     pub group: &'static str,
     pub description: &'static str,
     /// Secret variables only ever report `set`; their value is never serialized.
@@ -354,6 +354,37 @@ pub(crate) static ENV_VARS: &[EnvSpec] = &[
         "transcription",
         Some("phonon-2"),
         "Model passed to `fermion transcribe`.",
+    ),
+    // storage
+    spec(
+        "ARCHIVR_STORAGE_GC_GRACE_SECONDS",
+        "storage",
+        Some("86400"),
+        "Minimum age in seconds before automatic storage garbage collection.",
+    ),
+    spec(
+        "ARCHIVR_STORAGE_SYNC_CONCURRENCY",
+        "storage",
+        Some("4"),
+        "Maximum concurrent blob uploads per storage backend.",
+    ),
+    spec(
+        "ARCHIVR_STORAGE_SPOOL_DIR",
+        "storage",
+        None,
+        "Base directory for capture staging; each archive uses a subdirectory keyed by its store path. Unset = `<store>/temp`.",
+    ),
+    spec(
+        "ARCHIVR_STORAGE_CACHE_DIR",
+        "storage",
+        None,
+        "Base directory for the remote-blob read cache; each archive uses a subdirectory keyed by its store path. Unset = `<store>/cache`.",
+    ),
+    spec(
+        "ARCHIVR_STORAGE_ALLOW_INSECURE_PERMS",
+        "storage",
+        Some("false"),
+        "Allow `file:` storage secrets that are readable by group or others (Unix).",
     ),
 ];
 
@@ -925,7 +956,14 @@ mod tests {
 
     #[test]
     fn env_table_is_well_formed() {
-        let groups = ["server", "tools", "summaries", "titles", "transcription"];
+        let groups = [
+            "server",
+            "tools",
+            "summaries",
+            "titles",
+            "transcription",
+            "storage",
+        ];
         let mut seen = BTreeSet::new();
         for spec in ENV_VARS {
             assert!(seen.insert(spec.name), "duplicate {}", spec.name);
