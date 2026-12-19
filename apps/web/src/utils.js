@@ -64,6 +64,46 @@ export function sourceIconSvg(kind) {
   return SOURCE_ICONS[kind] ?? SOURCE_ICONS.other;
 }
 
+const AUDIO_EXTS = new Set(['mp3', 'ogg', 'm4a', 'opus', 'wav', 'flac', 'aac'])
+const PREVIEW_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'ogv', 'pdf', 'html', 'htm', 'md', 'markdown', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp'])
+
+// Index of the entry's primary media artifact in `detail.artifacts`, or -1.
+export function primaryMediaIndex(detail) {
+  return detail ? detail.artifacts.findIndex(a => a.artifact_role === 'primary_media') : -1
+}
+
+// What opening an entry does: 'play' (audio, in the audio bar), 'preview'
+// (the preview modal), or null when there is nothing to open. Tweets and
+// threads always preview; crawl sites preview their first archived page.
+export function entryOpenKind(detail) {
+  if (!detail) return null
+  const idx = primaryMediaIndex(detail)
+  const ext = idx >= 0 ? detail.artifacts[idx].relpath.split('.').pop().toLowerCase() : ''
+  if (AUDIO_EXTS.has(ext)) return 'play'
+  const kind = detail.summary.entity_kind
+  if (kind === 'tweet' || kind === 'tweet_thread' || kind === 'site' || PREVIEW_EXTS.has(ext)) return 'preview'
+  return null
+}
+
+// Copies text to the clipboard. The Clipboard API needs a secure context;
+// plain-HTTP deployments fall back to a hidden textarea and execCommand.
+export async function copyText(text) {
+  if (navigator.clipboard?.writeText && window.isSecureContext) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  const ok = document.execCommand('copy')
+  area.remove()
+  if (!ok) throw new Error('The browser refused to copy.')
+}
+
 // Humanize each slash-segment of a stored full_path for display.
 // Matches the backend humanize_slug convention: capitalize first char of each
 // hyphen-part, replace hyphens with spaces.

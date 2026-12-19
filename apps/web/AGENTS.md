@@ -25,6 +25,7 @@ The Chrome extension bundles the Capture dialog, its helpers and `styles.css` fr
 - `src/components/SettingsView.jsx` — Settings, incl. the admin `YtDlpSection` (Instance › yt-dlp status + update).
 - Storage UI: Settings → Storage policy/backends/encryption/backup and entry placement/offline states; see [Storage and recovery](../../docs/guide/storage.md) and [binding storage payloads](../../docs/design/2026-12-19-remote-storage.md#13-api-payloads-binding-contract-for-server-web-ui-and-mcp).
 - `src/components/TextPreview.jsx` — preview renderer for text/markdown entries.
+- `src/components/EntryContextMenu.jsx` / `src/entryMenu.js` — the entry rows' right-click menu: a second right-click while it is open falls through to the browser menu. Items needing the rail (open, rename, tag, export, delete) select the row, wait for its detail and click the rail control carrying the matching `data-shortcut`, like the keyboard handler; keep those attributes when restyling the rail.
 - `src/entryPrefetch.js` / `src/pointerIntent.js` — warm the selection's per-entry requests (detail; tags and collections when signed in) for the 2 rows above and below the selection and for the row the pointer rests on or is heading towards (velocity extrapolation). Prefetched results are handed out once (`take`), expire after 30 s, and mutations of unselected entries must `invalidate` them; a new per-entry fetch in the rail should go through the same `take`-or-fetch path.
 
 ## Build and dependencies
