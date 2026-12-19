@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, createContext } from 'react'
 import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob } from './api'
 import { NAV_VIEWS, SEQUENCE_TIMEOUT_MS, cycle, isEditableTarget, resolveShortcut, stepIndex } from './keyboard'
+import { entryPrefetch, prefetchEntry, neighborOffsets } from './entryPrefetch'
 import ShortcutHelp from './components/ShortcutHelp.jsx'
 import LoginPage from './components/LoginPage.jsx'
 import SetupPage from './components/SetupPage.jsx'
@@ -236,15 +237,49 @@ export default function App() {
 
   // Fetch entry detail whenever selected entry changes.
   // The backend gates by public accessibility, so guests get detail for public entries too.
+  // A prefetched detail is shown without a loading state.
   useEffect(() => {
     const seq = ++detailSeqRef.current
+    if (!selectedEntry || !archiveId) {
+      setEntryDetail(null)
+      return
+    }
+    const pre = entryPrefetch.take('detail', archiveId, selectedEntry.entry_uid)
+    if (pre?.state === 'done') {
+      setEntryDetail(pre.value)
+      return
+    }
     setEntryDetail(null)
-    if (!selectedEntry || !archiveId) return
-    fetchEntryDetail(archiveId, selectedEntry.entry_uid).then(det => {
+    ;(pre?.promise ?? fetchEntryDetail(archiveId, selectedEntry.entry_uid)).then(det => {
       if (seq !== detailSeqRef.current) return
       setEntryDetail(det)
     }).catch(() => {})
   }, [selectedEntry, archiveId])
+
+  // Warm the rows around the single selection, nearest first and the row in
+  // the direction of travel ahead of the one behind.
+  const prevSelectedIndexRef = useRef(-1)
+  useEffect(() => {
+    if (view !== 'archive' || !archiveId || !selectedEntryUid) return
+    const nodes = [...document.querySelectorAll('#entries-body [data-entry-uid]')]
+    const index = nodes.findIndex(n => n.dataset.entryUid === selectedEntryUid)
+    if (index === -1) return
+    const prev = prevSelectedIndexRef.current
+    prevSelectedIndexRef.current = index
+    for (const offset of neighborOffsets(prev === -1 ? 1 : index - prev)) {
+      const node = nodes[index + offset]
+      if (node) prefetchEntry(archiveId, node.dataset.entryUid, { signedIn: !!currentUser })
+    }
+  }, [selectedEntryUid, entries, archiveId, view, !currentUser])
+
+  // Rows the pointer rests on or heads towards (EntriesView → pointerIntent.js).
+  // The selected row is skipped: its data is already shown.
+  const selectedEntryUidRef = useRef(selectedEntryUid)
+  useEffect(() => { selectedEntryUidRef.current = selectedEntryUid }, [selectedEntryUid])
+  const handleEntryIntent = useCallback((uid) => {
+    if (!archiveId || uid === selectedEntryUidRef.current) return
+    prefetchEntry(archiveId, uid, { signedIn: !!currentUser })
+  }, [archiveId, !currentUser])
 
   // Persist captureDialogOpen to sessionStorage
   useEffect(() => {
@@ -261,6 +296,8 @@ export default function App() {
       } else {
         results = await fetchEntries(aid, collUid)
       }
+      // A reload follows captures and child deletes; drop warmed rows with it.
+      entryPrefetch.invalidate(aid)
       setEntries(results)
       // Prune multi-selection to only entries still visible after load.
       // Single-select (size 1) survives naturally; bulk-select is clipped to visible rows.
@@ -446,10 +483,7 @@ export default function App() {
         if (cached) {
           selectEntry(cached)
         } else {
-          const tok = ++jkSeqRef.current
-          fetchEntryDetail(archiveId, remainingUid)
-            .then(det => { if (tok === jkSeqRef.current && det?.summary) selectEntry(det.summary) })
-            .catch(() => {})
+          showUncachedEntry(remainingUid, ++jkSeqRef.current)
         }
       } else {
         selectEntry(null)
@@ -473,6 +507,21 @@ export default function App() {
     if (archiveId) fetchTags(archiveId).then(setTagNodes)
   }, [archiveId])
 
+  // Resolve an entry that is neither cached nor a root row (an unexpanded
+  // child) from its detail, and keep that detail for the selection's detail
+  // fetch. The token drops a slow fetch that settles after the user moved on.
+  function showUncachedEntry(uid, tok) {
+    const pre = entryPrefetch.take('detail', archiveId, uid)
+    ;(pre?.promise ?? fetchEntryDetail(archiveId, uid))
+      .then(det => {
+        if (tok !== jkSeqRef.current || !det?.summary) return
+        entryCacheRef.current.set(uid, det.summary)
+        entryPrefetch.prime('detail', archiveId, uid, det)
+        selectEntry(det.summary)
+      })
+      .catch(() => {})
+  }
+
   const handleTagRenamed = useCallback((oldFullPath, newFullPath) => {
     if (tagFilter === oldFullPath) {
       setTagFilter(newFullPath);
@@ -488,6 +537,8 @@ export default function App() {
   }, [tagFilter]);
 
   const handleEntryTitleChange = useCallback((entryUid, newTitle) => {
+    // Bulk title generation renames rows that are not selected and may be warm.
+    entryPrefetch.invalidate(archiveId, new Set([entryUid]))
     setRenamedTitles(prev => new Map(prev).set(entryUid, newTitle))
     const cached = entryCacheRef.current.get(entryUid)
     if (cached) entryCacheRef.current.set(entryUid, { ...cached, title: newTitle })
@@ -502,7 +553,7 @@ export default function App() {
         ? { ...prev, summary: { ...prev.summary, title: newTitle } }
         : prev
     )
-  }, [])
+  }, [archiveId])
 
   const handleDetailRefresh = useCallback(() => {
     if (!archiveId || !selectedEntry) return
@@ -527,6 +578,7 @@ export default function App() {
   const handleBulkDeleted = useCallback((uids) => {
     const rootUids = new Set(entries.map(e => e.entry_uid))
     const hasChildDelete = [...uids].some(u => !rootUids.has(u))
+    entryPrefetch.invalidate(archiveId, uids)
     setDeletedUids(prev => { const n = new Set(prev); uids.forEach(u => n.add(u)); return n })
     setEntries(prev => prev.filter(e => !uids.has(e.entry_uid)))
     setSelectedUids(new Set())
@@ -763,20 +815,10 @@ export default function App() {
   }
 
   // Resolve the entry object: cache, then root entries, then the server.
-  // The token drops a slow fetch that settles after the user has moved on.
   function showEntry(uid, tok) {
     const cached = entryCacheRef.current.get(uid) ?? entries.find(x => x.entry_uid === uid) ?? null
-    if (cached) {
-      selectEntry(cached)
-      return
-    }
-    fetchEntryDetail(archiveId, uid)
-      .then(det => {
-        if (tok !== jkSeqRef.current || !det?.summary) return
-        entryCacheRef.current.set(uid, det.summary)
-        selectEntry(det.summary)
-      })
-      .catch(() => {})
+    if (cached) selectEntry(cached)
+    else showUncachedEntry(uid, tok)
   }
 
   function selectEntryNode(node) {
@@ -1104,6 +1146,7 @@ export default function App() {
                 isPublicSession={!currentUser}
                 canReorder={!!currentUser?.can_reorder_children}
                 onChildReorderError={handleChildReorderError}
+                onEntryIntent={handleEntryIntent}
               />
             )}
             {view === 'runs' && <RunsView runs={runs} />}
