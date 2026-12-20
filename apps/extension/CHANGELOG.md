@@ -1,9 +1,11 @@
 # Changelog
 
-No public release has been published yet. Version 0.1.4 is the current unpacked development build.
+No public release has been published yet. Version 0.1.5 is the current unpacked development build.
 
-## Unreleased
+## 0.1.5 — development build
 
+- X **Trace this tweet** native context-menu action (`x:trace:<tweet-id>`) and shared Capture dialog **Thread**/**Trace** checkboxes for X status URLs.
+- Thread/Trace shorthands preselect their capture mode; unchecking the mode updates the submitted locator.
 - Optional browser cookie and localStorage capture from the in-page dialog, with editable values and a settings permission grant. Cookie use defaults on for ordinary sites and off for social sites; localStorage is limited to the current page origin.
 - Include cookies partitioned to the current tab's top-level site when the browser supports partition-key lookup.
 - Repository documentation, agent instructions, contributor/security/privacy guides and contribution templates.

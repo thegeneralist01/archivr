@@ -1,6 +1,6 @@
 import { useId, useRef, useEffect, useState } from 'react'
 import * as defaultApi from '../api'
-import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, tweetStatusId, applyTweetMode } from '../captureRequests'
+import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, tweetStatusId, tweetStatusMode, applyTweetMode } from '../captureRequests'
 import { toRows, validateBrowserData, buildBrowserSessionPayload } from '../browserData.js'
 import { BrowserSessionToggle, BrowserDataSection } from './CaptureBrowserData.jsx'
 import { isWholeTweetUrl, isVideoSource, isPlaylistSource, isCrawlableLocator, crawlScopeLabels, crawlSummary } from '../crawl.js'
@@ -109,6 +109,14 @@ function applyPlaylistQuality(newQ, currentItems) {
 function hasConflict(item) {
   return Array.isArray(item.playlistItems) && item.playlistItems.some(pi => pi.quality === null)
 }
+
+function initialTweetModes(list) {
+  const modes = (Array.isArray(list) ? list : [])
+    .filter(it => it.kind !== 'file' && it.kind !== 'text')
+    .map(it => tweetStatusMode(it.locator))
+  const trace = modes.includes('trace')
+  return { trace, thread: !trace && modes.includes('thread') }
+}
 export default function CaptureDialog({ open, archiveId, onClose, onCaptured, onToast, onJobStarted, onJobSettled, onJobProgress = null, activeJobs = [], api = defaultApi, initialItems, persistenceKey = 'captureItems', requestKey, allowFileUpload = true, browserSession = null }) {
   const draftKey = capturePersistenceKey(persistenceKey, initialItems, requestKey)
   const apiRef = useRef(api)
@@ -130,8 +138,6 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   const fileInputRef = useRef(null)
   const [dragOver, setDragOver] = useState(false)
   const [note, setNote] = useState('')
-  const [tweetThread, setTweetThread] = useState(false)
-  const [tweetTrace, setTweetTrace] = useState(false)
   const purposeId = useId()
   const purposeDescId = useId()
   // Mirror of items state kept in a ref so the native 'close' event handler
@@ -172,6 +178,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   }
   const [items, setItems] = useState(() => loadItems(initialItems, draftKey))
   itemsRef.current = items
+  const [tweetThread, setTweetThread] = useState(() => initialTweetModes(items).thread)
+  const [tweetTrace, setTweetTrace] = useState(() => initialTweetModes(items).trace)
 
   // Ignore the transitional render when a new request arrives. Its old rows
   // belong to the previous namespace, and must never leak into the new one.
@@ -180,10 +188,12 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       probeTimers.current.forEach(id => clearTimeout(id))
       probeTimers.current.clear()
       requestRef.current = { requestKey, draftKey }
-      setItems(loadItems(initialItems, draftKey, false))
+      const nextItems = loadItems(initialItems, draftKey, false)
+      const nextModes = initialTweetModes(nextItems)
+      setItems(nextItems)
       setNote('')
-      setTweetThread(false)
-      setTweetTrace(false)
+      setTweetThread(nextModes.thread)
+      setTweetTrace(nextModes.trace)
       return
     }
     const drafts = items.filter(it => it.kind !== 'file')
@@ -615,6 +625,17 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     )
   }
 
+  function syncTweetShorthands(mode) {
+    setItems(prev => prev.map(it => {
+      if (it.kind === 'file' || it.kind === 'text') return it
+      const curMode = tweetStatusMode(it.locator)
+      if (!curMode || curMode === 'post') return it
+      const id = tweetStatusId(it.locator)
+      if (!id) return it
+      return { ...it, locator: mode === 'thread' ? `x:thread:${id}` : `x:tweet:${id}` }
+    }))
+  }
+
   function addRow() {
     setItems(prev => [...prev, makeItem()])
   }
@@ -955,7 +976,11 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
                 type="checkbox"
                 checked={tweetThread || tweetTrace}
                 disabled={tweetTrace}
-                onChange={e => setTweetThread(e.target.checked)}
+                onChange={e => {
+                  const checked = e.target.checked
+                  setTweetThread(checked)
+                  if (!checked) syncTweetShorthands('post')
+                }}
               />
               <span className="capture-tweet-mode-text">
                 <span className="capture-browser-session-label">Thread</span>
@@ -966,7 +991,11 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
               <input
                 type="checkbox"
                 checked={tweetTrace}
-                onChange={e => setTweetTrace(e.target.checked)}
+                onChange={e => {
+                  const checked = e.target.checked
+                  setTweetTrace(checked)
+                  if (!checked) syncTweetShorthands(tweetThread ? 'thread' : 'post')
+                }}
               />
               <span className="capture-tweet-mode-text">
                 <span className="capture-browser-session-label">Trace</span>

@@ -86,6 +86,19 @@ export function tweetStatusId(text) {
   }
 }
 
+export function tweetStatusMode(text) {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const shorthand = trimmed.match(TWEET_SHORTHAND_RE)
+  if (shorthand) {
+    if (/:trace$/i.test(trimmed) || /^(?:x|twitter|tweet):trace:/i.test(trimmed)) return 'trace'
+    if (/^(?:x|twitter|tweet):thread:/i.test(trimmed)) return 'thread'
+    return 'post'
+  }
+  return tweetStatusId(trimmed) ? 'post' : null
+}
+
 export function applyTweetMode(text, mode) {
   if (typeof text !== 'string') return text
   const id = tweetStatusId(text)

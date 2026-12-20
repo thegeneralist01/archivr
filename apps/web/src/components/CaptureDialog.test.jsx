@@ -293,6 +293,26 @@ describe('shared CaptureDialog', () => {
     )
     expect(webMarkup).not.toContain('the reply chain this post belongs to')
     expect(webMarkup).not.toContain('everything this author linked to it by replies and quotes, plus quoted authors')
+
+    const threadMarkup = renderToStaticMarkup(
+      <CaptureDialog
+        open
+        archiveId="personal"
+        requestKey="tweet-mode-seeded-thread"
+        initialItems={[{ locator: 'x:thread:2107165034463867001' }]}
+      />
+    )
+    expect(threadMarkup).toMatch(/<input type="checkbox" checked=""\s*\/><span class="capture-tweet-mode-text"><span class="capture-browser-session-label">Thread/)
+
+    const traceMarkup = renderToStaticMarkup(
+      <CaptureDialog
+        open
+        archiveId="personal"
+        requestKey="tweet-mode-seeded-trace"
+        initialItems={[{ locator: 'x:trace:2107165034463867001' }]}
+      />
+    )
+    expect(traceMarkup).toContain('A post where the author later quotes one of their own posts is found only when a reply also connects it.')
   })
 })
 

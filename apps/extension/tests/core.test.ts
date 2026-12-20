@@ -57,12 +57,20 @@ test("clicked videos override playlist page and strip video lists", () => {
   });
   expect(() => routeTarget("chrome://extensions")).toThrow();
 });
-test("X media shorthand reaches the normal URL capture route", () => {
-  expect(routeTarget("https://x.com/home", "x:media:2107253221244715130")).toEqual({
-    kind: "url",
-    locator: "x:media:2107253221244715130",
-  });
+test("X shorthands reach the normal URL capture route", () => {
+  for (const shorthand of [
+    "x:tweet:2107253221244715130",
+    "x:thread:2107253221244715130",
+    "x:trace:2107253221244715130",
+    "x:media:2107253221244715130",
+  ]) {
+    expect(routeTarget("https://x.com/home", shorthand)).toEqual({
+      kind: "url",
+      locator: shorthand,
+    });
+  }
   expect(() => routeTarget("https://x.com/home", "x:media:not-an-id")).toThrow();
+  expect(() => routeTarget("https://x.com/home", "x:trace:not-an-id")).toThrow();
 });
 test("selected plain text preserves body and uses first nonempty line title", () => {
   expect(selectionItem("\n  Hello   world\nsecond")).toEqual({
@@ -240,6 +248,7 @@ test("sessionAppliesTo mirrors server applicability rules", () => {
   // X family with tweet shorthand
   expect(sessionAppliesTo("https://twitter.com/home", "tweet:tweet:123456789012345678")).toBe(true);
   expect(sessionAppliesTo("https://x.com/home", "x:123456789012345678")).toBe(true);
+  expect(sessionAppliesTo("https://x.com/home", "x:trace:123456789012345678")).toBe(true);
   // Non-X session with tweet shorthand
   expect(sessionAppliesTo("https://example.com/", "tweet:123456789012345678")).toBe(false);
   // x:media: requires exactly x.com

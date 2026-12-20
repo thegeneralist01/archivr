@@ -124,6 +124,9 @@ test("X status URLs preserve the exact numeric ID as an explicit shorthand", () 
   expect(tweetLocator(status!.id, "thread")).toBe(
     "x:thread:2107253221244715130",
   );
+  expect(tweetLocator(status!.id, "trace")).toBe(
+    "x:trace:2107253221244715130",
+  );
 });
 
 test("native context resolution uses the browser-resolved relative status URL", () => {
@@ -156,10 +159,13 @@ test("YouTube card metadata uses a browser-resolved relative video link", () => 
   ).toBe("https://www.youtube.com/watch?v=abcdefghi12");
 });
 
-test("native X menu actions route Tweet and Thread intents without numeric coercion", () => {
+test("native X menu actions route Tweet, Thread and Trace intents without numeric coercion", () => {
   const url = "https://twitter.com/archivr/status/2107253221244715130";
   expect(xMenuLocator("tweet", url, undefined, 1000)).toBe(
     "x:tweet:2107253221244715130",
+  );
+  expect(xMenuLocator("trace", url, undefined, 1000)).toBe(
+    "x:trace:2107253221244715130",
   );
   expect(
     xMenuLocator(
@@ -169,6 +175,18 @@ test("native X menu actions route Tweet and Thread intents without numeric coerc
       1000,
     ),
   ).toBe("x:thread:2107253221244715130");
+  expect(
+    xMenuLocator(
+      "trace",
+      undefined,
+      { url: "x:tweet:2107253221244715130", at: 900 },
+      1000,
+    ),
+  ).toBe("x:trace:2107253221244715130");
+  expect(xMenuLocator("trace", undefined, undefined, 1000)).toBeUndefined();
+  expect(xMenuLocator("trace", undefined, { url: "x:tweet:2107253221244715130", at: 0 }, 200000)).toBeUndefined();
+  expect(xMenuLocator("trace", "https://x.com/quoted/status/999999999999999999",
+    { url: "x:tweet:2107253221244715130", at: 900 }, 1000)).toBe("x:trace:999999999999999999");
 });
 
 test("Tweet and Thread actions reuse a fresh quoted-video snapshot's exact ID", () => {
@@ -187,6 +205,9 @@ test("Tweet and Thread actions reuse a fresh quoted-video snapshot's exact ID", 
   );
   expect(xMenuLocator("thread", undefined, snapshot, 1000)).toBe(
     "x:thread:999999999999999999",
+  );
+  expect(xMenuLocator("trace", undefined, snapshot, 1000)).toBe(
+    "x:trace:999999999999999999",
   );
   expect(
     xMenuLocator(

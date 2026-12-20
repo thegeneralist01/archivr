@@ -699,6 +699,7 @@ async function setupMenus() {
   for (const action of [
     { id: "tweet", title: "Archive Tweet" },
     { id: "thread", title: "Archive this thread" },
+    { id: "trace", title: "Trace this tweet" },
   ] as const) {
     chrome.contextMenus.create({
       id: `x-${action.id}`,
@@ -749,16 +750,16 @@ async function handleMenuClick(
 ) {
   if (!tab) return;
   const snapshot = await contextFromTab(tab);
-  const xMenu = /^x-(tweet|thread)$/.exec(String(info.menuItemId));
+  const xMenu = /^x-(tweet|thread|trace)$/.exec(String(info.menuItemId));
   if (xMenu) {
-    const intent = xMenu[1] as "tweet" | "thread";
+    const intent = xMenu[1] as "tweet" | "thread" | "trace";
     // info.linkUrl is Chrome's authoritative URL for an intentional status
     // permalink. Other click targets use the post resolved in the document.
     const locator = xMenuLocator(intent, info.linkUrl, snapshot);
     if (!locator) {
       fallback(
         [{ locator: "" }],
-        "Right-click a post, its action row, or its timestamp/link to archive a Tweet or Thread.",
+        "Right-click a post, its action row, or its timestamp/link to archive a Tweet, Thread, or Trace.",
       ).catch(() => {});
       return;
     }
