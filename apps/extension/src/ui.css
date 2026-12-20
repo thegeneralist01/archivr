@@ -1,16 +1,16 @@
 /* Supplement the main application's shared controls, without repainting them. */
 .extension-notifications {
   z-index: 2147483647;
-  gap: 10px;
   font: 14px var(--sans);
 }
 .extension-notifications .toast-headline {
   overflow-wrap: anywhere;
 }
 .extension-notification-actions {
-  padding: 0 12px 10px 26px;
   position: relative;
   z-index: 1;
+  margin-top: -3px;
+  padding: 0 12px 9px 26px;
 }
 .extension-notifications .toast--info {
   --toast-tone: #9fc9ff;
@@ -34,17 +34,5 @@
   .extension-notifications {
     right: 16px;
     bottom: 16px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .extension-notifications .toast {
-    animation: toast-fade-in 150ms ease-out both;
-  }
-  .extension-notifications .toast::before {
-    animation: none;
-  }
-  .extension-notifications .toast::after {
-    animation: none;
-    opacity: 1;
   }
 }

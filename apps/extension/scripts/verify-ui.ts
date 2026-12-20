@@ -131,7 +131,7 @@ async function fixture(
   });
   if (extra) await extra(page);
   // Let shared opening/fade animations finish before recording a preview.
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(300);
   await page.screenshot({ path: `artifacts/ui/${name}.png`, fullPage: true });
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > innerWidth,
@@ -287,8 +287,16 @@ try {
         .getByRole("button", { name: "Dismiss notification" })
         .first()
         .click();
-      if ((await page.locator("archivr-notifications .toast").count()) !== 1)
-        failures.push("notification dismissal failed");
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector("archivr-notifications")
+            ?.shadowRoot?.querySelectorAll(".toast").length === 1,
+      );
+      const chevron = page.locator("archivr-notifications .toast--error .toast-chevron");
+      await chevron.click();
+      if ((await chevron.getAttribute("aria-expanded")) !== "true")
+        failures.push("notification detail drawer did not expand");
     },
   );
   await fixture(
