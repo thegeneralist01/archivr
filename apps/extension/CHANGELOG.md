@@ -1,6 +1,10 @@
 # Changelog
 
-No public release has been published yet. Version 0.1.6 is the current unpacked development build.
+No public release has been published yet. Version 0.1.7 is the current unpacked development build.
+
+## 0.1.7 — development build
+
+- **Add to Collection** in completed-capture toasts, with an inline picker, confirmation, public-visibility warning, and batch support. Uses each capture's saved archive; existing memberships retain their visibility.
 
 ## 0.1.6 — development build
 

@@ -399,7 +399,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
           clearInterval(pollIntervals.current.get(jobUid))
           pollIntervals.current.delete(jobUid)
           await Promise.resolve(onCapturedRef.current?.())
-          onJobSettledRef.current?.(bgJobId)
+          onJobSettledRef.current?.(bgJobId, { status: updated.status })
           try {
             const notes = updated.notes_json ? JSON.parse(updated.notes_json) : null
             if (notes?.crawl) {
@@ -426,7 +426,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
         } else if (updated.status === 'failed') {
           clearInterval(pollIntervals.current.get(jobUid))
           pollIntervals.current.delete(jobUid)
-          onJobSettledRef.current?.(bgJobId)
+          onJobSettledRef.current?.(bgJobId, { status: updated.status })
           const errText = updated.error_text || 'Capture failed.'
           onToastRef.current(errText, locator)
           settleBatch(batchId, 'failed', locator)
@@ -439,7 +439,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       } catch (e) {
         clearInterval(pollIntervals.current.get(jobUid))
         pollIntervals.current.delete(jobUid)
-        onJobSettledRef.current?.(bgJobId)
+        onJobSettledRef.current?.(bgJobId, { status: 'failed' })
         const msg = e.message || 'Network error'
         onToastRef.current(msg, locator)
         settleBatch(batchId, 'failed', locator)
@@ -480,7 +480,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     if (failedLocators.length > 0) parts.push(`Failed:\n${failedLocators.map(l => `  ${l}`).join('\n')}`)
     if (warningLocators.length > 0) parts.push(`With warnings:\n${warningLocators.map(l => `  ${l}`).join('\n')}`)
     const text = parts.length > 0 ? parts.join('\n') : null
-    onToastRef.current(text, null, type, headline)
+    onToastRef.current(text, null, type, headline, { batchId })
   }
 
   async function submitBgJob(submission, batchId) {
@@ -493,7 +493,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
         const job = await apiRef.current.submitTextCapture(aid, { title: submission.title, body: submission.body, mime: submission.mime, ...(submission.note ? { note: submission.note } : {}) })
         const locator = `text:${submission.title}`
         // Notify App to add skeleton + persist
-        onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid })
+        onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid, batchId })
         startPolling(id, job.job_uid, locator, aid, batchId)
       } catch (e) {
         const msg = e.message || 'Submission failed.'
@@ -521,7 +521,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     try {
       const job = await apiRef.current.submitCapture(aid, locator, quality, extensions)
       // Notify App to add skeleton + persist
-      onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid, crawl: submission.crawl ? {} : null })
+      onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid, batchId, crawl: submission.crawl ? {} : null })
       startPolling(id, job.job_uid, locator, aid, batchId)
     } catch (e) {
       const msg = e.message || 'Submission failed.'

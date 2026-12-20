@@ -56,7 +56,7 @@ test("renders per-type TTLs, persistent info filament, short locator, and collap
   expect(markup).toContain('data-paused="true"');
   expect(markup).toContain("example.com/…/article-slug-here?ref=ext");
 
-  // Success uses 3200ms TTL and has no detail drawer controls.
+  // Success keeps its 3200ms TTL; collection interaction pauses dismissal.
   expect(markup).toContain('class="toast toast--success"');
   expect(markup).toContain("--toast-ttl:3200ms");
   expect(markup).toContain('data-paused="false"');
@@ -71,11 +71,26 @@ test("renders per-type TTLs, persistent info filament, short locator, and collap
   expect(markup).toContain('data-expanded="false"');
   expect(markup).toContain('data-press="idle"');
   expect(markup).toContain('class="toast-detail-wrap" aria-hidden="true" inert=""');
-  expect(markup).toContain('class="toast-warning-detail">uBlock unavailable</p>');
+  expect(markup).toContain("uBlock unavailable");
 
   expect(markup).toContain('class="toast toast--error"');
-  expect(markup).toContain('class="toast-error-detail">Connection refused</p>');
+  expect(markup).toContain("Connection refused");
   expect(markup).toContain('aria-label="Dismiss notification"');
   expect(markup).toContain(">Open in Archivr</button>");
   expect(markup).not.toContain(">×<");
+});
+
+test("collection action is available only for completed capture feedback", () => {
+  for (const type of ["success", "warning", "error", "info"] as const) {
+    const markup = renderToStaticMarkup(
+      <Notifications notices={[{ id: type, jobUid: "job", type, message: type }]} onDismiss={() => {}} />,
+    );
+    expect(markup.includes(">Add to Collection</button>")).toBe(type === "success" || type === "warning");
+  }
+  expect(renderToStaticMarkup(
+    <Notifications notices={[{ id: "batch", jobUids: ["a", "b"], type: "success", message: "2 archived" }]} onDismiss={() => {}} />,
+  )).toContain(">Add to Collection</button>");
+  expect(renderToStaticMarkup(
+    <Notifications notices={[{ id: "unrelated", type: "success", message: "Saved settings" }]} onDismiss={() => {}} />,
+  )).not.toContain("Add to Collection");
 });

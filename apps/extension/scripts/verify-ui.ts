@@ -44,6 +44,7 @@ const items = [
   },
 ];
 const report: any = {};
+let surfaceCount = 0;
 async function fixture(
   name: string,
   pathname: string,
@@ -61,6 +62,10 @@ async function fixture(
       (window as any).__listeners = listeners;
       (window as any).__requests = [];
       (window as any).__permissionRemovals = [];
+      (window as any).__collectionChoices = [
+        { collection_uid: "reading", name: "Reading list", default_visibility_bits: 2, requires_auth: true, already_added: false },
+        { collection_uid: "public", name: "Public shelf", default_visibility_bits: 1, requires_auth: false, already_added: false },
+      ];
       let submitted = 0;
       const attach = Element.prototype.attachShadow;
       Element.prototype.attachShadow = function (options) {
@@ -74,6 +79,16 @@ async function fixture(
           },
           sendMessage: async (message: any) => {
             (window as any).__requests.push(message);
+            if (message.type === "GET_CAPTURE_COLLECTIONS") {
+              if ((window as any).__failCollectionLoad) return { ok: false, error: "Collections unavailable." };
+              return { ok: true, data: { collections: (window as any).__collectionChoices, entryCount: message.jobUids.length } };
+            }
+            if (message.type === "ADD_CAPTURE_TO_COLLECTION") {
+              if ((window as any).__failCollectionAdd) return { ok: false, error: "Unable to save collection." };
+              const collection = (window as any).__collectionChoices.find((item: any) => item.collection_uid === message.collectionUid);
+              collection.already_added = true;
+              return { ok: true, data: { collection_uid: collection.collection_uid, name: collection.name, entry_count: message.jobUids.length } };
+            }
             if (message.type === "STATUS") return { ok: true, data: status };
             if (message.type === "GET_DRAFT")
               return { ok: true, data: { items } };
@@ -93,7 +108,8 @@ async function fixture(
                   ok: true,
                   data: {
                     job_uid: message.args[1],
-                    status: "completed",
+                    status: (window as any).__failedJobs?.includes(message.args[1]) ? "failed" : "completed",
+                    error_text: "Fixture capture failed.",
                     notes_json: (window as any).__resultNotes,
                   },
                 };
@@ -138,6 +154,7 @@ async function fixture(
   );
   if (overflow) failures.push(`${name}: horizontal overflow`);
   report[name] = { horizontalOverflow: overflow };
+  surfaceCount++;
   await page.close();
 }
 try {
@@ -323,6 +340,32 @@ try {
       await page.getByText("2 archived", { exact: true }).waitFor();
       if (await page.locator(".toast--info").count())
         failures.push("batch left persistent progress notifications");
+      await page.getByRole("button", { name: "Add to Collection", exact: true }).click();
+      await page.getByRole("combobox", { name: "Collection", exact: true }).waitFor();
+      const request = await page.evaluate(() => (window as any).__requests.find((r: any) => r.type === "GET_CAPTURE_COLLECTIONS"));
+      if (JSON.stringify(request?.jobUids) !== JSON.stringify(["submitted-1", "submitted-2"]))
+        failures.push("batch collection picker lost completed job identities");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "Added to Reading list" }).waitFor();
+    },
+    [items[0], { ...items[0], title: "Another note" }],
+  );
+  await fixture(
+    "batch-partial-collection",
+    "/app.html?capture=draft",
+    { config },
+    900,
+    900,
+    async (page) => {
+      await page.evaluate(() => { (window as any).__failedJobs = ["submitted-2"]; });
+      await page.waitForSelector("dialog[open]");
+      await page.locator(".capture-submit").click();
+      await page.getByText("1 archived, 1 failed", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add to Collection", exact: true }).click();
+      await page.getByRole("combobox", { name: "Collection", exact: true }).waitFor();
+      const request = await page.evaluate(() => (window as any).__requests.find((r: any) => r.type === "GET_CAPTURE_COLLECTIONS"));
+      if (JSON.stringify(request?.jobUids) !== JSON.stringify(["submitted-1"]))
+        failures.push("partial batch attempted to file failed jobs");
     },
     [items[0], { ...items[0], title: "Another note" }],
   );
@@ -650,10 +693,55 @@ try {
       }
     },
   );
+  for (const mode of ["picker", "saved", "empty", "load-error"] as const) {
+    await fixture(`collection-${mode}`, "/fixture", { config }, 360, 700, async (page) => {
+      if (mode === "empty") await page.evaluate(() => { (window as any).__collectionChoices = []; });
+      if (mode === "load-error") await page.evaluate(() => { (window as any).__failCollectionLoad = true; });
+      await page.addScriptTag({ url: origin + "/content.js" });
+      await page.evaluate(() => (window as any).__listeners[0]({
+        type: "JOB_STATUS",
+        job: { job_uid: "collection-job", status: "completed" },
+      }, {}, () => {}));
+      const action = page.getByRole("button", { name: "Add to Collection", exact: true });
+      await action.click();
+      if (mode === "empty") {
+        await page.getByText("No collections yet. Create one in Archivr.").waitFor();
+        return;
+      }
+      if (mode === "load-error") {
+        await page.locator(".extension-collection-error").getByRole("alert").filter({ hasText: "Collections unavailable." }).waitFor();
+        await page.evaluate(() => { (window as any).__failCollectionLoad = false; });
+        await page.getByRole("button", { name: "Retry", exact: true }).click();
+      }
+      const select = page.getByRole("combobox", { name: "Collection", exact: true });
+      await select.waitFor();
+      if (!(await select.evaluate((element: Element) => element.getRootNode() instanceof ShadowRoot && (element.getRootNode() as ShadowRoot).activeElement === element)))
+        failures.push(`${mode}: collection picker did not receive focus`);
+      if (await page.locator(".toast--success").getAttribute("data-paused") !== "true")
+        failures.push(`${mode}: collection picker did not pause dismissal`);
+      if (mode === "picker") {
+        await select.selectOption("public");
+        await page.getByText("Public collection — this capture may become visible to visitors.").waitFor();
+      }
+      if (mode === "saved") {
+        await page.evaluate(() => { (window as any).__failCollectionAdd = true; });
+        await page.getByRole("button", { name: "Add", exact: true }).click();
+        await page.locator(".extension-collection-error").getByRole("alert").filter({ hasText: "Unable to save collection." }).waitFor();
+        if (await select.inputValue() !== "reading") failures.push("failed collection save lost selection");
+        await page.evaluate(() => { (window as any).__failCollectionAdd = false; });
+        await page.getByRole("button", { name: "Add", exact: true }).click();
+        await page.getByRole("status").filter({ hasText: "Added to Reading list" }).waitFor();
+        if (await action.getAttribute("aria-expanded") !== "false") failures.push("collection drawer stayed open after save");
+        const saved = await page.evaluate(() => (window as any).__requests.filter((r: any) => r.type === "ADD_CAPTURE_TO_COLLECTION").at(-1));
+        if (JSON.stringify(saved?.jobUids) !== JSON.stringify(["collection-job"]) || saved?.collectionUid !== "reading")
+          failures.push("collection save sent the wrong job or destination");
+      }
+    });
+  }
   if (failures.length) throw new Error(failures.join("\n"));
   await Bun.write("artifacts/ui/report.json", JSON.stringify(report, null, 2));
   console.log(
-    "UI smoke passed: 18 surfaces, no page errors or horizontal overflow; shared capture styles match; batch, repeated and warning notifications settle correctly.",
+    `UI smoke passed: ${surfaceCount} surfaces, no page errors or horizontal overflow; shared capture styles match; capture feedback and collection picker flows verified.`,
   );
 } finally {
   await browser.close();

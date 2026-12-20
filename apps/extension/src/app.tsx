@@ -439,8 +439,8 @@ function App() {
             feedback.onJobStarted(job);
             refresh().catch(() => {});
           }}
-          onJobSettled={(id: string) => {
-            feedback.onJobSettled(id);
+          onJobSettled={(id: string, result?: { status: string }) => {
+            feedback.onJobSettled(id, result);
             refresh().catch(() => {});
           }}
         />

@@ -7,11 +7,87 @@
   overflow-wrap: anywhere;
 }
 .extension-notification-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   position: relative;
   z-index: 1;
   margin-top: -3px;
   padding: 0 12px 9px 26px;
 }
+.extension-collection-picker {
+  margin: 0;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--toast-border);
+  background: rgba(8, 8, 7, 0.4);
+  color: var(--toast-ink);
+  font: 12px/1.45 var(--sans);
+}
+.extension-collection-picker label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--toast-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.extension-collection-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
+}
+.extension-collection-controls select {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--toast-border);
+  border-radius: 5px;
+  padding: 7px 8px;
+  background: rgba(8, 8, 7, 0.6);
+  color: var(--toast-ink);
+  color-scheme: dark;
+  font: inherit;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.extension-collection-add {
+  border: 1px solid var(--toast-border);
+  border-radius: 5px;
+  padding: 6px 12px;
+  background: var(--toast-wash);
+  color: var(--toast-ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+.extension-collection-add:hover {
+  border-color: var(--toast-tone);
+}
+.extension-collection-hint,
+.extension-collection-error p {
+  margin: 7px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.extension-collection-hint { color: var(--toast-muted); }
+.extension-collection-error { color: var(--toast-ink); }
+.extension-collection-result {
+  margin: 0;
+  padding: 0 12px 10px 26px;
+  color: var(--toast-ink);
+  font: 11px/1.45 var(--sans);
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .extension-notification-actions .toast-view-btn,
+  .extension-collection-controls select,
+  .extension-collection-add {
+    min-height: 44px;
+  }
+  .extension-collection-controls select { font-size: 16px; }
+}
+
 .extension-notifications .toast--info {
   --toast-tone: #9fc9ff;
   --toast-glow: rgba(159, 201, 255, 0.34);
