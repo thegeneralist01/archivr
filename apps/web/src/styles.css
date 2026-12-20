@@ -37,6 +37,10 @@
   --conflict-ink: #c07000;
   --conflict-bg: #fff3cd;
   --conflict-line: #e0a000;
+  /* Search matches: yellow like a find-in-page highlight, orange for the current one. */
+  --highlight-bg: #ffe94d;
+  --highlight-active-bg: #ffb02e;
+  --highlight-ink: #1d1b12;
   --alert: #c05000;
   --disabled-bg: #ede8e0;
   --ink-hover: #2c332b;
@@ -92,6 +96,9 @@
   --conflict-ink: #e9a646;
   --conflict-bg: #352a11;
   --conflict-line: #7d5c12;
+  --highlight-bg: #e9cf3c;
+  --highlight-active-bg: #f09a32;
+  --highlight-ink: #15140d;
   --alert: #f08b4f;
   --disabled-bg: #262922;
   --ink-hover: #d3ccbe;
@@ -415,6 +422,77 @@ select {
 #entries-body > div > div:last-child { padding-right: 22px; }
 
 .entry-title { color: var(--link); font-weight: 700; min-width: 0; }
+
+/* ── Search highlights ──────────────────────────────────────────────────── */
+mark.search-hl {
+  background: var(--highlight-bg);
+  color: var(--highlight-ink);
+  border-radius: 2px;
+  padding: 0 1px;
+  margin: 0 -1px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+/* Previews are painted with the CSS Custom Highlight API (no DOM changes). */
+::highlight(archivr-search) { background-color: var(--highlight-bg); color: var(--highlight-ink); }
+::highlight(archivr-search-active) { background-color: var(--highlight-active-bg); color: var(--highlight-ink); }
+
+.match-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font: 12px/1 var(--sans);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.match-nav__count { padding: 0 5px; font-variant-numeric: tabular-nums; }
+.match-nav__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--paper-3);
+  color: var(--ink);
+  font: 16px/1 var(--sans);
+  cursor: pointer;
+}
+.match-nav__btn:hover { border-color: var(--accent); }
+.preview-highlight-scope { display: contents; }
+.preview-modal-matches { display: contents; }
+.preview-modal-header .match-nav { margin: 0 10px; }
+
+/* Result rows: where the search matched inside the entry. */
+.col-title.has-matches { flex-direction: column; align-items: stretch; gap: 3px; }
+.entry-title-line { display: flex; align-items: center; gap: 0.42em; min-width: 0; }
+.entry-matches { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* Label and snippet share one paragraph, clamped to two lines. */
+.entry-match {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.entry-match__field {
+  margin-right: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.entry-match__child { font-weight: 500; letter-spacing: 0; text-transform: none; }
 .entry-header-row > div { padding: 9px 10px; flex-shrink: 0; font-weight: 600; }
 .source-icon {
   display: flex;
@@ -4986,6 +5064,7 @@ body:not(:has(.mobile-nav)) .selection-bar { bottom: calc(12px + env(safe-area-i
   .tag-add-btn,
   .bulk-coll-select,
   .rail-summary-select { min-height: 44px; }
+  .match-nav__btn { width: 36px; height: 36px; }
   /* iOS zooms into any focused field under 16px. */
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
   :is(select, textarea):not([hidden]) { font-size: max(16px, 1em); }

@@ -956,23 +956,41 @@ pub fn search_entries(
         );
     }
 
-    if let Some(q) = &query.q {
-        let term = format!("%{}%", q.to_lowercase());
-        let n = params.len() + 1;
+    let terms = query
+        .q
+        .as_deref()
+        .map(crate::search_index::search_terms)
+        .unwrap_or_default();
+    if !terms.is_empty() {
+        // Uncorrelated, so SQLite evaluates it once rather than per joined artifact
+        // row. Every term must match metadata, the latest completed summary, the
+        // entry's indexed contents or a direct child's indexed contents.
+        let summary = crate::search_index::latest_summary_text_sql("m");
+        let conditions: Vec<String> = terms
+            .iter()
+            .map(|term| {
+                params.push(crate::search_index::like_pattern(term));
+                let n = params.len();
+                format!(
+                    "(m.title LIKE ?{n} ESCAPE '\\' OR COALESCE(m.note, '') LIKE ?{n} ESCAPE '\\' \
+                     OR msi.canonical_url LIKE ?{n} ESCAPE '\\' \
+                     OR m.entry_uid LIKE ?{n} ESCAPE '\\' OR m.source_kind LIKE ?{n} ESCAPE '\\' \
+                     OR m.entity_kind LIKE ?{n} ESCAPE '\\' OR m.visibility LIKE ?{n} ESCAPE '\\' \
+                     OR {summary} LIKE ?{n} ESCAPE '\\' \
+                     OR EXISTS (SELECT 1 FROM entry_search_text st \
+                         WHERE st.entry_id = m.id AND st.text LIKE ?{n} ESCAPE '\\') \
+                     OR EXISTS (SELECT 1 FROM archived_entries mc \
+                         JOIN entry_search_text cst ON cst.entry_id = mc.id \
+                         WHERE mc.parent_entry_id = m.id AND cst.text LIKE ?{n} ESCAPE '\\'))"
+                )
+            })
+            .collect();
         sql.push_str(&format!(
-            " AND (LOWER(e.title) LIKE ?{n} OR LOWER(COALESCE(e.note, '')) LIKE ?{n} \
-             OR LOWER(si.canonical_url) LIKE ?{n} \
-             OR LOWER(e.entry_uid) LIKE ?{n} OR LOWER(e.source_kind) LIKE ?{n} \
-             OR LOWER(e.entity_kind) LIKE ?{n} OR LOWER(e.visibility) LIKE ?{n} \
-             OR LOWER(COALESCE((\
-                 SELECT s.summary_text FROM entry_summaries s \
-                 WHERE s.entry_id = e.id AND s.status = 'completed' \
-                   AND s.summary_text IS NOT NULL \
-                 ORDER BY s.completed_at DESC, s.updated_at DESC, s.id DESC \
-                 LIMIT 1\
-             ), '')) LIKE ?{n})"
+            " AND e.id IN (SELECT m.id FROM archived_entries m \
+             JOIN source_identities msi ON msi.id = m.source_identity_id \
+             WHERE {})",
+            conditions.join(" AND ")
         ));
-        params.push(term);
     }
     if let Some(sk) = &query.source_kind {
         let n = params.len() + 1;

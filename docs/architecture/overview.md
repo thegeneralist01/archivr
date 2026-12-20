@@ -521,9 +521,13 @@ The server both reads and writes archive data. Capture jobs are asynchronous: `P
 
 **Auth model.** A separate `archivr-auth.sqlite` (path derived from the server config directory) holds users, sessions, and API tokens. Role bits are `u32` flags (`GUEST`, `USER`, `ADMIN`, `OWNER`) so a single bitmask value covers assignment, checks, and visibility. The middleware stack is `setup_guard` → `login_rate_limit` → `security_headers`; route families are classified `READ / ADMIN / WRITE / STATIC` in `routes.rs`. Configurable per-action permissions are `u32` role masks on the auth `instance_settings` singleton (currently `reorder_children_role_bits`). Handlers read them per request and allow when `caller_bits & mask != 0`, so changes take effect without re-login. Only the Owner may change them, and masks may contain only existing non-guest role bits (`database::grantable_role_bits`).
 
-**Search** is server-side free-text filtering over entry fields (including `note`) and the latest completed summary. The summary JSON is
-searched as text, so generated `tags` participate. Older completed summaries stay searchable while a newer request is
-pending or failed; rows with no completed summary contribute no summary-derived match.
+**Search** is server-side: every free-text term (whitespace-split, `"quoted"` phrases kept) must match, case-insensitively as a substring,
+entry fields (including `note`), the latest completed summary's TL;DR, text and tags, or the extracted contents of the entry or one of its
+direct children. Older completed summaries stay searchable while a newer request is pending or failed. Extracted contents (post, page and
+pasted text; subtitle transcripts) live in `entry_search_text`, kept current by a per-archive background indexer in the server
+(`search_index.rs`; an entry is re-extracted when its artifact set or `INDEX_VERSION` changes). Results carry `matches` snippets, which the
+web UI highlights along with previews and archived pages (through the page bridge). See the
+[design record](../design/2026-12-20-content-search.md).
 
 **Token scope and expiry.** API tokens carry `scope` (`full` or `read`) and an optional expiry. `token_scope.rs` answers 403 `read-only token` to a read-scope Bearer request that is not GET, HEAD or OPTIONS. Cookie sessions bypass this check. Bearer use goes through `auth_credentials::touch_token_throttled`, so `last_used_at` is written at most once per 60 seconds.
 

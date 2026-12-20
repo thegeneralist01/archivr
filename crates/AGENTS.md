@@ -79,7 +79,11 @@ and 12 MiB in aggregate. Anthropic HTTP, OpenAI-compatible HTTP, and Codex suppo
 remains synchronous: the server puts provider work in its blocking boundary rather than introducing async to
 `archivr-core`.
 
-Entry free-text search includes summary text (and generated JSON tags inside it) from the latest completed summary only.
+Entry free-text search (`archive::search_entries`) requires every term from `search_index::search_terms` to match metadata,
+the latest completed summary's TL;DR/text/tags, or `entry_search_text` of the entry or a direct child. `search_index.rs`
+extracts that text (reusing `summarizer::artifact_text_content` and subtitle transcripts); the server's per-archive
+background task (`spawn_content_indexer` in `main.rs`) indexes entries whose artifact signature or `INDEX_VERSION` changed,
+so new write paths need no reindex hook. `search_index::with_matches` adds the `matches` snippets of the search response.
 Pending and failed rows do not match, and a newer pending or failed request does not hide an older completed summary.
 
 Per-archive layout: `.archivr/` (name, store_path, `archivr.sqlite`, optional non-secret `storage.toml`) + the configured store (`raw/` immutable content-addressed blobs, `temp/` local spool, `cache/` disposable read cache). New data never creates `raw_tweets/` or `structured/`; legacy tweet JSON migrates into `raw/` without changing artifact ordering, and new `structured_root_relpath` values are empty. Logical artifact relpaths stay immutable; `blob_locations` owns physical placement, and server/CLI inject the storage-backed core `BlobReader` for remote-capable reads. Server-level auth lives in a **separate** `archivr-auth.sqlite` (users, sessions, API tokens, write-only storage secrets, role bits GUEST=1/USER=2/ADMIN=4/OWNER=8; per-action role masks and per-provider thread-title models live on its `instance_settings` row). See [Storage and recovery](../docs/guide/storage.md) for user configuration and key-loss consequences.
@@ -143,6 +147,7 @@ CI runs `cargo fmt --check`, clippy with `-D warnings` and `cargo test --workspa
 - `crates/archivr-core/src/downloader/ytdlp.rs` — every yt-dlp shell-out (playlist/channel probe and download, sync mode, subtitle planning/args/staging, the combined media+subtitle call with its media-only retry, and the subtitles-only `download_subtitles`) **plus** the binary resolver: `resolve_yt_dlp()`, `state_dir()`, `probe_version()`.
 - `crates/archivr-core/src/subtitles.rs` — `subtitle` artifacts: archive/register (deduped per entry+blob), `subtitle_to_transcript()` (VTT/SRT reduction, rolling-caption dedup), `subtitle_track_rank()`, and summary-time `fetch_subtitles_for_entry()`.
 - `crates/archivr-core/src/downloader/text.rs` — pasted-text staging + hashing (`save()` → `StagedText`); accepts only `text/plain` and `text/markdown`.
+- `crates/archivr-core/src/search_index.rs` — content search: `entry_search_text`/`entry_search_index` upkeep (`index_pending`, `pending_entry_ids`), term parsing and `LIKE` escaping, summary text SQL, match snippets (`with_matches`). The page bridge's `archivr:highlight` handler lives in `page_view.rs` `BRIDGE_SCRIPT`.
 - `crates/archivr-core/src/summarizer.rs` — the `SummaryProvider` trait and its four implementations (Anthropic HTTP, OpenAI-compatible HTTP, `claude` CLI, `codex` CLI), `PROMPT_VERSION`, `resolve_cli()`, prompt assembly, `build_summary_input()` (artifact selection + HTML/text/JSON reduction; video and audio entries via subtitle transcript), `build_summary_input_with_subtitle_fetch()`, and the no-subtitles error/copy.
 - `crates/archivr-core/src/transcriber.rs` — local transcription: engine config from env (`transcriber_from_env`, `available_transcribers`), whisper.cpp/script/Phonon-2 adapters, audio acquisition + ffmpeg, the process-wide job slot, `transcribe_entry`, user-facing error copy.
 - `crates/archivr-core/src/process.rs` — `run_with_timeout` (kill on deadline, stderr tail) and the `ProcessTimedOut` sentinel; also backs summarizer `run_cli`.

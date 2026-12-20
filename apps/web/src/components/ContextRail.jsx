@@ -6,6 +6,7 @@ import EntryNote from './EntryNote.jsx'
 import EntryStorageRow from './EntryStorageBadge.jsx'
 import ExportDialog from './ExportDialog'
 import TranscriptView from './TranscriptView.jsx'
+import { Highlight } from './Highlight.jsx'
 import { useEntryTranscription } from '../useEntryTranscription'
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath, entryOpenKind, primaryMediaIndex } from '../utils'
 
@@ -765,7 +766,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
         <>
           {isPublicSession ? (
             <h2 className="rail-title">
-              {valueText(detail.summary.title) || valueText(detail.summary.entry_uid)}
+              <Highlight text={valueText(detail.summary.title) || valueText(detail.summary.entry_uid)} />
             </h2>
           ) : editingTitle ? (
             <input
@@ -789,7 +790,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
                 setEditingTitle(true)
               }}
             >
-              {valueText(detail.summary.title) || valueText(detail.summary.entry_uid)}
+              <Highlight text={valueText(detail.summary.title) || valueText(detail.summary.entry_uid)} />
               <svg className="edit-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M11.5 2.5a1.5 1.5 0 0 1 2 2L5 13l-3 1 1-3 8.5-8.5z"/>
               </svg>
@@ -813,7 +814,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
               rel="noopener noreferrer"
             >
               <span className="ico" dangerouslySetInnerHTML={{ __html: sourceIconSvg(detail.summary.source_kind) }} />
-              <span className="u-text">{detail.summary.original_url}</span>
+              <span className="u-text"><Highlight text={detail.summary.original_url} /></span>
               <span className="ext"><ExternalIcon /></span>
             </a>
           )}
@@ -847,12 +848,12 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
 
                 {parsed && (
                   <div className="rail-summary-body">
-                    {parsed.tldr && <p className="rail-summary-tldr">{parsed.tldr}</p>}
-                    {parsed.summary && <p className="rail-summary-text">{parsed.summary}</p>}
+                    {parsed.tldr && <p className="rail-summary-tldr"><Highlight text={parsed.tldr} /></p>}
+                    {parsed.summary && <p className="rail-summary-text"><Highlight text={parsed.summary} /></p>}
                     {parsed.tags.length > 0 && (
                       <div className="rail-summary-tags">
                         {parsed.tags.map(t => (
-                          <span key={t} className="rail-summary-tag">{t}</span>
+                          <span key={t} className="rail-summary-tag"><Highlight text={t} /></span>
                         ))}
                       </div>
                     )}

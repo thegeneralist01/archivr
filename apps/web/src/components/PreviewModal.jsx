@@ -1,5 +1,7 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import PreviewPanel from './PreviewPanel'
+import { useHighlightTerms } from './Highlight'
+import { termsQuery } from '../highlight'
 
 export default function PreviewModal({
   archiveId,
@@ -10,6 +12,8 @@ export default function PreviewModal({
   initialSeek = null,
   isPublicSession = false,
 }) {
+  const q = termsQuery(useHighlightTerms())
+  const [matchNavSlot, setMatchNavSlot] = useState(null)
   const entityKind = detail?.summary?.entity_kind
   // A focused post uses Escape to return to the conversation first.
   useEffect(() => {
@@ -42,9 +46,10 @@ export default function PreviewModal({
       >
         <div className="preview-modal-header">
           <span className="preview-modal-title">{entry?.title || entry?.entry_uid || 'Preview'}</span>
+          <span className="preview-modal-matches" ref={setMatchNavSlot} />
           <a
             className="preview-modal-newtab"
-            href={`/preview/${archiveId}/${entry?.entry_uid}`}
+            href={`/preview/${archiveId}/${entry?.entry_uid}${q ? `?q=${encodeURIComponent(q)}` : ''}`}
             target="_blank"
             rel="noopener noreferrer"
             title="Open in new tab"
@@ -59,6 +64,7 @@ export default function PreviewModal({
             onDetailRefresh={onDetailRefresh}
             initialSeek={initialSeek}
             isPublicSession={isPublicSession}
+            matchNavSlot={matchNavSlot}
           />
         </div>
       </div>

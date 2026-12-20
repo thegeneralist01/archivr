@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
+import { MatchNav, useHighlightTerms } from './Highlight';
 
 // undefined means an untrusted or unrelated message; null means back at the start.
 export function pageNavigation(event, frameWindow, src, location) {
@@ -24,6 +25,15 @@ export function isRelayedEscape(event, frameWindow) {
     && event.data?.type === 'archivr:key' && event.data.key === 'Escape';
 }
 
+// The bridge answers every highlight request with the match count and the
+// current match. Anything else, or a message from another window, is ignored.
+export function highlightResult(event, frameWindow) {
+  if (!frameWindow || event.source !== frameWindow || event.data?.type !== 'archivr:highlight-result') return null;
+  const { count, index } = event.data;
+  if (!Number.isInteger(count) || count < 0 || !Number.isInteger(index)) return null;
+  return { count, index };
+}
+
 export function pageScriptsUrl(src, enabled) {
   if (enabled) return src;
   const hashIndex = src.indexOf('#');
@@ -38,7 +48,11 @@ export default function IframePreview({ src, type, title, originalUrl }) {
   const [nav, setNav] = useState(null);
   const [frameKey, setFrameKey] = useState(0);
   const [scriptsEnabled, setScriptsEnabled] = useState(true);
+  const [matches, setMatches] = useState({ count: 0, index: -1 });
   const iframeRef = useRef(null);
+  const terms = useHighlightTerms();
+  const termsRef = useRef(terms);
+  termsRef.current = terms;
   const frameSrc = type === 'page' ? pageScriptsUrl(src, scriptsEnabled) : src;
   // An iframe "loads" even when the server answered 503, so the first load of
   // each frame asks whether the document sits on an offline storage backend.
@@ -58,16 +72,37 @@ export default function IframePreview({ src, type, title, originalUrl }) {
   useEffect(() => {
     if (type !== 'page') return;
     function handleMessage(event) {
-      if (isRelayedEscape(event, iframeRef.current?.contentWindow)) {
+      const frameWindow = iframeRef.current?.contentWindow;
+      if (isRelayedEscape(event, frameWindow)) {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         return;
       }
-      const next = pageNavigation(event, iframeRef.current?.contentWindow, src, window.location);
-      if (next !== undefined) setNav(next);
+      const result = highlightResult(event, frameWindow);
+      if (result) {
+        setMatches(result);
+        return;
+      }
+      const next = pageNavigation(event, frameWindow, src, window.location);
+      if (next === undefined) return;
+      setNav(next);
+      // Every page load (first view, a followed link) gets the current terms.
+      setMatches({ count: 0, index: -1 });
+      if (termsRef.current.length) {
+        frameWindow.postMessage({ type: 'archivr:highlight', terms: termsRef.current }, '*');
+      }
     }
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   }, [src, type]);
+  // A new search while the page is open repaints it.
+  useEffect(() => {
+    if (type !== 'page') return;
+    iframeRef.current?.contentWindow?.postMessage({ type: 'archivr:highlight', terms }, '*');
+  }, [terms, type]);
+
+  function stepMatch(delta) {
+    iframeRef.current?.contentWindow?.postMessage({ type: 'archivr:highlight-step', delta }, '*');
+  }
   const displayUrl = nav ? nav.originalUrl || nav.href : originalUrl || src;
   const displayTitle = nav ? nav.title || null : title || null;
 
@@ -85,6 +120,7 @@ export default function IframePreview({ src, type, title, originalUrl }) {
   return (
     <div
       className="preview-iframe-wrap"
+      data-highlight-skip=""
       style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
     >
       <div
@@ -130,6 +166,7 @@ export default function IframePreview({ src, type, title, originalUrl }) {
               Scripts
             </label>
           )}
+          {type === 'page' && <MatchNav count={matches.count} index={matches.index} onStep={stepMatch} />}
           {nav && <button type="button" className="btn-ghost" onClick={backToStart}>Back to start</button>}
           <a
             href={nav?.href || frameSrc}

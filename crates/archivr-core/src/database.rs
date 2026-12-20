@@ -525,6 +525,18 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_entry_transcriptions_entry_updated
             ON entry_transcriptions(entry_id, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS entry_search_text (
+            entry_id INTEGER NOT NULL REFERENCES archived_entries(id) ON DELETE CASCADE,
+            field TEXT NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (entry_id, field)
+        );
+        CREATE TABLE IF NOT EXISTS entry_search_index (
+            entry_id INTEGER PRIMARY KEY REFERENCES archived_entries(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            artifact_sig TEXT NOT NULL,
+            indexed_at TEXT NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_capture_jobs_status ON capture_jobs(status);
         CREATE INDEX IF NOT EXISTS idx_archive_run_items_run_id ON archive_run_items(run_id);
         CREATE INDEX IF NOT EXISTS idx_archived_entries_source_identity_id ON archived_entries(source_identity_id);

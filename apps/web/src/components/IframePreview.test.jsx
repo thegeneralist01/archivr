@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import IframePreview, { isRelayedEscape, pageNavigation, pageScriptsUrl } from './IframePreview';
+import IframePreview, { highlightResult, isRelayedEscape, pageNavigation, pageScriptsUrl } from './IframePreview';
 
 const src = '/api/archives/archive/entries/start/artifacts/0';
 const sibling = '/api/archives/archive/entries/next/artifacts/0?vt=token';
@@ -19,6 +19,16 @@ describe('IframePreview', () => {
       originalUrl: 'https://original.example/next',
     });
     expect(pageNavigation(message(`${src}?vt=token#section`), frameWindow, src, location)).toBeNull();
+  });
+
+  test('accepts highlight results only from the preview frame', () => {
+    const result = (data, source = frameWindow) => highlightResult({ source, data }, frameWindow);
+    expect(result({ type: 'archivr:highlight-result', count: 4, index: 0 })).toEqual({ count: 4, index: 0 });
+    expect(result({ type: 'archivr:highlight-result', count: 0, index: -1 })).toEqual({ count: 0, index: -1 });
+    expect(result({ type: 'archivr:highlight-result', count: 4, index: 0 }, {})).toBeNull();
+    expect(result({ type: 'archivr:highlight-result', count: '4', index: 0 })).toBeNull();
+    expect(result({ type: 'archivr:page', count: 4, index: 0 })).toBeNull();
+    expect(highlightResult({ source: frameWindow, data: null }, frameWindow)).toBeNull();
   });
 
   test('accepts a relayed Escape only from the preview frame', () => {

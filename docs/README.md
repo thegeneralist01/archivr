@@ -12,6 +12,7 @@ Repository-wide documentation. Each module also documents itself in its own `REA
 | [Storage and recovery](guide/storage.md) | Local/remote/tiered storage, directory/SFTP/S3 backends, encryption, backups and fresh-machine restore |
 | [yt-dlp and Deno](guide/yt-dlp.md) | Keeping yt-dlp and its JS runtime current, troubleshooting |
 | [Deployment](guide/deployment.md) | Security, NixOS module, Docker |
+| [Search](guide/search.md) | What search matches (contents, transcripts, summaries), filters, highlights |
 | [Keyboard shortcuts](guide/keyboard.md) | Vim-style navigation of the web UI |
 | [Phones, tablets and the app](guide/mobile.md) | Compact layout, touch gestures, installing the app, sharing to archivr, offline |
 | [Chrome extension](../apps/extension/docs/usage.md) | Pairing a server and capturing from the browser |

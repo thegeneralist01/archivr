@@ -83,8 +83,8 @@ calling the provider and the Summary panel shows:
 If a transcription engine was selected, Archivr transcribes the audio before giving up; see
 [Local transcription](capturing.md#local-transcription-optional).
 
-Free-text entry search also matches the latest completed summary text and its generated JSON tags. Entries with no
-summary, or only a pending or failed summary, get no summary-derived match.
+[Search](search.md) also matches the latest completed summary's TL;DR, text and tags. Entries with no summary, or only
+a pending or failed summary, get no summary-derived match.
 
 Each request is cached under the provider and the **requested** model identifier. If a provider reports a more precise
 resolved model (for example, an alias's concrete version), the UI displays that resolved name as attribution without

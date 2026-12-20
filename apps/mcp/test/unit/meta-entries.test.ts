@@ -93,6 +93,14 @@ describe("list_entries / search_entries", () => {
     expect(searchEntries.description).toContain("before:");
   });
 
+  test("search rows carry content matches when the server returns them", async () => {
+    const match = { field: "transcript", snippet: "…orbital mechanics…", count: 3, child_entry_uid: "c1", child_title: "Episode 3" };
+    const api = api1().on("GET", "/api/archives/main/entries/search", { json: [entry(1, { matches: [match] }), entry(3)] });
+    const out = jsonOf(await callTool(searchEntries, { q: "orbital" }, directContext({ api }))) as { items: Record<string, unknown>[] };
+    expect(out.items[0]?.matches).toEqual([match]);
+    expect(out.items[1]).not.toHaveProperty("matches");
+  });
+
   test("search maps a 400 unknown prefix", async () => {
     const api = api1().on("GET", "/api/archives/main/entries/search", { status: 400, json: { error: "unknown search prefix: foo" } });
     const r = await callTool(searchEntries, { q: "foo:bar" }, directContext({ api }));

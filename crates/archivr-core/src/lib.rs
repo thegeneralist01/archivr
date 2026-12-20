@@ -15,6 +15,7 @@ pub mod hash;
 pub mod ingest;
 pub mod page_view;
 pub(crate) mod process;
+pub mod search_index;
 pub mod spool;
 pub mod storage_config;
 pub mod subtitles;
