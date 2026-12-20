@@ -12,7 +12,7 @@ CSS variables, logo mark, capture dialog, and notification classes from
 | Settings and connection recovery | Same form/control treatment, archive selection, busy states, wrapping addresses and review/reset/disconnect feedback |
 | Toolbar popup and recent captures | Compact version of the same composition; status/error text and actions remain readable at 360 px |
 | In-page and fallback capture | Shared CaptureDialog, editable title/body, native shared advanced options and switches; fallback dialog sits outside page-specific descendant rules |
-| Notifications | Shared paper toast layout, status accent, separate headline/detail, dismiss and Open in Archivr; keyboard/hover interaction pauses dismissal |
+| Notifications | Dark lacquered translucent plate (hairline border, Spectral headline, muted tabular locator), gas-discharge status tone (dot and top razor filament), separate headline/detail, dismiss and Open in Archivr; keyboard/hover interaction pauses dismissal |
 | X custom video-menu row | Existing host-matched font/color and rounded Archivr mark; native X layout and reinsertion behavior retained |
 | Browser context menus and toolbar badge | Browser-owned presentation; descriptive action labels and existing brand icons |
 

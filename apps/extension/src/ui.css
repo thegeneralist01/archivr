@@ -1,29 +1,31 @@
 /* Supplement the main application's shared controls, without repainting them. */
 .extension-notifications {
   z-index: 2147483647;
+  gap: 10px;
   font: 14px var(--sans);
 }
 .extension-notifications .toast-headline {
   overflow-wrap: anywhere;
 }
 .extension-notification-actions {
-  padding: 0 14px 12px;
+  padding: 0 14px 12px 30px;
 }
 .extension-notifications .toast--info {
-  border-left: 3px solid var(--link);
-}
-.extension-notifications .toast--info .toast-icon {
-  color: var(--link);
+  --toast-tone: #9fc9ff;
+  --toast-glow: rgba(159, 201, 255, 0.34);
 }
 .extension-notifications button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 .extension-page :focus-visible,
-.capture-dialog :focus-visible,
-.extension-notifications :focus-visible {
+.capture-dialog :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
+}
+.extension-notifications :focus-visible {
+  outline: 1.5px solid var(--toast-tone, var(--accent));
+  outline-offset: 2px;
 }
 @media (max-width: 400px) {
   .extension-notifications {
@@ -33,6 +35,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .extension-notifications .toast {
+    animation: toast-fade-in 150ms ease-out both;
+  }
+  .extension-notifications .toast::before {
     animation: none;
   }
 }
