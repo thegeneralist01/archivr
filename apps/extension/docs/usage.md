@@ -27,6 +27,8 @@ The in-page dialog and notifications render inside closed ShadowRoots, using sco
 
 Chrome blocks injection on its internal pages, the Chrome Web Store, and some protected viewers. The extension opens a capture tab with a helpful message when injection is unavailable. Paste a supported URL there. A container capture still needs access to the configured server.
 
+After a successful capture, choose **Add to Collection** beside **Open in Archivr** in its toast. The inline picker lists that capture's archive collections, even if you have since changed the default archive. For a batch, it files only successfully captured entries. Choose a collection and press **Add**; confirmation appears in the toast. Already-added entries retain their existing visibility. New memberships use the collection's visibility settings, with a warning for public collections. The toast stays while you use the picker; errors leave the selection available to retry. Create collections in Archivr if the list is empty.
+
 Capture jobs are stored with their server origin and archive. The service worker uses alarms to poll after the dialog/tab closes or the worker restarts. The toolbar badge, popup’s recent captures, and in-tab notifications show progress or errors. **Open in Archivr** opens the configured archive. Running jobs remain associated with their original archive if you change the default.
 
 Static document URL filters expose the X and YouTube menus. The content script records a short-lived right-click snapshot in the document. Menu dispatch asks the clicked tab for that snapshot and checks its age, exact page URL, and X target kind/ID, so worker suspension does not discard the target and navigation cannot reuse an earlier page’s target. Every background click replaces the previous snapshot; a video command additionally requires a fresh matching video snapshot. Chrome’s explicit status-link URL remains authoritative.
@@ -36,7 +38,7 @@ Static document URL filters expose the X and YouTube menus. The content script r
 | Symptom | What to check |
 | --- | --- |
 | Chrome cannot load the manifest | Load `dist`, not the source root. Run `bun run build`, then reload the extension card. |
-| Changes do not appear | Confirm the card shows version 0.1.6 and uses the rebuilt `dist` (or freshly extracted ZIP). Reload the extension and refresh existing X/YouTube tabs; old content scripts stay in loaded pages. |
+| Changes do not appear | Confirm the card shows version 0.1.7 and uses the rebuilt `dist` (or freshly extracted ZIP). Reload the extension and refresh existing X/YouTube tabs; old content scripts stay in loaded pages. |
 | Connection fails | Verify the exact origin and browser reachability. Grant access to that host and log in in the server tab. |
 | Pairing needs review | Check the named extension token in Archivr, revoke any extra token, then use Reset pairing. |
 | Server returns 404 for capture options or text titles | The server is missing the extension-compatible API. Update it through its documented installation process. |

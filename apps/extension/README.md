@@ -4,7 +4,7 @@
 
 Capture pages, X posts and threads, YouTube videos, and selected text to your own [Archivr](../../README.md) archive. Review each capture in Archivr’s familiar dialog, edit text before saving, and keep capture progress after closing the dialog.
 
-**Chrome Manifest V3 · Chrome 123+ · Development version 0.1.6**
+**Chrome Manifest V3 · Chrome 123+ · Development version 0.1.7**
 
 Firefox support and browser-store distribution are not implemented. Install an unpacked build for now.
 
@@ -15,6 +15,7 @@ Firefox support and browser-store distribution are not implemented. Install an u
 - **YouTube:** **Archive with Archivr** captures the clicked video or current target. Channels and playlists open a prefilled Archivr capture dialog for review.
 - **Selected text:** right-click **Archive selected text**, then edit its title and body. Title generation is optional and manual.
 - **Capture options:** the shared dialog includes media quality and the applicable Archivr advanced options.
+- **Collections:** after capture, choose **Add to Collection** in its toast to file the saved entry (or successful entries in a batch) without leaving the page.
 
 No permanent Archive buttons crowd the page. Browser-native menus retain their normal appearance; X’s supported custom video menu gets a small branded action.
 
@@ -35,7 +36,7 @@ The build imports the shared capture UI from `../web/src` at the same commit.
 3. In the welcome page, enter your server origin, such as `http://localhost:8080` or `https://archive.example.org`, and click **Connect**.
 4. Log in in the server tab. Keep the welcome page open until pairing completes, then choose an archive if prompted.
 
-The installed extension is self-contained; the source checkout and Bun are only needed to build it. After rebuilding, reload the extension card and refresh open X/YouTube tabs. Confirm the card shows **0.1.6**; an older version or missing Thread/Trace controls means Chrome is using an older build or content script. Reloading a card uses its original directory, not another checkout's `dist`. To package a build, run `bun run zip` and extract `artifacts/archivr-extension.zip` before loading it unpacked.
+The installed extension is self-contained; the source checkout and Bun are only needed to build it. After rebuilding, reload the extension card and refresh open X/YouTube tabs. Confirm the card shows **0.1.7**; an older version or missing Thread/Trace controls means Chrome is using an older build or content script. Reloading a card uses its original directory, not another checkout's `dist`. To package a build, run `bun run zip` and extract `artifacts/archivr-extension.zip` before loading it unpacked.
 
 ## Connection and privacy
 

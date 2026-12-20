@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { send } from "./bridge";
+import type { CaptureCollectionsResponse } from "./messages";
 
 const NOTICE_TTLS: Record<Notice["type"], number> = {
   info: 3200,
@@ -15,6 +16,7 @@ export type Notice = {
   type: "info" | "success" | "error" | "warning";
   locator?: string;
   jobUid?: string;
+  jobUids?: string[];
   persistent?: boolean;
   detail?: string;
 };
@@ -40,10 +42,11 @@ export function useCaptureNotifications(
   notify: (input: NoticeInput) => void,
   dismiss: (id: string) => void,
 ) {
-  const jobs = useRef(new Map<string, { jobUid: string; locator: string }>());
+  const jobs = useRef(new Map<string, { jobUid: string; locator: string; batchId?: string | null }>());
+  const batches = useRef(new Map<string, string[]>());
   const settled = useRef<{ jobUid: string; locator: string } | undefined>(undefined);
   return {
-    onJobStarted(job: { id: string; jobUid: string; locator: string }) {
+    onJobStarted(job: { id: string; jobUid: string; locator: string; batchId?: string | null }) {
       jobs.current.set(job.id, job);
       notify({
         id: job.jobUid,
@@ -54,10 +57,15 @@ export function useCaptureNotifications(
         persistent: true,
       });
     },
-    onJobSettled(id: string) {
+    onJobSettled(id: string, result?: { status: string }) {
       const job = jobs.current.get(id);
       if (!job) return;
       settled.current = job;
+      if (job.batchId && result?.status === "completed") {
+        const completed = batches.current.get(job.batchId) || [];
+        completed.push(job.jobUid);
+        batches.current.set(job.batchId, completed);
+      }
       jobs.current.delete(id);
       dismiss(job.jobUid);
     },
@@ -66,6 +74,7 @@ export function useCaptureNotifications(
       locator: string | null,
       type?: string,
       headline?: string,
+      metadata?: { batchId: string },
     ) {
       const job =
         locator && settled.current?.locator === locator
@@ -75,6 +84,7 @@ export function useCaptureNotifications(
       notify({
         id: job?.jobUid,
         jobUid: job?.jobUid,
+        jobUids: metadata?.batchId ? batches.current.get(metadata.batchId) : undefined,
         locator: locator || undefined,
         type: kind,
         message:
@@ -87,6 +97,7 @@ export function useCaptureNotifications(
         detail: message || undefined,
       });
       settled.current = undefined;
+      if (metadata?.batchId) batches.current.delete(metadata.batchId);
     },
   };
 }
@@ -172,6 +183,8 @@ function Notification({
     notice.message,
     notice.detail ?? "",
     notice.locator ?? "",
+    notice.jobUid ?? "",
+    notice.jobUids?.join(",") ?? "",
   ].join("\0");
   return (
     <NotificationCard key={revisionKey} notice={notice} onDismiss={onDismiss} />
@@ -194,6 +207,65 @@ function NotificationCard({
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const [collectionData, setCollectionData] = useState<CaptureCollectionsResponse | null>(null);
+  const [collectionUid, setCollectionUid] = useState("");
+  const [collectionError, setCollectionError] = useState("");
+  const [collectionResult, setCollectionResult] = useState("");
+  const drawerId = useId();
+  const collectionButton = useRef<HTMLButtonElement>(null);
+  const collectionSelect = useRef<HTMLSelectElement>(null);
+  const canFile = Boolean(notice.jobUid || notice.jobUids?.length) &&
+    (notice.type === "success" || notice.type === "warning");
+  const drawerOpen = expanded || collectionOpen;
+  const selectedCollection = collectionData?.collections.find(item => item.collection_uid === collectionUid);
+
+  useEffect(() => {
+    if (collectionOpen && collectionData) collectionSelect.current?.focus();
+  }, [collectionOpen, collectionData]);
+
+  async function loadCollections() {
+    setBusy(true);
+    setCollectionError("");
+    setCollectionResult("");
+    setCollectionData(null);
+    setCollectionUid("");
+    try {
+      const data: CaptureCollectionsResponse = await send("GET_CAPTURE_COLLECTIONS", {
+        jobUids: notice.jobUids || [notice.jobUid!],
+      });
+      setCollectionData(data);
+      setCollectionUid(data.collections.find(item => !item.already_added)?.collection_uid || "");
+    } catch (error) {
+      setCollectionError(error instanceof Error ? error.message : "Unable to load collections.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (collectionResult) collectionButton.current?.focus();
+  }, [collectionResult]);
+
+  async function addToCollection(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || !selectedCollection || leaving) return;
+    setBusy(true);
+    setCollectionError("");
+    try {
+      await send("ADD_CAPTURE_TO_COLLECTION", {
+        jobUids: notice.jobUids || [notice.jobUid!],
+        collectionUid,
+      });
+      setCollectionResult(`Added to ${selectedCollection.name}`);
+      setCollectionData(null);
+      setCollectionOpen(false);
+    } catch (error) {
+      setCollectionError(error instanceof Error ? error.message : "Unable to add to collection.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const remainingRef = useRef(ttl ?? 0);
   const startedAtRef = useRef<number | null>(null);
@@ -204,6 +276,7 @@ function NotificationCard({
   const paused =
     Boolean(notice.persistent) ||
     expanded ||
+    collectionOpen ||
     hovered ||
     focused ||
     busy ||
@@ -271,7 +344,7 @@ function NotificationCard({
         aria-atomic="true"
         data-paused={paused || leaving ? "true" : "false"}
         data-expandable={hasDetail ? "true" : undefined}
-        data-expanded={hasDetail ? (expanded ? "true" : "false") : undefined}
+        data-expanded={hasDetail || canFile ? (drawerOpen ? "true" : "false") : undefined}
         data-press={pressSeq === 0 ? "idle" : pressSeq % 2 === 1 ? "a" : "b"}
         style={
           ttl !== null
@@ -318,6 +391,7 @@ function NotificationCard({
                   toggleExpanded();
                 }}
                 aria-expanded={expanded}
+                aria-controls={drawerId}
                 aria-label={expanded ? "Hide details" : "Show details"}
               >
                 <ChevronDown />
@@ -346,10 +420,8 @@ function NotificationCard({
               if (leaving) return;
               setBusy(true);
               try {
-                await send(
-                  "OPEN_ARCHIVR",
-                  notice.jobUid ? { jobUid: notice.jobUid } : {},
-                );
+                const jobUid = notice.jobUid || notice.jobUids?.[0];
+                await send("OPEN_ARCHIVR", jobUid ? { jobUid } : {});
               } catch (e: unknown) {
                 setError(
                   e instanceof Error && e.message
@@ -364,15 +436,35 @@ function NotificationCard({
           >
             Open in Archivr
           </button>
+          {canFile && (
+            <button
+              ref={collectionButton}
+              type="button"
+              className="toast-view-btn"
+              disabled={busy}
+              aria-expanded={collectionOpen}
+              aria-controls={drawerId}
+              onClick={() => {
+                if (leaving) return;
+                setPressSeq(seq => seq + 1);
+                setCollectionOpen(!collectionOpen);
+                if (!collectionOpen) loadCollections();
+              }}
+            >
+              Add to Collection
+            </button>
+          )}
         </div>
-        {hasDetail && (
+        {collectionResult && <p className="extension-collection-result" role="status">{collectionResult}</p>}
+        {(hasDetail || canFile) && (
           <div
+            id={drawerId}
             className="toast-detail-wrap"
-            aria-hidden={!expanded}
-            inert={!expanded}
+            aria-hidden={!drawerOpen}
+            inert={!drawerOpen}
           >
             <div className="toast-detail-inner">
-              <p
+              {hasDetail && <p hidden={!expanded}
                 className={
                   error || notice.type === "error"
                     ? "toast-error-detail"
@@ -381,7 +473,53 @@ function NotificationCard({
                 role={error ? "alert" : undefined}
               >
                 {detailText}
-              </p>
+              </p>}
+              {collectionOpen && (
+                <form className="extension-collection-picker" onSubmit={addToCollection} aria-busy={busy}
+                  onKeyDown={event => {
+                    if (event.key === "Escape" && !busy) {
+                      event.stopPropagation();
+                      setCollectionOpen(false);
+                      collectionButton.current?.focus();
+                    }
+                  }}>
+                  <label htmlFor={`${drawerId}-select`}>Collection</label>
+                  {collectionData ? collectionData.collections.length ? (
+                    <>
+                      <div className="extension-collection-controls">
+                        <select ref={collectionSelect} id={`${drawerId}-select`} value={collectionUid}
+                          onChange={event => setCollectionUid(event.target.value)} disabled={busy}
+                          aria-describedby={`${drawerId}-hint`}>
+                          <option value="" disabled>Choose a collection</option>
+                          {collectionData.collections.map(item => (
+                            <option key={item.collection_uid} value={item.collection_uid} disabled={item.already_added}>
+                              {item.name}{item.already_added ? " · Already added" : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <button className="extension-collection-add" type="submit"
+                          disabled={busy || !collectionUid || selectedCollection?.already_added}>
+                          {busy ? "Adding…" : "Add"}
+                        </button>
+                      </div>
+                      <p id={`${drawerId}-hint`} className="extension-collection-hint">
+                        {selectedCollection && !selectedCollection.requires_auth && (selectedCollection.default_visibility_bits & 1)
+                          ? "Public collection — this capture may become visible to visitors."
+                          : collectionData.entryCount > 1
+                            ? `Adds ${collectionData.entryCount} captured entries using this collection’s visibility settings.`
+                            : "Uses this collection’s visibility settings."}
+                      </p>
+                    </>
+                  ) : <p className="extension-collection-hint">No collections yet. Create one in Archivr.</p>
+                    : busy ? <p className="extension-collection-hint" role="status">Loading collections…</p> : null}
+                  {collectionError && (
+                    <div className="extension-collection-error">
+                      <p role="alert">{collectionError}</p>
+                      {!collectionData && <button className="toast-view-btn" type="button" disabled={busy} onClick={loadCollections}>Retry</button>}
+                    </div>
+                  )}
+                </form>
+              )}
             </div>
           </div>
         )}

@@ -124,6 +124,27 @@ test("content scripts cannot obtain settings, pair, or submit arbitrary requests
     ),
   ).toBe(false);
 });
+test("capture collection messages authorize bounded jobs only from trusted or top-frame content senders", () => {
+  const content = { id: "id", url: "https://example.com/", tab: { id: 1 }, frameId: 0 };
+  const trusted = { id: "id", url: "chrome-extension://id/app.html?capture=draft" };
+  for (const type of ["GET_CAPTURE_COLLECTIONS", "ADD_CAPTURE_TO_COLLECTION"]) {
+    const message = { type, jobUids: ["job"], collectionUid: "collection" };
+    expect(authorizeMessage(message, content, "id")).toBe(true);
+    expect(authorizeMessage(message, trusted, "id")).toBe(true);
+    for (const sender of [
+      { ...content, id: "foreign" },
+      { ...content, frameId: 1 },
+      { ...content, tab: undefined },
+      { ...content, url: "file:///private" },
+      { ...trusted, url: "chrome-extension://id/unknown.html" },
+    ]) expect(authorizeMessage(message, sender, "id")).toBe(false);
+    for (const jobUids of [undefined, [], [" "], [12], ["x".repeat(101)], Array(101).fill("job"), "job"])
+      expect(authorizeMessage({ ...message, jobUids }, content, "id")).toBe(false);
+  }
+  for (const collectionUid of [undefined, "", " ", 12, "x".repeat(101)])
+    expect(authorizeMessage({ type: "ADD_CAPTURE_TO_COLLECTION", jobUids: ["job"], collectionUid }, content, "id")).toBe(false);
+  expect(authorizeMessage({ type: "GET_CAPTURE_COLLECTIONS", jobUid: "job" }, content, "id")).toBe(false);
+});
 test("job updates retain origin archive and terminal jobs stop polling", () => {
   const job = {
     job_uid: "job",

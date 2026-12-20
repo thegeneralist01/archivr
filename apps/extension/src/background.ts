@@ -21,6 +21,7 @@ import {
   xMenuLocator,
 } from "./site-targets";
 import { installPageMenuVisibility } from "./menu-visibility";
+import { captureCollections } from "./capture-collections";
 type Config = {
   origin: string;
   token: string;
@@ -582,6 +583,18 @@ async function handle(message: any, sender: chrome.runtime.MessageSender) {
     }
     case "API":
       return invoke(message.method, message.args, sender);
+    case "GET_CAPTURE_COLLECTIONS":
+    case "ADD_CAPTURE_TO_COLLECTION": {
+      const { config, jobs = [] } = await state();
+      if (!config?.token)
+        fail("Connect Archivr from the extension settings first.", 401);
+      return captureCollections(message, {
+        origin: config.origin,
+        jobs,
+        tabId: /^https?:\/\//.test(sender.url || "") ? sender.tab?.id : undefined,
+        api: (path, method, body) => api(config, path, method, body),
+      });
+    }
     case "CAPTURE_CONTEXT": {
       const config = await connected();
       return { archiveId: config.archiveId };

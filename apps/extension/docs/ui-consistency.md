@@ -12,7 +12,7 @@ CSS variables, logo mark, capture dialog, and notification classes from
 | Settings and connection recovery | Same form/control treatment, archive selection, busy states, wrapping addresses and review/reset/disconnect feedback |
 | Toolbar popup and recent captures | Compact version of the same composition; status/error text and actions remain readable at 360 px |
 | In-page and fallback capture | Shared CaptureDialog, editable title/body, native shared advanced options and switches; fallback dialog sits outside page-specific descendant rules |
-| Notifications | Dark lacquered translucent plate (hairline border, sans headline, muted tabular locator), gas-discharge status tone (dot, top razor filament with TTL drain and overhead neon glow), collapsible detail drawer (chevron + key-click press), smooth slot collapse, SVG dismiss cross and Open in Archivr; hover/focus/expanded interaction pauses dismissal and drain |
+| Notifications | Dark lacquered translucent plate (hairline border, sans headline, muted tabular locator), gas-discharge status tone (dot, top razor filament with TTL drain and overhead neon glow), collapsible detail drawer (chevron + key-click press), smooth slot collapse, SVG dismiss cross, Open in Archivr and Add to Collection; the inline collection picker uses the same dark surface and sans typography, pauses dismissal while open, and gives save/error feedback without replacing capture warnings |
 | X custom video-menu row | Existing host-matched font/color and rounded Archivr mark; native X layout and reinsertion behavior retained |
 | Browser context menus and toolbar badge | Browser-owned presentation; descriptive action labels and existing brand icons |
 
@@ -32,9 +32,10 @@ winning. Menu visibility updates require no additional permissions.
 
 ## Verification scope
 
-`bun run test:ui` records fourteen production-bundle fixture surfaces in
+`bun run test:ui` records production-bundle fixture surfaces in
 `artifacts/ui`, checks horizontal overflow, compares computed capture-submit
-styles across both dialog surfaces, and covers batch/repeated/warning feedback.
+styles across both dialog surfaces, and covers batch/repeated/warning feedback,
+collection selection/save/retry/empty states, and successful entries in partial batches.
 Its bridge is mocked; no live user archive or paid title-generation call is used.
 The packaged Chromium smoke separately loads the real extension and exercises
 its service worker, tab events and context-menu API, isolated notifications, and

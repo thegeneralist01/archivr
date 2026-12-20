@@ -1,6 +1,6 @@
 # Privacy
 
-This document describes the development extension, version 0.1.6. It connects to one server chosen by you and has no extension analytics or advertising service.
+This document describes the development extension, version 0.1.7. It connects to one server chosen by you and has no extension analytics or advertising service.
 
 ## Data stored locally
 
@@ -15,6 +15,8 @@ In-page right-click snapshots are short-lived document state used to resolve the
 Pairing uses your existing login in a same-origin server tab to create the named extension token. Worker requests use a bearer token with cookies omitted and redirects rejected. If you grant cookie access from extension settings, the in-page Capture dialog reads the current page's cookies and localStorage and may include them in a capture POST to your configured Archivr server; they are never stored or logged by the extension. On Chrome 132 and newer, the cookie list also includes cookies partitioned to that tab's top-level site. Older browsers continue to provide unpartitioned cookies only. Other sites' cookie partitions are not read.
 
 Captures send the reviewed URL/source locator, title/body for text, any purpose note you type, selected quality and options to your configured Archivr server. Job polling sends that capture’s job identity to the same server. Channels/playlists open its capture UI prefilled. Manual title generation sends the text to your server; its configured provider may process it under that provider’s policy.
+
+**Add to Collection** fetches collection names and membership information from the capture's saved server/archive after you open the picker. The worker resolves entries from recorded capture jobs, not page-supplied entry IDs. Your chosen collection receives new memberships with its configured visibility; a public collection can make captured content visible to visitors. No new browser permission is required, and API tokens remain in the worker.
 
 Bundled JavaScript, styles, images and fonts load locally. Visiting a website and following ordinary browser links still causes that site’s own normal requests.
 

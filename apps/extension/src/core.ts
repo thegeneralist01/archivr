@@ -123,6 +123,18 @@ export function authorizeMessage(
     sender.tab?.id != null &&
     sender.frameId === 0 &&
     /^https?:\/\//.test(sender.url || "");
+  if (["GET_CAPTURE_COLLECTIONS", "ADD_CAPTURE_TO_COLLECTION"].includes(message.type)) {
+    const validUid = (value: unknown) =>
+      typeof value === "string" && value.trim().length > 0 && value.length <= 100;
+    return (
+      (trusted || content) &&
+      Array.isArray(message.jobUids) &&
+      message.jobUids.length > 0 &&
+      message.jobUids.length <= 100 &&
+      message.jobUids.every(validUid) &&
+      (message.type !== "ADD_CAPTURE_TO_COLLECTION" || validUid(message.collectionUid))
+    );
+  }
   if (message.type === "API")
     return (
       (trusted || content) &&
