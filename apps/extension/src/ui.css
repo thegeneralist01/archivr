@@ -8,11 +8,14 @@
   overflow-wrap: anywhere;
 }
 .extension-notification-actions {
-  padding: 0 14px 12px 30px;
+  padding: 0 12px 10px 26px;
+  position: relative;
+  z-index: 1;
 }
 .extension-notifications .toast--info {
   --toast-tone: #9fc9ff;
   --toast-glow: rgba(159, 201, 255, 0.34);
+  --toast-wash: rgba(159, 201, 255, 0.15);
 }
 .extension-notifications button:disabled {
   opacity: 0.45;
@@ -39,5 +42,9 @@
   }
   .extension-notifications .toast::before {
     animation: none;
+  }
+  .extension-notifications .toast::after {
+    animation: none;
+    opacity: 1;
   }
 }

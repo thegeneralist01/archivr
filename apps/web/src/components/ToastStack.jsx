@@ -43,13 +43,23 @@ function DismissCross() {
   )
 }
 
+function ChevronDown() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+      <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 function Toast({ toast, onDismiss, onIgnoreUblock }) {
   const type = toast.type === 'success' || toast.type === 'warning' || toast.type === 'error'
     ? toast.type
     : 'error'
   const ttl = TOAST_TTLS[type]
+  const hasDetail = (type === 'warning' || type === 'error') && Boolean(toast.text)
 
   const [expanded, setExpanded] = useState(false)
+  const [pressSeq, setPressSeq] = useState(0)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [leaving, setLeaving] = useState(false)
@@ -69,6 +79,12 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
   const beginLeave = useCallback(() => {
     setLeaving(true)
   }, [])
+
+  const toggleExpanded = useCallback(() => {
+    if (leaving) return
+    setPressSeq(s => s + 1)
+    setExpanded(v => !v)
+  }, [leaving])
 
   // Auto-dismiss after per-type TTL; pauses on hover, focus within, or expanded detail and resumes with remaining ms.
   useEffect(() => {
@@ -113,6 +129,9 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
         role="alert"
         aria-atomic="true"
         data-paused={paused || leaving ? 'true' : 'false'}
+        data-expandable={hasDetail ? 'true' : undefined}
+        data-expanded={hasDetail ? (expanded ? 'true' : 'false') : undefined}
+        data-press={pressSeq === 0 ? 'idle' : pressSeq % 2 === 1 ? 'a' : 'b'}
         style={{ '--toast-ttl': `${ttl}ms` }}
         onAnimationEnd={e => {
           if (leaving && e.target === e.currentTarget && e.animationName === 'toast-fade-out') {
@@ -126,28 +145,19 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
           if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false)
         }}
       >
-        <div className="toast-top">
+        <div className="toast-top" onClick={hasDetail ? toggleExpanded : undefined}>
           <span className="toast-icon" aria-hidden="true" />
           <div className="toast-body">
             <span className="toast-headline">{headline}</span>
             {short && <span className="toast-locator" title={toast.locator}>{short}</span>}
           </div>
           <div className="toast-btns">
-            {type === 'warning' && toast.text && (
-              <button
-                type="button"
-                className="toast-view-btn"
-                onClick={() => setExpanded(v => !v)}
-                aria-expanded={expanded}
-              >
-                {expanded ? 'Hide' : 'Details'}
-              </button>
-            )}
             {type === 'warning' && toast.locator && (
               <button
                 type="button"
                 className="toast-view-btn"
-                onClick={() => {
+                onClick={e => {
+                  e.stopPropagation()
                   if (leaving) return
                   onIgnoreUblock?.()
                   beginLeave()
@@ -156,33 +166,41 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
                 Ignore
               </button>
             )}
-            {type === 'error' && toast.text && (
+            {hasDetail && (
               <button
                 type="button"
-                className="toast-view-btn"
-                onClick={() => setExpanded(v => !v)}
+                className="toast-chevron"
+                onClick={e => {
+                  e.stopPropagation()
+                  toggleExpanded()
+                }}
                 aria-expanded={expanded}
+                aria-label={expanded ? 'Hide details' : 'Show details'}
               >
-                {expanded ? 'Hide' : 'View error'}
+                <ChevronDown />
               </button>
             )}
             <button
               type="button"
               className="toast-dismiss"
-              onClick={beginLeave}
+              onClick={e => {
+                e.stopPropagation()
+                beginLeave()
+              }}
               aria-label="Dismiss"
             >
               <DismissCross />
             </button>
           </div>
         </div>
-        {type === 'warning' && expanded && (
-          <p className="toast-warning-detail">
-            {toast.text || 'The page was captured but one or more browser extensions were unavailable (ad-blocking or cookie-consent). Check ARCHIVR_UBLOCK_EXT and ARCHIVR_COOKIE_EXT in your server config.'}
-          </p>
-        )}
-        {type === 'error' && expanded && toast.text && (
-          <pre className="toast-error-detail">{toast.text}</pre>
+        {hasDetail && (
+          <div className="toast-detail-wrap" aria-hidden={!expanded} inert={!expanded}>
+            <div className="toast-detail-inner">
+              <p className={type === 'error' ? 'toast-error-detail' : 'toast-warning-detail'}>
+                {toast.text}
+              </p>
+            </div>
+          </div>
         )}
       </div>
     </div>
