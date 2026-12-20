@@ -1,6 +1,10 @@
 # Changelog
 
-No public release has been published yet. Version 0.1.5 is the current unpacked development build.
+No public release has been published yet. Version 0.1.6 is the current unpacked development build.
+
+## 0.1.6 — development build
+
+- Fix Tweet, Thread and Trace right-click targeting on current X permalink pages, including main posts, replies and embedded quotes.
 
 ## 0.1.5 — development build
 

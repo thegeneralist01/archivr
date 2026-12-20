@@ -1,6 +1,6 @@
 {
   "name": "archivr-extension",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "Chrome extension for capturing pages, X posts and threads, YouTube videos, and selected text to a self-hosted Archivr archive.",
   "license": "MIT",

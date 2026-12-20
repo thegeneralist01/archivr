@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chromium, type Browser, type BrowserContext } from "playwright";
+import { xMenuLocator } from "../src/site-targets";
+import { routeTarget } from "../src/core";
 
 const pageUrl = "https://x.com/home";
 const dropdown = `<div data-testid="Dropdown">
@@ -39,7 +41,8 @@ async function withXPage(run: (page: any) => Promise<void>) {
       );
       await page.addInitScript(() => {
         (window as any).__archivrMessages = [];
-        (window as any).chrome = { runtime: { onMessage: { addListener: () => {} }, getURL: (path: string) => `chrome-extension://fixture/${path}`, sendMessage: async (message: unknown) => { (window as any).__archivrMessages.push(message); return { ok: true, data: null }; } } };
+        (window as any).__archivrListeners = [];
+        (window as any).chrome = { runtime: { onMessage: { addListener: (listener: unknown) => (window as any).__archivrListeners.push(listener) }, getURL: (path: string) => `chrome-extension://fixture/${path}`, sendMessage: async (message: unknown) => { (window as any).__archivrMessages.push(message); return { ok: true, data: null }; } } };
       });
       await page.goto(pageUrl);
       await page.addScriptTag({ path: "dist/content.js" });
@@ -94,6 +97,75 @@ async function installVideoMenu(page: any, deferred = false) {
   await page.locator("#video").click({ button: "right" });
   await expectActionCount(page, 1);
 }
+
+test("native right-click resolves current X main post, reply and quote owners on a permalink page", async () => {
+  await withXPage(async (page) => {
+    const permalink = "https://x.com/bbdepaulista/status/2134379468236239010";
+    await page.evaluate((url: string) => {
+      history.replaceState(null, "", url);
+      document.body.innerHTML = `<main>
+        <article>
+          <div data-slot="embedded-tweet-frame">
+            <a href="/quoted/status/2133572745325690955"><span id="quoted-link">Quoted timestamp</span></a>
+            <div id="quoted-body">Quoted post</div>
+            <video id="quoted-video" style="width:80px;height:80px"></video>
+          </div>
+          <div id="main-body">Main post</div>
+          <a href="/bbdepaulista/status/2134379468236239010">Main timestamp</a>
+          <div role="group"><button id="main-action">Reply</button></div>
+        </article>
+        <div role="article" data-href="/reply/status/2134474226274865575">
+          <a href="/reply/status/2134474226274865575" aria-hidden="true" tabindex="-1"></a>
+          <div id="reply-body">Reply post</div>
+        </div>
+        <article>
+          <div data-slot="embedded-tweet-frame"><a href="/quoted/status/2133572745325690955">Quote only</a></div>
+          <div id="unresolved-body">Unresolved post</div>
+        </article>
+        <div id="background">Background</div>
+      </main>`;
+    }, permalink);
+    for (const [selector, id] of [
+      ["#main-body", "2134379468236239010"],
+      ["#main-action", "2134379468236239010"],
+      ["#quoted-body", "2134379468236239010"],
+      ["#quoted-link", "2133572745325690955"],
+      ["#quoted-video", "2133572745325690955"],
+      ["#reply-body", "2134474226274865575"],
+    ]) {
+      await page.locator(selector).click({ button: "right" });
+      const snapshot = await page.evaluate(() => {
+        let snapshot: unknown;
+        (window as any).__archivrListeners[0]({ type: "GET_CONTEXT_TARGET" }, {}, (value: unknown) => { snapshot = value; });
+        return snapshot;
+      });
+      expect(snapshot.statusId).toBe(id);
+      expect(snapshot.page).toBe(permalink);
+      for (const intent of ["tweet", "thread", "trace"] as const) {
+        const locator = xMenuLocator(intent, undefined, snapshot);
+        expect(locator).toBe(`x:${intent}:${id}`);
+        expect(routeTarget(permalink, locator).locator).toBe(locator);
+      }
+    }
+    for (const selector of ["#background", "#unresolved-body"]) {
+      await page.locator(selector).click({ button: "right" });
+      const snapshot = await page.evaluate(() => {
+        let snapshot: unknown;
+        (window as any).__archivrListeners[0]({ type: "GET_CONTEXT_TARGET" }, {}, (value: unknown) => { snapshot = value; });
+        return snapshot;
+      });
+      expect(snapshot.url).toBeUndefined();
+      expect(xMenuLocator("tweet", undefined, snapshot)).toBeUndefined();
+    }
+    await page.locator("#main-body").click({ button: "right" });
+    await page.evaluate(() => history.replaceState(null, "", "/home"));
+    expect(await page.evaluate(() => {
+      let snapshot: unknown;
+      (window as any).__archivrListeners[0]({ type: "GET_CONTEXT_TARGET" }, {}, (value: unknown) => { snapshot = value; });
+      return snapshot;
+    })).toBeUndefined();
+  });
+});
 
 test("trusted right-click sees a bubble-cancelled X Dropdown, preserves its three rows, and archives the quoted owner", async () => {
   await withXPage(async (page) => {
