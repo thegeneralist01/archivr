@@ -31,6 +31,8 @@ After a successful capture, choose **Add to Collection** beside **Open in Archiv
 
 Capture jobs are stored with their server origin and archive. The service worker uses alarms to poll after the dialog/tab closes or the worker restarts. The toolbar badge, popup’s recent captures, and in-tab notifications show progress or errors. **Open in Archivr** opens the configured archive. Running jobs remain associated with their original archive if you change the default.
 
+A crawl with **External links** set to **Ask me** pauses when only outside links are left to fetch. Its tab shows one **Crawl waiting for review · N links** notice (also raised by the worker if the dialog was closed and the tab is still open), and the popup lists it as **Waiting for review**. A crawl that the server paused across a restart shows **Crawl paused**. In both cases **Open in Archivr** opens that crawl's monitor (`/?archive=…&job=…`) in its own archive, where you approve, deny or finish it; the extension itself never approves links. Waiting crawls stay counted on the toolbar badge, and the worker polls them every two minutes until they resume or finish.
+
 Static document URL filters expose the X and YouTube menus. The content script records a short-lived right-click snapshot in the document. Menu dispatch asks the clicked tab for that snapshot and checks its age, exact page URL, and X target kind/ID, so worker suspension does not discard the target and navigation cannot reuse an earlier page’s target. Every background click replaces the previous snapshot; a video command additionally requires a fresh matching video snapshot. Chrome’s explicit status-link URL remains authoritative.
 
 ## Troubleshooting
@@ -38,7 +40,7 @@ Static document URL filters expose the X and YouTube menus. The content script r
 | Symptom | What to check |
 | --- | --- |
 | Chrome cannot load the manifest | Load `dist`, not the source root. Run `bun run build`, then reload the extension card. |
-| Changes do not appear | Confirm the card shows version 0.1.7 and uses the rebuilt `dist` (or freshly extracted ZIP). Reload the extension and refresh existing X/YouTube tabs; old content scripts stay in loaded pages. |
+| Changes do not appear | Confirm the card shows version 0.1.8 and uses the rebuilt `dist` (or freshly extracted ZIP). Reload the extension and refresh existing X/YouTube tabs; old content scripts stay in loaded pages. |
 | Connection fails | Verify the exact origin and browser reachability. Grant access to that host and log in in the server tab. |
 | Pairing needs review | Check the named extension token in Archivr, revoke any extra token, then use Reset pairing. |
 | Server returns 404 for capture options or text titles | The server is missing the extension-compatible API. Update it through its documented installation process. |

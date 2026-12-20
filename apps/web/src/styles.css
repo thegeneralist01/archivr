@@ -5552,3 +5552,21 @@ body:not(:has(.mobile-nav)) .selection-bar { bottom: calc(12px + env(safe-area-i
   .context-rail,
   .app-shell.is-detail-open .context-rail { transition: none; }
 }
+
+/* Crawl monitor: row badge, waiting state and review notices (the monitor itself is in crawl-monitor.css). */
+.in-progress-entry-row__badge {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line-soft));
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.in-progress-entry-row__spinner.is-waiting { animation-play-state: paused; opacity: 0.55; }
+.toast--info {
+  --toast-tone: #8fc7d8;
+  --toast-glow: rgba(143, 199, 216, 0.34);
+  --toast-wash: rgba(143, 199, 216, 0.15);
+}
+.capture-crawl-toggle--disclosed { align-items: flex-start; }
+.capture-crawl-toggle--disclosed > span { display: flex; flex-direction: column; gap: 2px; }

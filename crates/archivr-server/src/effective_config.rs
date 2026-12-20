@@ -85,6 +85,12 @@ pub(crate) static ENV_VARS: &[EnvSpec] = &[
         "Pre-built frontend asset directory (defaults to the directory bundled with the server).",
     ),
     spec(
+        "ARCHIVR_CRAWL_ALLOW_PRIVATE",
+        "server",
+        None,
+        "Comma-separated CIDRs and hostnames that crawls may fetch even when private or local.",
+    ),
+    spec(
         "ARCHIVR_STATE_DIR",
         "server",
         None,
@@ -120,6 +126,12 @@ pub(crate) static ENV_VARS: &[EnvSpec] = &[
         "tools",
         Some("single-file"),
         "single-file-cli binary for web page archiving.",
+    ),
+    spec(
+        "ARCHIVR_SINGLE_FILE_GUARD",
+        "tools",
+        None,
+        "Guarded SingleFile runner (`vendor/singlefile-guard`) used for crawl pages.",
     ),
     spec(
         "ARCHIVR_CHROME",
@@ -268,6 +280,30 @@ pub(crate) static ENV_VARS: &[EnvSpec] = &[
         "summaries",
         Some("300"),
         "Seconds before a CLI-provider summary is killed.",
+    ),
+    spec(
+        "ARCHIVR_CLASSIFIER_PROVIDER",
+        "summaries",
+        None,
+        "Provider kind for opt-in crawl link suggestions (anthropic_http, openai_compatible, claude_cli, codex_cli).",
+    ),
+    spec(
+        "ARCHIVR_CLASSIFIER_MODEL",
+        "summaries",
+        None,
+        "Model override for crawl link suggestions (defaults to the provider's title model).",
+    ),
+    spec(
+        "ARCHIVR_CLASSIFIER_MAX_TOKENS",
+        "summaries",
+        None,
+        "Optional output token cap for crawl link suggestions (where the provider supports one).",
+    ),
+    spec(
+        "ARCHIVR_CLASSIFIER_TIMEOUT_SECS",
+        "summaries",
+        Some("30"),
+        "Seconds before a crawl link suggestion request times out.",
     ),
     // titles
     spec(

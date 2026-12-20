@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 // exercises only React's initial state, so no live browser requests are needed.
 const originalWindow = globalThis.window
 globalThis.window = { fetch: globalThis.fetch }
-const { default: CaptureDialog, CaptureTextRow } = await import('./CaptureDialog')
+const { default: CaptureDialog, CaptureTextRow, CrawlControls } = await import('./CaptureDialog')
 const { submitCapture, submitTextCapture } = await import('../api')
 globalThis.window = originalWindow
 
@@ -394,5 +394,26 @@ describe('browser session', () => {
       />
     )
     expect(markup).not.toContain('Use my cookies')
+  })
+})
+
+describe('crawl external-link controls', () => {
+  const item = { id: 7, locator: 'https://docs.example/guide/', crawlEnabled: true, crawlScope: 'prefix', crawlExternalMode: 'prompt', crawlClassifyExternal: false }
+
+  test('offers link suggestions only when a classifier exists, with the disclosure attached', () => {
+    const markup = renderToStaticMarkup(<CrawlControls item={item} globalSettings={{ crawl_classifier_available: true, crawl_max_pages_per_external_host: 25 }} onChange={() => {}} />)
+    expect(markup).toContain('Suggest which links to keep')
+    expect(markup).toContain('aria-describedby="crawl-classify-hint-7"')
+    expect(markup).toContain('Sends link URLs and nearby text to the configured AI provider.')
+    expect(markup).toContain('placeholder="25"')
+
+    const without = renderToStaticMarkup(<CrawlControls item={item} globalSettings={{ crawl_classifier_available: false }} onChange={() => {}} />)
+    expect(without).not.toContain('Suggest which links to keep')
+  })
+
+  test('hides the per-site cap and suggestions while outside links are off', () => {
+    const markup = renderToStaticMarkup(<CrawlControls item={{ ...item, crawlExternalMode: 'off' }} globalSettings={{ crawl_classifier_available: true }} onChange={() => {}} />)
+    expect(markup).not.toContain('Pages per external site')
+    expect(markup).not.toContain('Suggest which links to keep')
   })
 })

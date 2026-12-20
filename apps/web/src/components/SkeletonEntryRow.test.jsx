@@ -58,3 +58,21 @@ describe('SkeletonEntryRow', () => {
     expect(visibleLocator).toBe(`${'x'.repeat(79)}…`);
   });
 });
+
+describe('reviewed crawl rows', () => {
+  test('a waiting crawl offers View and shows how many links wait', () => {
+    const markup = renderToStaticMarkup(<SkeletonEntryRow locator="https://docs.example/"
+      crawl={{ external_mode: 'prompt', state: 'awaiting_review', pending_review: 1136 }} onStop={() => {}} onView={() => {}} />)
+    expect(markup).toContain('Awaiting review')
+    expect(markup).toContain('1,136 to review')
+    expect(markup).toContain('>View</button>')
+    expect(markup).not.toContain('Crawling…')
+  })
+
+  test('crawls without outside-link review keep the old row', () => {
+    const markup = renderToStaticMarkup(<SkeletonEntryRow locator="https://docs.example/"
+      crawl={{ external_mode: 'off', pending_review: 4 }} onStop={() => {}} onView={() => {}} />)
+    expect(markup).not.toContain('>View</button>')
+    expect(markup).not.toContain('to review')
+  })
+})

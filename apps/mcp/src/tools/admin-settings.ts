@@ -117,6 +117,13 @@ const SETTINGS_INPUT = {
   title_model_openai_compatible: titleModel.describe("Title model for openai_compatible (<=100 chars, no whitespace; empty clears)"),
   title_model_claude_cli: titleModel.describe("Title model for claude_cli (<=100 chars, no whitespace; empty clears)"),
   title_model_codex_cli: titleModel.describe("Title model for codex_cli (<=100 chars, no whitespace; empty clears)"),
+  crawl_classifier_provider: z.enum(["", "anthropic_http", "openai_compatible", "claude_cli", "codex_cli"])
+    .optional().describe("Provider for opt-in crawl link suggestions; empty clears to the server environment fallback"),
+  crawl_classifier_model: titleModel.describe("Crawl link-suggestion model override; empty clears"),
+  crawl_classifier_max_tokens: z.union([z.literal(0), z.number().int().min(64).max(32768)])
+    .optional().describe("Output token cap where supported; 0 clears to the server default"),
+  crawl_classifier_timeout_secs: z.number().int().min(0).max(600)
+    .optional().describe("Crawl suggestion request timeout in seconds; 0 clears to the server default"),
 };
 
 export const updateInstanceSettings = defineTool({
@@ -126,7 +133,8 @@ export const updateInstanceSettings = defineTool({
     "Admin. Partially update instance settings: only the fields you pass are sent and changed. " +
     "NOTE: `public_index_enabled`, `public_entry_content_enabled` and `open_registration_enabled` are currently INERT (stored, but they have no effect). " +
     "`reorder_children_role_bits` is OWNER-only and must be a subset of the existing non-guest role bits (400 otherwise). " +
-    "Title model fields are at most 100 characters with no whitespace; an empty string clears the override. " +
+    "Title and crawl classifier model fields are at most 100 characters with no whitespace; an empty string clears the override. " +
+    "Crawl classifier settings configure the provider for per-crawl opt-in suggestions; changing settings does not approve any links. " +
     "Use server_info section=instance_settings to read the current values.",
   toolset: "admin",
   minRole: "admin",

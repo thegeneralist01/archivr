@@ -18,6 +18,43 @@ use std::{
     time::{Duration, Instant},
 };
 
+thread_local! {
+    static CANCELLATION: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Scoped worker cancellation; automatically observed by subprocess runners.
+pub(crate) struct CancellationScope(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+
+impl CancellationScope {
+    pub(crate) fn enter(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self(CANCELLATION.with(|slot| slot.replace(Some(flag))))
+    }
+}
+
+impl Drop for CancellationScope {
+    fn drop(&mut self) {
+        CANCELLATION.with(|slot| slot.replace(self.0.take()));
+    }
+}
+
+pub(crate) fn cancellation_requested() -> bool {
+    CANCELLATION.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct ProcessCancelled;
+impl std::fmt::Display for ProcessCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("capture worker cancelled")
+    }
+}
+impl std::error::Error for ProcessCancelled {}
+
 /// Bytes of stderr kept for diagnostics.
 const STDERR_TAIL_BYTES: usize = 4096;
 /// Characters of the stderr tail quoted in a non-zero-exit error.
@@ -204,6 +241,10 @@ pub(crate) fn run_with_timeout(
                 kill_tree(&mut child);
                 return Err(anyhow::Error::new(e).context(format!("failed to wait for {exe}")));
             }
+        }
+        if cancellation_requested() {
+            kill_tree(&mut child);
+            return Err(ProcessCancelled.into());
         }
         if started.elapsed() >= timeout {
             // Kill the whole group so grandchildren release the pipes too.

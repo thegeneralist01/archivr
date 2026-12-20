@@ -234,6 +234,37 @@ describe("admin settings tools", () => {
     expect(jsonOf(res)).toEqual({ updated: ["ublock_enabled", "title_model_claude_cli"] });
   });
 
+  test("crawl classifier settings reach the server with explicit clearing values", async () => {
+    const api = new MockApi().on("PATCH", "/api/admin/instance-settings", { status: 204 });
+    const settings = {
+      crawl_classifier_provider: "openai_compatible",
+      crawl_classifier_model: "small-model",
+      crawl_classifier_max_tokens: 256,
+      crawl_classifier_timeout_secs: 30,
+    };
+    expect((await run(updateInstanceSettings, settings, api)).isError).toBeUndefined();
+    expect(api.requests[0]?.json).toEqual(settings);
+    const cleared = {
+      crawl_classifier_provider: "",
+      crawl_classifier_model: "",
+      crawl_classifier_max_tokens: 0,
+      crawl_classifier_timeout_secs: 0,
+    };
+    await run(updateInstanceSettings, cleared, api);
+    expect(api.requests[1]?.json).toEqual(cleared);
+    for (const invalid of [
+      { crawl_classifier_provider: "unknown" },
+      { crawl_classifier_model: "has space" },
+      { crawl_classifier_max_tokens: 63 },
+      { crawl_classifier_max_tokens: 32769 },
+      { crawl_classifier_timeout_secs: -1 },
+      { crawl_classifier_timeout_secs: 601 },
+    ]) {
+      await expect(callTool(updateInstanceSettings, invalid, directContext({ api }))).rejects.toThrow();
+    }
+    expect(api.requests).toHaveLength(2);
+  });
+
   test("update_instance_settings validates title models and needs a field", async () => {
     const api = new MockApi();
     await expect(callTool(updateInstanceSettings, { title_model_anthropic_http: "has space" }, directContext({ api }))).rejects.toThrow();

@@ -5,7 +5,7 @@ import { useLongPress } from '../longPress';
 
 import EntryRow from './EntryRow';
 
-export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onEntryIntent, onRowContextMenu }) {
+export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onViewCapture, onEntryIntent, onRowContextMenu }) {
   const bodyRef = useRef(null);
   usePointerIntent(bodyRef, uid => onEntryIntent?.(uid));
   useLongPress(bodyRef);
@@ -22,10 +22,10 @@ export default function EntriesView({ entries, selectedUids, onRowClick, archive
         </div>
         <div id="entries-body" ref={bodyRef}>
           {pendingCaptures.filter(c => c.archiveId === archiveId).reverse().map(cap => (
-            <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} />
+            <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} reconnecting={!!cap.reconnecting} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} onView={cap.crawl ? () => onViewCapture?.(cap) : undefined} />
           ))}
           {foreignCaptures.filter(c => c.archiveId === archiveId).map(cap => (
-            <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} />
+            <SkeletonEntryRow key={cap.id} locator={cap.locator} crawl={cap.crawl} onStop={cap.crawl ? () => onStopCapture?.(cap) : undefined} onView={cap.crawl ? () => onViewCapture?.(cap) : undefined} />
           ))}
           {entries.map((entry, idx) => (
             <EntryRow

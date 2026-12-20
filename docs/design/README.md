@@ -17,5 +17,6 @@ date and is not updated afterwards, so file paths inside may predate the monorep
 | 2026-12-20 | [Mobile layout and installable web app](2026-12-20-mobile-pwa.md) |
 | 2026-12-20 | [Content search and match highlighting](2026-12-20-content-search.md) |
 | 2026-12-20 | [X Tweet Trace (`tweet_trace`) and Dialog Capture Modes](2026-12-20-x-tweet-trace.md) |
+| 2026-12-20 | [External links in crawls (reviewed cross-site capture)](2026-12-20-external-crawl.md) |
 
 Write a new record before a large feature. Agent scratch plans belong in the ignored `docs/superpowers/`, not here.

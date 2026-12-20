@@ -15,13 +15,16 @@ export class ArchivrApiError extends Error {
   readonly serverMessage: string;
   /** `METHOD /path` without the query string. */
   readonly endpoint: string;
+  /** The server's machine-readable `{"code": ...}` (e.g. `stale_policy_version`), when it sends one. */
+  readonly code: string | undefined;
 
-  constructor(status: number, serverMessage: string, endpoint = "") {
+  constructor(status: number, serverMessage: string, endpoint = "", code?: string) {
     super(serverMessage === "" ? `HTTP ${status}` : `HTTP ${status}: ${serverMessage}`);
     this.name = "ArchivrApiError";
     this.status = status;
     this.serverMessage = serverMessage;
     this.endpoint = endpoint;
+    this.code = code;
   }
 }
 
@@ -123,7 +126,10 @@ export function toToolError(error: unknown): CallToolResult {
 }
 
 export function describeError(error: unknown): string {
-  if (error instanceof ArchivrApiError) return describeApiError(error.status, error.serverMessage);
+  if (error instanceof ArchivrApiError) {
+    const text = describeApiError(error.status, error.serverMessage);
+    return error.code === undefined ? text : `${text} (code: ${error.code})`;
+  }
   if (error instanceof ArchivrTimeoutError) {
     return `Request to Archivr timed out after ${error.timeoutMs} ms. The operation may still be running on the server; check before retrying a non-idempotent action.`;
   }

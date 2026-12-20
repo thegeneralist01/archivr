@@ -7,6 +7,7 @@ import { captureApi, send } from "./bridge";
 import { toShadowCss } from "./css";
 import { installFonts } from "./fonts";
 import {
+  crawlWaitingNotice,
   Notifications,
   replaceNotice,
   useCaptureNotifications,
@@ -66,7 +67,7 @@ export async function showDialog(items: any[], requestKey: string) {
 }
 function DialogShell({ archiveId, items, requestKey }: any) {
   const [open, setOpen] = useState(true);
-  const feedback = useCaptureNotifications(notify, dismiss);
+  const { onJobProgress, ...feedback } = useCaptureNotifications(notify, dismiss);
   // Create the browser session once per mount — stable across re-renders.
   const [browserSession] = useState(() => createBrowserSession());
   return (
@@ -81,9 +82,28 @@ function DialogShell({ archiveId, items, requestKey }: any) {
       onClose={() => setOpen(false)}
       onCaptured={() => {}}
       browserSession={browserSession as unknown as null /* CaptureDialog .jsx infers null from default */}
+      onJobProgress={onJobProgress as unknown as null /* CaptureDialog .jsx infers null from default */}
       {...feedback}
     />
   );
+}
+/** The worker's one-time notice that a crawl from this tab is waiting for the user. */
+export function showCrawlWaiting(job: {
+  job_uid: string;
+  crawl_state?: unknown;
+  pending_review?: unknown;
+}) {
+  const notice = crawlWaitingNotice(job.job_uid, {
+    state: job.crawl_state,
+    pending_review: job.pending_review,
+  });
+  // An open capture dialog may already show this job's waiting notice (with its locator).
+  if (
+    !notice ||
+    notices.some((item) => item.id === notice.id && item.message === notice.message)
+  )
+    return;
+  notify(notice);
 }
 export function showToast(
   message: string,

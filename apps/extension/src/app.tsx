@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import CaptureDialog from "@archivr/components/CaptureDialog.jsx";
 import { captureApi, send } from "./bridge";
-import { normalizeOrigin } from "./core";
+import { isWaiting, normalizeOrigin } from "./core";
 import {
   Notifications,
   useCaptureNotifications,
@@ -393,7 +393,11 @@ function App() {
               .map((job: any) => (
                 <div className="job" key={job.job_uid}>
                   <span>
-                    {job.status === "pending" || job.status === "running"
+                    {isWaiting(job)
+                      ? job.crawlState === "awaiting_review"
+                        ? "Waiting for review"
+                        : "Crawl paused"
+                      : job.status === "pending" || job.status === "running"
                       ? "Capturing…"
                       : job.status === "completed"
                         ? "Archived"
@@ -403,7 +407,7 @@ function App() {
                   </span>
                   <small>
                     {job.error || new Date(job.createdAt).toLocaleTimeString()}
-                    {job.status === "completed" &&
+                    {(job.status === "completed" || isWaiting(job)) &&
                       config?.origin === job.origin && (
                         <button
                           className="text-button"
@@ -435,6 +439,7 @@ function App() {
           onClose={() => setOpen(false)}
           onCaptured={() => refresh()}
           onToast={feedback.onToast}
+          onJobProgress={feedback.onJobProgress as unknown as null /* CaptureDialog .jsx infers null from default */}
           onJobStarted={(job: any) => {
             feedback.onJobStarted(job);
             refresh().catch(() => {});

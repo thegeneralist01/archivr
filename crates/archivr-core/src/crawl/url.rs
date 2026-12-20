@@ -34,7 +34,7 @@ static EXCLUDED_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(^|&)action=(edit|history|raw|delete)(&|$)").expect("valid query regex")
 });
 
-fn host_key(url: &Url) -> String {
+pub fn host_key(url: &Url) -> String {
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     match host.strip_prefix("www.") {
         Some(stripped) => stripped.to_string(),
@@ -71,6 +71,17 @@ pub fn page_key(url: &Url) -> String {
         }
     }
     key
+}
+
+/// Request identity is intentionally stricter than the archival/link-rewrite alias.
+pub fn request_key(url: &Url) -> String {
+    let alias = page_key(url);
+    let path_start = alias[8..].find('/').map_or(alias.len(), |i| i + 8);
+    format!(
+        "{}{}",
+        url.origin().ascii_serialization(),
+        &alias[path_start..]
+    )
 }
 
 /// The set of URLs a crawl may follow.

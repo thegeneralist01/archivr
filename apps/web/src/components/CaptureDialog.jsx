@@ -3,7 +3,7 @@ import * as defaultApi from '../api'
 import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, tweetStatusId, tweetStatusMode, applyTweetMode } from '../captureRequests'
 import { toRows, validateBrowserData, buildBrowserSessionPayload } from '../browserData.js'
 import { BrowserSessionToggle, BrowserDataSection } from './CaptureBrowserData.jsx'
-import { isWholeTweetUrl, isVideoSource, isPlaylistSource, isCrawlableLocator, crawlScopeLabels, crawlSummary } from '../crawl.js'
+import { isWholeTweetUrl, isVideoSource, isPlaylistSource, isCrawlableLocator, crawlScopeLabels, crawlSummary, createPoller, isAwaitingReview, EXTERNAL_MODES, EXTERNAL_MODE_HINTS, CLASSIFIER_DISCLOSURE } from '../crawl.js'
 
 let nextItemId = 1
 
@@ -25,6 +25,7 @@ function makeItem(locator = '') {
     syncEnabled: false,          // sync mode toggle
     crawlEnabled: false, crawlMaxDepth: null, crawlMaxPages: null, crawlScope: 'prefix',
     crawlRespectRobots: null, crawlIncludeFiles: null, crawlMaxFileMib: null,
+    crawlExternalMode: 'off', crawlMaxPagesPerExternalHost: null, crawlClassifyExternal: false,
   }
 }
 
@@ -117,7 +118,7 @@ function initialTweetModes(list) {
   const trace = modes.includes('trace')
   return { trace, thread: !trace && modes.includes('thread') }
 }
-export default function CaptureDialog({ open, archiveId, onClose, onCaptured, onToast, onJobStarted, onJobSettled, onJobProgress = null, activeJobs = [], api = defaultApi, initialItems, persistenceKey = 'captureItems', requestKey, allowFileUpload = true, browserSession = null }) {
+export default function CaptureDialog({ open, archiveId, onClose, onCaptured, onToast, onJobStarted, onJobSettled, onJobProgress = null, onJobReconnecting = null, onOpenCrawl = null, activeJobs = [], api = defaultApi, initialItems, persistenceKey = 'captureItems', requestKey, allowFileUpload = true, browserSession = null }) {
   const draftKey = capturePersistenceKey(persistenceKey, initialItems, requestKey)
   const apiRef = useRef(api)
   apiRef.current = api
@@ -126,8 +127,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   const dialogRef = useRef(null)
   const isFirstRenderRef = useRef(true)
   const wasOpenRef = useRef(false)
-  // jobUid → intervalId; survives dialog close since component stays mounted
-  const pollIntervals = useRef(new Map())
+  // jobUid → poller; survives dialog close since component stays mounted
+  const pollers = useRef(new Map())
   // itemId → debounce timeoutId for probe calls
   const probeTimers = useRef(new Map())
   // batchId → { total, archived, warnings, failed }; only populated for multi-URL submits
@@ -159,6 +160,10 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   const onJobSettledRef = useRef(onJobSettled)
   const onJobProgressRef = useRef(onJobProgress)
   useEffect(() => { onJobProgressRef.current = onJobProgress }, [onJobProgress])
+  const onJobReconnectingRef = useRef(onJobReconnecting)
+  useEffect(() => { onJobReconnectingRef.current = onJobReconnecting }, [onJobReconnecting])
+  const onOpenCrawlRef = useRef(onOpenCrawl)
+  useEffect(() => { onOpenCrawlRef.current = onOpenCrawl }, [onOpenCrawl])
   useEffect(() => { onJobStartedRef.current = onJobStarted }, [onJobStarted])
   useEffect(() => { onJobSettledRef.current = onJobSettled }, [onJobSettled])
 
@@ -320,7 +325,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     // Reconnect polling for any bg jobs still running from a previous session.
     // activeJobs is read from the initial prop value (App's sessionStorage-seeded state).
     activeJobs.forEach(job => {
-      if (job.jobUid && !pollIntervals.current.has(job.jobUid)) {
+      if (job.jobUid && !pollers.current.has(job.jobUid)) {
         startPolling(job.id, job.jobUid, job.locator, job.archiveId, null)
       }
     })
@@ -385,27 +390,35 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   // Clear all intervals and probe timers on unmount (component teardown)
   useEffect(() => {
     return () => {
-      pollIntervals.current.forEach(id => clearInterval(id))
+      pollers.current.forEach(poller => poller.stop())
       probeTimers.current.forEach(id => clearTimeout(id))
     }
   }, [])
 
+  // Polls every 500 ms; a crawl waiting for review is checked every 2 s. Network
+  // errors back off (×1.5, up to 15 s) and the row says "Reconnecting…";
+  // 401/403/404 end the job's tracking at once.
   function startPolling(bgJobId, jobUid, locator, aid, batchId = null) {
-    if (pollIntervals.current.has(jobUid)) return
-    const intervalId = setInterval(async () => {
-      try {
+    if (pollers.current.has(jobUid)) return
+    // A crawl that waits for review counts as settled in its batch once; its
+    // later completion is still announced on its own.
+    let waitingAnnounced = false
+    const stopTracking = () => pollers.current.delete(jobUid)
+    const poller = createPoller({
+      baseMs: 500,
+      tick: async () => {
         const updated = await apiRef.current.pollCaptureJob(aid, jobUid)
         if (updated.status === 'completed') {
-          clearInterval(pollIntervals.current.get(jobUid))
-          pollIntervals.current.delete(jobUid)
+          stopTracking()
           await Promise.resolve(onCapturedRef.current?.())
           onJobSettledRef.current?.(bgJobId, { status: updated.status })
+          const batch = waitingAnnounced ? null : batchId
           try {
             const notes = updated.notes_json ? JSON.parse(updated.notes_json) : null
             if (notes?.crawl) {
               const { text, type, headline } = crawlSummary(notes.crawl)
-              if (!batchId) onToastRef.current(text, locator, type, headline)
-              settleBatch(batchId, type === 'warning' ? 'warning' : 'archived', locator)
+              if (!batch) onToastRef.current(text, locator, type, headline)
+              settleBatch(batch, type === 'warning' ? 'warning' : 'archived', locator)
             } else if (notes?.ublock_skipped || notes?.cookie_ext_skipped) {
               const both = notes.ublock_skipped && notes.cookie_ext_skipped
               const msg = both
@@ -414,38 +427,58 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
                   ? 'Captured without ad-blocking. ARCHIVR_UBLOCK=true but ARCHIVR_UBLOCK_EXT is not set or the path is invalid.'
                   : 'Captured without cookie-consent extension. ARCHIVR_COOKIE_EXT is not set or the path is invalid.'
               onToastRef.current(msg, locator, 'warning')
-              settleBatch(batchId, 'warning', locator)
+              settleBatch(batch, 'warning', locator)
             } else {
-              if (!batchId) onToastRef.current(null, locator, 'success')
-              settleBatch(batchId, 'archived')
+              if (!batch) onToastRef.current(null, locator, 'success')
+              settleBatch(batch, 'archived')
             }
           } catch {
-            if (!batchId) onToastRef.current(null, locator, 'success')
-            settleBatch(batchId, 'archived')
+            if (!batch) onToastRef.current(null, locator, 'success')
+            settleBatch(batch, 'archived')
           }
-        } else if (updated.status === 'failed') {
-          clearInterval(pollIntervals.current.get(jobUid))
-          pollIntervals.current.delete(jobUid)
+          return false
+        }
+        if (updated.status === 'failed') {
+          stopTracking()
           onJobSettledRef.current?.(bgJobId, { status: updated.status })
           const errText = updated.error_text || 'Capture failed.'
           onToastRef.current(errText, locator)
-          settleBatch(batchId, 'failed', locator)
+          settleBatch(waitingAnnounced ? null : batchId, 'failed', locator)
+          return false
         }
-        else {
-          let notes = null
-          try { notes = JSON.parse(updated.notes_json || '{}') } catch {}
-          if (notes?.crawl) onJobProgressRef.current?.(bgJobId, notes.crawl)
+        let notes = null
+        try { notes = JSON.parse(updated.notes_json || '{}') } catch {}
+        if (!notes?.crawl) return 500
+        onJobProgressRef.current?.(bgJobId, notes.crawl)
+        if (!isAwaitingReview(notes.crawl)) return 500
+        if (!waitingAnnounced) {
+          waitingAnnounced = true
+          const open = onOpenCrawlRef.current
+          const pending = notes.crawl.pending_review
+          if (!batchId && open) {
+            onToastRef.current(
+              pending > 0 ? `${pending} ${pending === 1 ? 'link waits' : 'links wait'} for your decision.` : null,
+              locator, 'info', 'Waiting for review — open the monitor',
+              open ? { action: { label: 'Open', run: () => open({ archiveId: aid, jobUid }) } } : undefined,
+            )
+          }
+          settleBatch(batchId, 'waiting', locator)
         }
-      } catch (e) {
-        clearInterval(pollIntervals.current.get(jobUid))
-        pollIntervals.current.delete(jobUid)
+        return 2000
+      },
+      onError: (e, { fatal }) => {
+        if (!fatal) {
+          onJobReconnectingRef.current?.(bgJobId, true)
+          return
+        }
+        stopTracking()
         onJobSettledRef.current?.(bgJobId, { status: 'failed' })
-        const msg = e.message || 'Network error'
-        onToastRef.current(msg, locator)
-        settleBatch(batchId, 'failed', locator)
-      }
-    }, 500)
-    pollIntervals.current.set(jobUid, intervalId)
+        onToastRef.current(e.message || 'Network error', locator)
+        settleBatch(waitingAnnounced ? null : batchId, 'failed', locator)
+      },
+      onRecover: () => onJobReconnectingRef.current?.(bgJobId, false),
+    })
+    pollers.current.set(jobUid, poller)
   }
 
   // Increments the batch counter for the given outcome and emits a summary
@@ -458,28 +491,26 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     if (outcome === 'archived' || outcome === 'warning') {
       batch.archived++
       if (outcome === 'warning') { batch.warnings++; if (locator) batch.warningLocators.push(locator) }
+    } else if (outcome === 'waiting') {
+      batch.waiting++
     } else {
       batch.failed++
       if (locator) batch.failedLocators.push(locator)
     }
-    if (batch.archived + batch.failed < batch.total) return
+    if (batch.archived + batch.failed + batch.waiting < batch.total) return
     // All settled — build headline + detail text, then emit summary and clean up.
     batchRef.current.delete(batchId)
-    const { archived, warnings, failed, failedLocators, warningLocators } = batch
-    let headline
-    if (archived === 0) {
-      headline = `${failed} failed`
-    } else {
-      const archivedStr = warnings > 0
-        ? `${archived} archived (${warnings} with warnings)`
-        : `${archived} archived`
-      headline = failed > 0 ? `${archivedStr}, ${failed} failed` : archivedStr
-    }
-    const type = archived === 0 ? 'error' : (failed > 0 || warnings > 0) ? 'warning' : 'success'
+    const { archived, warnings, failed, waiting, failedLocators, warningLocators } = batch
     const parts = []
-    if (failedLocators.length > 0) parts.push(`Failed:\n${failedLocators.map(l => `  ${l}`).join('\n')}`)
-    if (warningLocators.length > 0) parts.push(`With warnings:\n${warningLocators.map(l => `  ${l}`).join('\n')}`)
-    const text = parts.length > 0 ? parts.join('\n') : null
+    if (archived > 0) parts.push(warnings > 0 ? `${archived} archived (${warnings} with warnings)` : `${archived} archived`)
+    if (waiting > 0) parts.push(`${waiting} waiting for review`)
+    if (failed > 0) parts.push(`${failed} failed`)
+    const headline = parts.join(', ')
+    const type = archived + waiting === 0 ? 'error' : (failed > 0 || warnings > 0) ? 'warning' : 'success'
+    const details = []
+    if (failedLocators.length > 0) details.push(`Failed:\n${failedLocators.map(l => `  ${l}`).join('\n')}`)
+    if (warningLocators.length > 0) details.push(`With warnings:\n${warningLocators.map(l => `  ${l}`).join('\n')}`)
+    const text = details.length > 0 ? details.join('\n') : null
     onToastRef.current(text, null, type, headline, { batchId })
   }
 
@@ -521,7 +552,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     try {
       const job = await apiRef.current.submitCapture(aid, locator, quality, extensions)
       // Notify App to add skeleton + persist
-      onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid, batchId, crawl: submission.crawl ? {} : null })
+      onJobStartedRef.current?.({ id, jobUid: job.job_uid, locator, archiveId: aid, batchId, crawl: submission.crawl ? { external_mode: submission.externalMode } : null })
       startPolling(id, job.job_uid, locator, aid, batchId)
     } catch (e) {
       const msg = e.message || 'Submission failed.'
@@ -560,7 +591,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       ? (crypto.randomUUID?.() ?? `batch-${Date.now()}`)
       : null
     if (batchId) {
-      batchRef.current.set(batchId, { total: toSubmit.length, archived: 0, warnings: 0, failed: 0, failedLocators: [], warningLocators: [] })
+      batchRef.current.set(batchId, { total: toSubmit.length, archived: 0, warnings: 0, failed: 0, waiting: 0, failedLocators: [], warningLocators: [] })
     }
     // Capture all submission data before any state changes
     const captureNote = note.trim()
@@ -587,11 +618,13 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       const browserSessionExt = sessionPayload ? { browser_session: sessionPayload } : {}
       const crawl = !!it.crawlEnabled && isCrawlableLocator(locator)
       const crawlOptions = resolveCrawlOptions(it, globalSettings)
+      const externalMode = crawl ? crawlOptions.externalMode : 'off'
       return {
         type: 'url',
         locator,
         note: captureNote,
         crawl,
+        externalMode,
         quality: it.playlistItems !== null ? null : (it.quality || 'best'),
         extraExtensions: {
           ...(it.playlistItems !== null
@@ -606,6 +639,11 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
             crawl_respect_robots: crawlOptions.respectRobots,
             crawl_include_files: crawlOptions.includeFiles,
             crawl_max_file_mib: crawlOptions.maxFileMib,
+            ...(externalMode !== 'off' ? {
+              crawl_external_mode: externalMode,
+              crawl_max_pages_per_external_host: crawlOptions.maxPagesPerExternalHost,
+              ...(crawlOptions.classifyExternal ? { crawl_classify_external: true } : {}),
+            } : {}),
           } : {}),
         },
       }
@@ -1414,10 +1452,15 @@ function resolveCrawlOptions(item, settings) {
     maxFileMib: item.crawlMaxFileMib ?? settings?.crawl_max_file_mib ?? 0,
     depthCap: settings?.crawl_max_depth_cap ?? 10,
     pagesCap: settings?.crawl_max_pages_cap ?? 1000,
+    externalMode: EXTERNAL_MODES.some(([mode]) => mode === item.crawlExternalMode) ? item.crawlExternalMode : 'off',
+    maxPagesPerExternalHost: item.crawlMaxPagesPerExternalHost ?? settings?.crawl_max_pages_per_external_host ?? 30,
+    classifierAvailable: settings?.crawl_classifier_available === true,
+    // Suggestions only help when outside links wait for review.
+    classifyExternal: item.crawlExternalMode === 'prompt' && !!item.crawlClassifyExternal && settings?.crawl_classifier_available === true,
   }
 }
 
-function CrawlControls({ item, globalSettings, onChange }) {
+export function CrawlControls({ item, globalSettings, onChange }) {
   const options = resolveCrawlOptions(item, globalSettings)
   const labels = crawlScopeLabels(item.locator)
   const numberField = (label, key, value, min, max, hint) => (
@@ -1425,9 +1468,9 @@ function CrawlControls({ item, globalSettings, onChange }) {
       {label}
       <input type="number" min={min} max={max} step="1" value={item[key] ?? ''}
         placeholder={String(value)}
-        aria-describedby={hint ? `crawl-file-hint-${item.id}` : undefined}
+        aria-describedby={hint ? `crawl-${key}-hint-${item.id}` : undefined}
         onChange={e => onChange({ [key]: e.target.value === '' ? null : Math.max(min, Math.min(max, Math.trunc(Number(e.target.value)))) })} />
-      {hint && <span id={`crawl-file-hint-${item.id}`} className="capture-crawl-hint">{hint}</span>}
+      {hint && <span id={`crawl-${key}-hint-${item.id}`} className="capture-crawl-hint">{hint}</span>}
     </label>
   )
   return (
@@ -1448,6 +1491,25 @@ function CrawlControls({ item, globalSettings, onChange }) {
               <option value="host">{labels.host}</option>
             </select>
           </label>
+          <label className="capture-crawl-field">External links
+            <select value={options.externalMode} aria-describedby={`crawl-external-hint-${item.id}`}
+              onChange={e => onChange({ crawlExternalMode: e.target.value })}>
+              {EXTERNAL_MODES.map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
+            </select>
+            <span id={`crawl-external-hint-${item.id}`} className="capture-crawl-hint">{EXTERNAL_MODE_HINTS[options.externalMode]}</span>
+          </label>
+          {options.externalMode !== 'off' && numberField('Pages per external site', 'crawlMaxPagesPerExternalHost', options.maxPagesPerExternalHost, 0, 1000, '0 = only the page limit')}
+          {options.externalMode === 'prompt' && options.classifierAvailable && (
+            <label className="capture-crawl-toggle capture-crawl-toggle--disclosed">
+              <input type="checkbox" checked={!!item.crawlClassifyExternal}
+                aria-describedby={`crawl-classify-hint-${item.id}`}
+                onChange={e => onChange({ crawlClassifyExternal: e.target.checked })} />
+              <span>
+                Suggest which links to keep
+                <span id={`crawl-classify-hint-${item.id}`} className="capture-crawl-hint">{CLASSIFIER_DISCLOSURE}</span>
+              </span>
+            </label>
+          )}
           <label className="capture-crawl-toggle">
             <input type="checkbox" checked={options.respectRobots} onChange={e => onChange({ crawlRespectRobots: e.target.checked })} />
             Respect robots.txt

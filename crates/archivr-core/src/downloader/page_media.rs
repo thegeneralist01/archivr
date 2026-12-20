@@ -6,6 +6,7 @@ use reqwest::Url;
 use std::{collections::HashMap, fs, path::Path, time::Duration};
 
 use super::{http, singlefile::html_attr_decode};
+use crate::net_guard::{BrowserGuard, Fetched, ResourceAuthorizer};
 
 const PAGE_MEDIA_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const PAGE_MEDIA_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -30,6 +31,7 @@ pub fn archive_page_media(
     archive_id: &str,
     timestamp: &str,
     cookies: &HashMap<String, String>,
+    guard: Option<BrowserGuard<'_>>,
 ) -> Result<Vec<ArchivedMedia>> {
     let mut media = Vec::<ArchivedMedia>::new();
     let mut sources = HashMap::<String, String>::new();
@@ -48,6 +50,7 @@ pub fn archive_page_media(
             &media_timestamp,
             cookies,
             PAGE_MEDIA_MAX_TOTAL_BYTES - total_bytes,
+            guard,
         ) {
             Ok(archived) => {
                 total_bytes += archived.byte_size as u64;
@@ -125,6 +128,7 @@ fn archive_one(
     timestamp: &str,
     cookies: &HashMap<String, String>,
     remaining_bytes: u64,
+    guard: Option<BrowserGuard<'_>>,
 ) -> Result<ArchivedMedia> {
     let parsed = Url::parse(url).context("invalid media URL")?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -137,9 +141,23 @@ fn archive_one(
     // download_capped returns a hash, extension and title, not Content-Type.
     // The lightweight probe supplies the MIME for extensionless media endpoints.
     // A failed probe must not prevent a successful GET.
-    let probe = http::probe_page(url, cookies)
-        .ok()
-        .filter(|probe| (200..300).contains(&probe.status));
+    let probe = if let Some(guard) = guard {
+        let auth = ResourceAuthorizer {
+            origin: guard.allowed_origin,
+            cookies,
+        };
+        match http::probe_page_guarded(&parsed, &auth, guard.egress) {
+            Ok(Fetched::Done(probe)) => Some(probe),
+            Ok(Fetched::RedirectBlocked { target, reason, .. }) => {
+                bail!("media redirect to {target} blocked ({})", reason.as_str());
+            }
+            Err(error) if crate::net_guard::is_egress_blocked(&error) => return Err(error),
+            Err(_) => None,
+        }
+    } else {
+        http::probe_page(url, cookies).ok()
+    }
+    .filter(|probe| (200..300).contains(&probe.status));
     let mime_type = probe
         .as_ref()
         .map(|p| {
@@ -158,14 +176,35 @@ fn archive_one(
         .map(|ext| format!(".{}", ext.to_ascii_lowercase()));
     let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     let result = (|| {
-        let (_, downloaded_ext, _) = http::download_capped(
-            url,
-            store_path,
-            timestamp,
-            cookies,
-            Some(max_bytes),
-            PAGE_MEDIA_TIMEOUT,
-        )?;
+        let (_, downloaded_ext, _) = if let Some(guard) = guard {
+            let auth = ResourceAuthorizer {
+                origin: guard.allowed_origin,
+                cookies,
+            };
+            match http::download_capped_guarded(
+                &parsed,
+                store_path,
+                timestamp,
+                &auth,
+                guard.egress,
+                Some(max_bytes),
+                PAGE_MEDIA_TIMEOUT,
+            )? {
+                Fetched::Done(downloaded) => downloaded,
+                Fetched::RedirectBlocked { target, reason, .. } => {
+                    bail!("media redirect to {target} blocked ({})", reason.as_str());
+                }
+            }
+        } else {
+            http::download_capped(
+                url,
+                store_path,
+                timestamp,
+                cookies,
+                Some(max_bytes),
+                PAGE_MEDIA_TIMEOUT,
+            )?
+        };
         let ext = path_ext
             .or_else(|| {
                 mime_type
@@ -274,6 +313,7 @@ mod tests {
             "archive",
             "ts",
             &HashMap::new(),
+            None,
         )
         .unwrap();
         assert_eq!(media.len(), 1);
@@ -312,6 +352,85 @@ mod tests {
     }
 
     #[test]
+    fn guarded_page_media_blocks_private_seed_and_rescopes_redirect_cookies() {
+        use crate::net_guard::redirect::tests::{fixture, ok, redirect_to, test_policy};
+        let destination = fixture(|_| ok("video/mp4", "media"));
+        let target = format!("http://outside.test:{}/movie.mp4", destination.addr.port());
+        let target_copy = target.clone();
+        let source = fixture(move |_| redirect_to(&target_copy));
+        let source_url = format!("http://seed.test:{}/movie.mp4", source.addr.port());
+        let origin = format!("http://seed.test:{}", source.addr.port());
+        let cookies = HashMap::from([("session".into(), "seed-secret".into())]);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("page.html");
+        fs::write(
+            &path,
+            format!("<video data-archivr-media-src=\"{source_url}\"></video>"),
+        )
+        .unwrap();
+        let policy = test_policy("outside.test");
+        let media = archive_page_media(
+            &crate::database::test_connection(),
+            &path,
+            tmp.path(),
+            "archive",
+            "guarded",
+            &cookies,
+            Some(BrowserGuard {
+                allowed_origin: &origin,
+                egress: &policy,
+            }),
+        )
+        .unwrap();
+        assert_eq!(media[0].byte_size, 5);
+        assert!(
+            source
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, headers)| headers.iter().any(|h| h.contains("seed-secret")))
+        );
+        let seen = destination.seen.lock().unwrap();
+        assert!(seen.iter().any(|(line, _)| line.starts_with("GET ")));
+        assert!(seen.iter().all(|(_, headers)| {
+            !headers
+                .iter()
+                .any(|h| h.to_ascii_lowercase().starts_with("cookie:"))
+        }));
+        drop(seen);
+
+        let private = fixture(|_| ok("video/mp4", "secret"));
+        let url = format!("http://{}/movie.mp4", private.addr);
+        let policy = crate::net_guard::EgressPolicy::new(&Url::parse(&url).unwrap(), "").unwrap();
+        fs::write(
+            &path,
+            format!("<video data-archivr-media-src=\"{url}\"></video>"),
+        )
+        .unwrap();
+        let media = archive_page_media(
+            &crate::database::test_connection(),
+            &path,
+            tmp.path(),
+            "archive",
+            "private",
+            &cookies,
+            Some(BrowserGuard {
+                allowed_origin: &origin,
+                egress: &policy,
+            }),
+        )
+        .unwrap();
+        assert!(media.is_empty());
+        assert!(private.seen.lock().unwrap().is_empty());
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .contains(&format!("src=\"{url}\""))
+        );
+    }
+
+    #[test]
     fn page_media_download_failure_keeps_absolute_url() {
         let (origin, server) = serve(vec![
             head("video/mp4", 3),
@@ -333,6 +452,7 @@ mod tests {
             "archive",
             "ts",
             &HashMap::new(),
+            None,
         )
         .unwrap();
         assert!(media.is_empty());
@@ -361,6 +481,7 @@ mod tests {
                 "ts",
                 &HashMap::new(),
                 limit,
+                None,
             )
             .unwrap_err();
             assert!(err.to_string().contains("exceeds"));
@@ -384,6 +505,7 @@ mod tests {
             "ts",
             &HashMap::new(),
             8,
+            None,
         )
         .unwrap_err();
         assert!(err.to_string().contains("exceeds"));
@@ -420,6 +542,7 @@ mod tests {
             "archive",
             "ts",
             &HashMap::new(),
+            None,
         )
         .unwrap();
         assert!(media.is_empty());
@@ -454,6 +577,7 @@ mod tests {
             "archive",
             "ts",
             &HashMap::new(),
+            None,
         )
         .unwrap();
         assert!(media.is_empty());

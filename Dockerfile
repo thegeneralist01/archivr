@@ -59,7 +59,7 @@ ARG TARGETARCH
 
 # Runtime dependencies:
 #   chromium              used by single-file-cli for full-page archiving
-#   nodejs (20+)          runtime for single-file-cli (requires Node >=20; Debian
+#   nodejs (22)           production runtime for the pinned SingleFile + guard (Debian
 #                         bookworm ships 18, so we install from the NodeSource repo)
 #   ffmpeg                required by yt-dlp to merge separate audio/video streams
 #                         (e.g. YouTube bestvideo+bestaudio format selection)
@@ -67,14 +67,12 @@ ARG TARGETARCH
 #   ca-certificates       outbound HTTPS from the server and NodeSource HTTPS
 #   libssl3               OpenSSL linked by the Rust binary
 #   unzip                 unpacks the Chromium extensions and the Deno release zip
-#   deno (pinned, below)  JS runtime for yt-dlp's YouTube challenge solver. Node 20
-#                         is not usable: yt-dlp needs Node >= 22 and enables only
-#                         Deno by default.
+#   deno (pinned, below)  default JS runtime for yt-dlp's YouTube challenge solver
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     unzip \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends \
     chromium \
     nodejs \
@@ -85,8 +83,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install single-file-cli globally so `single-file` is on PATH.
-RUN npm install -g single-file-cli
+# Match the reviewed Nix CLI/core; the first-party runner owns guarded navigation.
+# NodeSource's npm installs globals under /usr; pin /usr/local, which the ENV paths below expect.
+RUN npm install -g --prefix /usr/local single-file-cli@1.1.49
+COPY vendor/singlefile-guard/runner.mjs /usr/local/lib/archivr/singlefile-guard/runner.mjs
+COPY --chmod=0755 <<'EOF' /usr/local/bin/archivr-singlefile-guard
+#!/bin/sh
+exec /usr/bin/node /usr/local/lib/archivr/singlefile-guard/runner.mjs "$@"
+EOF
+RUN node --version | grep -q '^v22\.' \
+    && test "$(node -p 'require("/usr/local/lib/node_modules/single-file-cli/package.json").version')" = 1.1.49 \
+    && test -x /usr/local/bin/single-file
 
 # Install yt-dlp and twitter-api-client into an isolated venv to avoid
 # conflicts with Debian's system Python packages.
@@ -159,6 +166,8 @@ COPY vendor/twitter/scrape_user_tweet_contents.py \
 ENV ARCHIVR_STATIC_DIR=/usr/share/archivr-server/static \
     ARCHIVR_CHROME=/usr/bin/chromium \
     ARCHIVR_SINGLE_FILE=/usr/local/bin/single-file \
+    ARCHIVR_SINGLE_FILE_GUARD=/usr/local/bin/archivr-singlefile-guard \
+    ARCHIVR_SINGLE_FILE_CLI_DIR=/usr/local/lib/node_modules/single-file-cli \
     ARCHIVR_TWEET_PYTHON=/opt/archivr-venv/bin/python3 \
     ARCHIVR_TWEET_SCRAPER=/usr/local/lib/archivr/scrape_user_tweet_contents.py \
     ARCHIVR_YT_DLP=/opt/archivr-venv/bin/yt-dlp \

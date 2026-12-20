@@ -128,6 +128,23 @@
                 --prefix PATH : ${lib.makeBinPath [ pkgs.python312 pkgs.ffmpeg ]}
             '';
           };
+          # Both capture paths use the reviewed CLI/core; the guard runner runs it on Node 22.
+          # Fail explicitly if a nixpkgs update changes the reviewed CLI version. Not rebuilt
+          # with another Node: that skips the binary cache and its checkPhase needs a
+          # Chromium sandbox the Linux build sandbox lacks.
+          singleFile =
+            assert lib.assertMsg (pkgs.single-file-cli.version == "1.1.49")
+              "Guarded capture requires single-file-cli 1.1.49";
+            pkgs.single-file-cli;
+          singleFileGuard = pkgs.runCommand "archivr-singlefile-guard" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+          } ''
+            mkdir -p $out/bin $out/lib/archivr-singlefile-guard
+            cp ${./vendor/singlefile-guard/runner.mjs} $out/lib/archivr-singlefile-guard/runner.mjs
+            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/archivr-singlefile-guard \
+              --add-flags $out/lib/archivr-singlefile-guard/runner.mjs \
+              --set ARCHIVR_SINGLE_FILE_CLI_DIR ${singleFile}/lib/node_modules/single-file-cli
+          '';
           # Frontend: per-system hash for the node_modules FOD.
           # bun installs platform-specific native binaries (esbuild, rollup),
           # so the hash differs between systems.
@@ -244,7 +261,7 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
             buildInputs = [
               ytDlp
-              pkgs.single-file-cli
+              singleFile
               tweetPython
               pkgs.deno
             ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ];
@@ -260,7 +277,8 @@
                 --set ARCHIVR_YT_DLP ${ytDlp}/bin/yt-dlp \
                 --set ARCHIVR_DENO ${pkgs.deno}/bin/deno \
                 --set ARCHIVR_FFMPEG ${pkgs.ffmpeg}/bin/ffmpeg \
-                --set ARCHIVR_SINGLE_FILE ${pkgs.single-file-cli}/bin/single-file \
+                --set ARCHIVR_SINGLE_FILE ${singleFile}/bin/single-file \
+                --set ARCHIVR_SINGLE_FILE_GUARD ${singleFileGuard}/bin/archivr-singlefile-guard \
                 ${lib.optionalString pkgs.stdenv.isLinux "--set ARCHIVR_CHROME ${pkgs.chromium}/bin/chromium"} \
                 --set ARCHIVR_TWEET_PYTHON ${tweetPython}/bin/python3 \
                 --set ARCHIVR_TWEET_SCRAPER $out/libexec/archivr/scrape_user_tweet_contents.py \
@@ -269,7 +287,7 @@
                 --prefix PATH : ${
                   lib.makeBinPath ([
                     ytDlp
-                    pkgs.single-file-cli
+                    singleFile
                     tweetPython
                     pkgs.deno
                   ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ])
@@ -281,7 +299,7 @@
             inherit version;
             meta.mainProgram = "archivr-server";
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            buildInputs = [ ytDlp tweetPython pkgs.single-file-cli pkgs.deno ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ];
+            buildInputs = [ ytDlp tweetPython singleFile singleFileGuard pkgs.deno ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ];
             phases = [ "installPhase" ];
             installPhase = ''
               mkdir -p $out/bin $out/libexec/archivr-server $out/share/archivr-server/static
@@ -296,13 +314,14 @@
                 --set ARCHIVR_YT_DLP ${ytDlp}/bin/yt-dlp \
                 --set ARCHIVR_DENO ${pkgs.deno}/bin/deno \
                 --set ARCHIVR_FFMPEG ${pkgs.ffmpeg}/bin/ffmpeg \
-                --set ARCHIVR_SINGLE_FILE ${pkgs.single-file-cli}/bin/single-file \
+                --set ARCHIVR_SINGLE_FILE ${singleFile}/bin/single-file \
+                --set ARCHIVR_SINGLE_FILE_GUARD ${singleFileGuard}/bin/archivr-singlefile-guard \
                 ${lib.optionalString pkgs.stdenv.isLinux "--set ARCHIVR_CHROME ${pkgs.chromium}/bin/chromium"} \
                 --set ARCHIVR_TWEET_PYTHON ${tweetPython}/bin/python3 \
                 --set ARCHIVR_TWEET_SCRAPER $out/libexec/archivr-server/scrape_user_tweet_contents.py \
                 --set ARCHIVR_UBLOCK_EXT ${ublockLite} \
                 --set ARCHIVR_COOKIE_EXT ${isdcac} \
-                --prefix PATH : ${lib.makeBinPath ([ ytDlp pkgs.single-file-cli tweetPython pkgs.deno ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ])}
+                --prefix PATH : ${lib.makeBinPath ([ ytDlp singleFile singleFileGuard tweetPython pkgs.deno ] ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.chromium ])}
             '';
           };
           archivr-all = pkgs.symlinkJoin {
@@ -324,6 +343,7 @@
           archivr-server = archivr_server;
           archivr-server-unwrapped = archivr_server_unwrapped;
           frontend-deps = frontendDeps;
+          single-file-guard = singleFileGuard;
         }
       );
 

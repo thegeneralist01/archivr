@@ -1,4 +1,5 @@
-import { showDialog, showToast } from "./dialog";
+import { showCrawlWaiting, showDialog, showToast } from "./dialog";
+import { isWaitingCrawlState } from "./core";
 import {
   type ContextSnapshot,
   contextTargetFromElement,
@@ -20,7 +21,9 @@ if (!(globalThis as any).__archivrInstalled) {
       showDialog(message.items, message.requestKey).catch((error) =>
         showToast(error.message),
       );
-    if (message.type === "JOB_STATUS")
+    if (message.type === "JOB_STATUS" && isWaitingCrawlState(message.job.crawl_state))
+      showCrawlWaiting(message.job);
+    else if (message.type === "JOB_STATUS")
       showToast(
         message.job.status === "completed"
           ? "Archived in Archivr."

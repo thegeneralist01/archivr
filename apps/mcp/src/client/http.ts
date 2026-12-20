@@ -229,7 +229,8 @@ export class ArchivrClient {
         throw new ArchivrApiError(response.status, "unexpected redirect; check that ARCHIVR_URL uses the final scheme and host", endpoint);
       }
       if (!response.ok && response.status !== 206) {
-        throw new ArchivrApiError(response.status, await readErrorMessage(response), endpoint);
+        const { message, code } = await readErrorBody(response);
+        throw new ArchivrApiError(response.status, message, endpoint, code);
       }
     } catch (error) {
       cleanup();
@@ -252,15 +253,19 @@ export class ArchivrClient {
   }
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
+/** Machine-readable error codes are short snake_case identifiers; anything else is ignored. */
+const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+async function readErrorBody(response: Response): Promise<{ message: string; code?: string }> {
   let text = "";
   try {
     text = (await response.text()).trim();
   } catch {
-    return "";
+    return { message: "" };
   }
-  if (text === "") return "";
+  if (text === "") return { message: "" };
   let message = text;
+  let code: string | undefined;
   try {
     const parsed: unknown = JSON.parse(text);
     if (parsed !== null && typeof parsed === "object") {
@@ -268,11 +273,16 @@ async function readErrorMessage(response: Response): Promise<string> {
       // Most handlers answer {"error": ...}; a few older ones use {"message": ...}.
       const candidate = record["error"] ?? record["message"];
       if (typeof candidate === "string") message = candidate.trim();
+      const rawCode = record["code"];
+      if (typeof rawCode === "string" && ERROR_CODE.test(rawCode)) code = rawCode;
     }
   } catch {
     // Non-JSON body (e.g. a proxy error page): use the text as is.
   }
-  return message.length > MAX_ERROR_MESSAGE_CHARS ? `${message.slice(0, MAX_ERROR_MESSAGE_CHARS)}...` : message;
+  return {
+    message: message.length > MAX_ERROR_MESSAGE_CHARS ? `${message.slice(0, MAX_ERROR_MESSAGE_CHARS)}...` : message,
+    ...(code === undefined ? {} : { code }),
+  };
 }
 
 async function decodeBody(response: Response, kind: ResponseKind): Promise<unknown> {

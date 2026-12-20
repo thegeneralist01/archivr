@@ -1,61 +1,50 @@
-//! Crawl capture: archives a start page and, breadth-first, the in-scope pages
-//! and files it links to, as children of one `web`/`site` container entry.
+//! Durable, approval-aware web crawling. The same engine drives local and server captures.
 
+pub mod classify;
+mod engine;
+pub(crate) mod grants;
+pub mod review;
 pub mod rewrite;
 pub mod robots;
 pub mod url;
 
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    path::Path,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::Result;
 use reqwest::Url;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
-use self::robots::{Robots, RobotsFetch};
-use self::url::{Reject, ScopeRule, crawl_candidate, page_key};
 use crate::{
     archive::ArchivePaths,
-    browser_session::{BrowserSession, merge_cookies},
-    capture::{
-        self, CaptureConfig, CaptureResult, Source, StagedWebPage, WebPageFetch,
-        resolve_cookies_for_url,
-    },
-    database,
-    downloader::{
-        http::{self, PageProbe, UrlKind},
-        singlefile::LocalStorageSeed,
-    },
+    capture::{CaptureConfig, CaptureResult, StagedWebPage, WebPageFetch},
+    downloader::http::PageProbe,
 };
+
+pub use engine::{
+    CaptureRecipe, CrawlSubmission, MAX_WAITING_EXTERNAL_CRAWLS, RecoveryReport, SliceDeps,
+    SliceOutcome, TooManyWaitingCrawls, has_active_capture_work, recover_after_restart,
+    resume_with_session, run_slice, submit_crawl,
+};
+pub(crate) use engine::{check_publication_fence, mirror_notes};
 
 pub const CRAWL_MAX_DEPTH_CAP: u32 = 10;
 pub const CRAWL_MAX_PAGES_CAP: u32 = 1000;
 pub const CRAWL_MAX_FILE_MIB_CAP: u32 = 1_048_576;
 pub const DEFAULT_CRAWL_MAX_DEPTH: u32 = 3;
 pub const DEFAULT_CRAWL_MAX_PAGES: u32 = 100;
+pub const DEFAULT_MAX_PAGES_PER_EXTERNAL_HOST: u32 = 30;
+pub const MAX_PAGES_PER_EXTERNAL_HOST_CAP: u32 = 1000;
 
 const CRAWL_PAGE_TIMEOUT: Duration = Duration::from_secs(180);
 const CRAWL_FILE_TIMEOUT: Duration = Duration::from_secs(1800);
-const CRAWL_MIN_INTERVAL: Duration = Duration::from_secs(1);
-const CRAWL_MAX_CRAWL_DELAY: Duration = Duration::from_secs(60);
-const MAX_FRONTIER: usize = 10_000;
 const MAX_URL_LEN: usize = 2048;
 const MIB: u64 = 1024 * 1024;
-/// robots.txt product token.
-const ROBOTS_TOKEN: &str = "archivr";
 
-/// Which links a crawl follows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CrawlScope {
-    /// The start page's directory, e.g. `/en/latest/`.
     #[default]
     Prefix,
-    /// The whole host.
     Host,
 }
 
@@ -67,17 +56,55 @@ impl CrawlScope {
             _ => None,
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix",
+            Self::Host => "host",
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalMode {
+    #[default]
+    Off,
+    Prompt,
+    PreapproveAll,
+}
+
+impl ExternalMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "prompt" => Some(Self::Prompt),
+            "preapprove_all" => Some(Self::PreapproveAll),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Prompt => "prompt",
+            Self::PreapproveAll => "preapprove_all",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CrawlOptions {
     pub max_depth: u32,
     pub max_pages: u32,
     pub scope: CrawlScope,
     pub respect_robots: bool,
     pub include_files: bool,
-    /// 0 = no limit.
     pub max_file_mib: u32,
+    pub external_mode: ExternalMode,
+    pub max_pages_per_external_host: u32,
+    pub classify_external: bool,
 }
 
 impl Default for CrawlOptions {
@@ -89,11 +116,13 @@ impl Default for CrawlOptions {
             respect_robots: true,
             include_files: true,
             max_file_mib: 0,
+            external_mode: ExternalMode::Off,
+            max_pages_per_external_host: DEFAULT_MAX_PAGES_PER_EXTERNAL_HOST,
+            classify_external: false,
         }
     }
 }
 
-/// Validates crawl limits. `Err` carries the user-facing message.
 pub fn check_crawl_limits(max_depth: u32, max_pages: u32, max_file_mib: u32) -> Result<(), String> {
     if !(1..=CRAWL_MAX_DEPTH_CAP).contains(&max_depth) {
         return Err(format!(
@@ -113,8 +142,7 @@ pub fn check_crawl_limits(max_depth: u32, max_pages: u32, max_file_mib: u32) -> 
     Ok(())
 }
 
-/// Crawl progress, stored under `notes_json.crawl` of the capture job.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CrawlProgress {
     pub max_depth: u32,
     pub max_pages: u32,
@@ -132,10 +160,8 @@ pub struct CrawlProgress {
     pub skipped_files: u32,
     pub skipped_too_large: u32,
     pub skipped_redirects: u32,
-    /// `applied` | `not_found` | `unavailable` | `ignored`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub robots: Option<&'static str>,
-    /// `cancelled` | `max_pages`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<&'static str>,
     pub finished: bool,
@@ -155,10 +181,10 @@ impl CrawlProgress {
     }
 }
 
-/// Network and browser access of a crawl; the test seam.
+/// Network/browser seam used by the durable engine's deterministic fixtures.
 pub(crate) trait CrawlFetcher {
     fn probe(&mut self, url: &str, cookies: &HashMap<String, String>) -> Result<PageProbe>;
-    fn robots(&mut self, origin: &Url, cookies: &HashMap<String, String>) -> RobotsFetch;
+    fn robots(&mut self, origin: &Url, cookies: &HashMap<String, String>) -> robots::RobotsFetch;
     fn stage_page(&mut self, timestamp: &str, fetch: WebPageFetch<'_>) -> Result<StagedWebPage>;
     fn stage_file(
         &mut self,
@@ -167,733 +193,55 @@ pub(crate) trait CrawlFetcher {
         timestamp: &str,
         max_bytes: Option<u64>,
     ) -> Result<(String, String, Option<String>)>;
-    fn sleep(&mut self, d: Duration);
-}
-
-struct LiveFetcher<'a> {
-    conn: &'a rusqlite::Connection,
-    store_path: &'a Path,
-    archive_id: Option<&'a str>,
-    config: &'a CaptureConfig,
-}
-
-impl CrawlFetcher for LiveFetcher<'_> {
-    fn probe(&mut self, url: &str, cookies: &HashMap<String, String>) -> Result<PageProbe> {
-        http::probe_page(url, cookies)
-    }
-
-    fn robots(&mut self, origin: &Url, cookies: &HashMap<String, String>) -> RobotsFetch {
-        robots::fetch(origin, cookies)
-    }
-
-    fn stage_page(&mut self, timestamp: &str, fetch: WebPageFetch<'_>) -> Result<StagedWebPage> {
-        capture::stage_web_page(
-            self.conn,
-            self.store_path,
-            self.archive_id,
-            timestamp,
-            fetch,
-            self.config,
-        )
-    }
-
-    fn stage_file(
-        &mut self,
-        url: &str,
-        cookies: &HashMap<String, String>,
-        timestamp: &str,
-        max_bytes: Option<u64>,
-    ) -> Result<(String, String, Option<String>)> {
-        http::download_capped(
-            url,
-            self.store_path,
-            timestamp,
-            cookies,
-            max_bytes,
-            CRAWL_FILE_TIMEOUT,
-        )
-    }
-
-    fn sleep(&mut self, d: Duration) {
-        thread::sleep(d);
-    }
 }
 
 pub(crate) fn perform_crawl(
-    conn: &rusqlite::Connection,
-    archive_paths: &ArchivePaths,
-    archive_id: Option<&str>,
-    user_id: i64,
-    run: &database::ArchiveRun,
+    paths: &ArchivePaths,
+    reader: &dyn crate::blob_reader::BlobReader,
     locator: &str,
-    source: Source,
-    base_cookies: &HashMap<String, String>,
-    session: Option<&BrowserSession>,
+    archive_id: Option<&str>,
     config: &CaptureConfig,
     options: &CrawlOptions,
 ) -> Result<CaptureResult> {
-    let mut fetcher = LiveFetcher {
-        conn,
-        store_path: &archive_paths.store_path,
-        archive_id,
-        config,
-    };
-    crawl_with(
-        conn,
-        &archive_paths.store_path,
-        user_id,
-        run,
-        locator,
-        source,
-        base_cookies,
-        session,
-        config,
-        options,
-        &mut fetcher,
-    )
+    engine::perform_local(paths, reader, locator, archive_id, config, options)
 }
 
-fn container_title(title: Option<String>, seed: &Url) -> String {
-    title
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("{}{}", seed.host_str().unwrap_or(""), seed.path()))
-}
-
-fn page_metadata(requested: &str, final_url: &str, depth: u32, from: Option<&str>) -> String {
-    json!({
-        "requested_locator": requested,
-        "canonical_locator": final_url,
-        "final_url": final_url,
-        "crawl_depth": depth,
-        "discovered_from": from,
-    })
-    .to_string()
-}
-
-/// Mutable state of one crawl after the container exists.
-struct Crawl<'a> {
-    conn: &'a rusqlite::Connection,
-    store_path: &'a Path,
-    user_id: i64,
-    run: &'a database::ArchiveRun,
-    config: &'a CaptureConfig,
-    options: &'a CrawlOptions,
-    session: Option<&'a BrowserSession>,
-    fetcher: &'a mut dyn CrawlFetcher,
-    container_id: i64,
-    container_item_id: i64,
-    scope: ScopeRule,
-    progress: CrawlProgress,
-    queue: VecDeque<(Url, u32, String)>,
-    seen: HashSet<String>,
-    robots: HashMap<String, Robots>,
-    interval: Duration,
-    last_fetch: Instant,
-    next_ordinal: i64,
-    attempted: u32,
-}
-
-impl Crawl<'_> {
-    fn cookies_for(&self, url: &str) -> HashMap<String, String> {
-        merge_cookies(
-            resolve_cookies_for_url(&self.config.cookie_rules, url),
-            self.session.filter(|s| s.applies_to(url)),
-        )
-    }
-
-    fn enqueue(&mut self, links: &[String], depth: u32, from: &str) {
-        for link in links {
-            match crawl_candidate(link, &self.scope, self.options.include_files) {
-                Ok(url) => {
-                    if self.queue.len() >= MAX_FRONTIER {
-                        continue;
-                    }
-                    if self.seen.insert(page_key(&url)) {
-                        self.queue.push_back((url, depth, from.to_string()));
-                    }
-                }
-                Err(Reject::FileExcluded) => {
-                    if let Ok(url) = Url::parse(link)
-                        && self.seen.insert(page_key(&url))
-                    {
-                        self.progress.skipped_files += 1;
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-    }
-
-    /// Fetches (once per origin) and returns the robots rules for `url`.
-    fn robots_for(&mut self, url: &Url) -> &Robots {
-        let origin = url.origin().ascii_serialization();
-        if !self.robots.contains_key(&origin) {
-            let cookies = self.cookies_for(url.as_str());
-            let robots = match self.fetcher.robots(url, &cookies) {
-                RobotsFetch::Found(body) => Robots::parse(&body, ROBOTS_TOKEN),
-                RobotsFetch::NotFound => Robots::allow_all(),
-                RobotsFetch::Unavailable => Robots::disallow_all(),
-            };
-            self.robots.insert(origin.clone(), robots);
-        }
-        &self.robots[&origin]
-    }
-
-    fn save_progress(&self) {
-        if let Some(job_uid) = self.config.job_uid.as_deref()
-            && let Err(e) = database::merge_capture_job_notes(
-                self.conn,
-                job_uid,
-                &json!({ "crawl": &self.progress }),
-            )
-        {
-            eprintln!("warn: crawl progress update failed for job {job_uid}: {e:#}");
-        }
-    }
-
-    fn cancel_requested(&self) -> bool {
-        self.config.job_uid.as_deref().is_some_and(|job_uid| {
-            database::capture_job_cancel_requested(self.conn, job_uid).unwrap_or_else(|e| {
-                eprintln!("warn: crawl cancel check failed for job {job_uid}: {e:#}");
-                false
-            })
-        })
-    }
-
-    fn new_item(
-        &mut self,
-        requested: &str,
-        canonical: &str,
-        entity_kind: &str,
-    ) -> Option<database::ArchiveRunItem> {
-        let ordinal = self.next_ordinal;
-        self.next_ordinal += 1;
-        match database::create_archive_run_item(
-            self.conn,
-            self.run.id,
-            Some(self.container_item_id),
-            ordinal,
-            requested,
-            Some(canonical),
-            "web",
-            entity_kind,
-        ) {
-            Ok(item) => Some(item),
-            Err(e) => {
-                eprintln!("warn: crawl could not record item for {requested}: {e:#}");
-                None
-            }
-        }
-    }
-
-    fn fail_item(&mut self, item: Option<&database::ArchiveRunItem>, url: &str, message: &str) {
-        eprintln!("warn: crawl {url}: {message}");
-        if let Some(item) = item
-            && let Err(e) = database::fail_archive_run_item(self.conn, item.id, message)
-        {
-            eprintln!("warn: crawl could not mark item failed for {url}: {e:#}");
-        }
-        self.progress.failed += 1;
-    }
-
-    /// Archives one dequeued URL (or skips it), updating the counters.
-    fn visit(&mut self, url: Url, depth: u32, from: &str) {
-        if self.options.respect_robots && !self.robots_for(&url).is_allowed(&url) {
-            self.progress.skipped_robots += 1;
-            return;
-        }
-        let elapsed = self.last_fetch.elapsed();
-        if elapsed < self.interval {
-            self.fetcher.sleep(self.interval - elapsed);
-        }
-        self.last_fetch = Instant::now();
-
-        let cookies = self.cookies_for(url.as_str());
-        let probe = match self.fetcher.probe(url.as_str(), &cookies) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                eprintln!("warn: crawl probe failed for {url}, trying the browser: {e:#}");
-                None
-            }
-        };
-        let final_url = probe
-            .as_ref()
-            .and_then(|p| Url::parse(&p.final_url).ok())
-            .unwrap_or_else(|| url.clone());
-        let final_key = page_key(&final_url);
-        if final_key != page_key(&url) {
-            if self.seen.contains(&final_key) || !self.scope.contains(&final_url) {
-                self.progress.skipped_redirects += 1;
-                return;
-            }
-            self.seen.insert(final_key);
-        }
-
-        if let Some(p) = &probe {
-            if p.status == 404 || p.status == 410 {
-                let item = self.new_item(url.as_str(), final_url.as_str(), "page");
-                self.fail_item(item.as_ref(), url.as_str(), &format!("HTTP {}", p.status));
-                self.attempted += 1;
-                return;
-            }
-            if p.kind == UrlKind::File && (200..300).contains(&p.status) {
-                self.visit_file(&url, &final_url, p.content_length, &cookies, depth, from);
-                return;
-            }
-        }
-        self.visit_page(&url, &final_url, &cookies, depth, from);
-    }
-
-    fn visit_file(
-        &mut self,
-        url: &Url,
-        final_url: &Url,
-        content_length: Option<u64>,
-        cookies: &HashMap<String, String>,
-        depth: u32,
-        from: &str,
-    ) {
-        if !self.options.include_files {
-            self.progress.skipped_files += 1;
-            return;
-        }
-        let max_bytes =
-            (self.options.max_file_mib > 0).then(|| u64::from(self.options.max_file_mib) * MIB);
-        if let (Some(max), Some(len)) = (max_bytes, content_length)
-            && len > max
-        {
-            self.progress.skipped_too_large += 1;
-            return;
-        }
-        self.attempted += 1;
-        let item = self.new_item(url.as_str(), final_url.as_str(), "file");
-        let timestamp = capture::new_capture_timestamp();
-        let temp_dir = crate::spool::spool_path(self.store_path).join(&timestamp);
-        let staged = self
-            .fetcher
-            .stage_file(final_url.as_str(), cookies, &timestamp, max_bytes);
-        let recorded = staged.and_then(|(hash, ext, title_hint)| {
-            let item = item
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("no run item"))?;
-            let temp_file = temp_dir.join(format!("{timestamp}{ext}"));
-            let byte_size = std::fs::metadata(&temp_file)?.len() as i64;
-            capture::move_temp_to_raw(self.conn, &temp_file, &hash, self.store_path)?;
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            let entry = capture::record_media_entry_with_metadata(
-                self.conn,
-                self.store_path,
-                self.user_id,
-                self.run,
-                item,
-                final_url.as_str(),
-                Source::Url,
-                &hash,
-                &ext,
-                byte_size,
-                title_hint,
-                Some(self.container_id),
-                Some(self.container_id),
-                page_metadata(url.as_str(), final_url.as_str(), depth, Some(from)),
-            )?;
-            database::refresh_entry_cached_bytes(self.conn, entry.id)?;
-            Ok(())
-        });
-        match recorded {
-            Ok(()) => self.progress.files_archived += 1,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&temp_dir);
-                self.fail_item(
-                    item.as_ref(),
-                    url.as_str(),
-                    &format!("Failed to download file: {e}"),
-                );
-            }
-        }
-    }
-
-    fn visit_page(
-        &mut self,
-        url: &Url,
-        final_url: &Url,
-        cookies: &HashMap<String, String>,
-        depth: u32,
-        from: &str,
-    ) {
-        self.attempted += 1;
-        let item = self.new_item(url.as_str(), final_url.as_str(), "page");
-        let Some(item) = item else {
-            self.progress.failed += 1;
-            return;
-        };
-        let timestamp = capture::new_capture_timestamp();
-        let session = self
-            .session
-            .filter(|s| s.storage_applies_to(final_url.as_str()));
-        let storage_origin = session.and_then(|s| s.storage_origin());
-        let storage_seed =
-            storage_origin
-                .as_deref()
-                .zip(session)
-                .map(|(origin, s)| LocalStorageSeed {
-                    origin,
-                    items: &s.local_storage,
-                });
-        let staged = self.fetcher.stage_page(
-            &timestamp,
-            WebPageFetch {
-                url: final_url.as_str(),
-                cookies,
-                freedium: false,
-                storage_seed,
-                collect_links: depth < self.options.max_depth,
-                timeout: Some(CRAWL_PAGE_TIMEOUT),
-            },
-        );
-        let mut staged = match staged {
-            Ok(staged) => staged,
-            Err(e) => {
-                self.fail_item(
-                    Some(&item),
-                    url.as_str(),
-                    &format!("Failed to archive web page: {e}"),
-                );
-                return;
-            }
-        };
-        let links = staged.links.take();
-        let page_url = links
-            .as_ref()
-            .map_or(final_url.as_str(), |l| l.page_url.as_str())
-            .to_string();
-        match capture::record_web_page(
-            self.conn,
-            self.store_path,
-            self.user_id,
-            self.run,
-            &item,
-            url.as_str(),
-            final_url.as_str(),
-            staged,
-            Some(self.container_id),
-            page_metadata(url.as_str(), &page_url, depth, Some(from)),
-        ) {
-            Ok(_) => self.progress.pages_archived += 1,
-            Err(e) => {
-                self.fail_item(
-                    Some(&item),
-                    url.as_str(),
-                    &format!("Failed to record web page: {e:#}"),
-                );
-                return;
-            }
-        }
-        if let Some(links) = links
-            && Url::parse(&links.page_url).is_ok_and(|u| self.scope.contains(&u))
-        {
-            self.enqueue(&links.links, depth + 1, &page_url);
-        }
-    }
-}
-
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn crawl_with(
     conn: &rusqlite::Connection,
-    store_path: &Path,
-    user_id: i64,
-    run: &database::ArchiveRun,
+    store_path: &std::path::Path,
+    _user_id: i64,
+    run: &crate::database::ArchiveRun,
     locator: &str,
-    source: Source,
-    base_cookies: &HashMap<String, String>,
-    session: Option<&BrowserSession>,
+    source: crate::capture::Source,
+    _base_cookies: &HashMap<String, String>,
+    session: Option<&crate::browser_session::BrowserSession>,
     config: &CaptureConfig,
     options: &CrawlOptions,
     fetcher: &mut dyn CrawlFetcher,
 ) -> Result<CaptureResult> {
-    let container_item =
-        database::create_archive_run_item(conn, run.id, None, 0, locator, None, "web", "site")?;
-    let fail = |message: &str| Err(capture::fail_run(conn, run, &container_item, message));
-
-    // 1. Seed checks.
-    if source != Source::Url {
-        return fail("Crawling is only supported for web page URLs.");
-    }
-    let Ok(locator_url) = Url::parse(locator) else {
-        return fail("Crawling is only supported for web page URLs.");
-    };
-    let seed_started = Instant::now();
-    let seed_probe = match fetcher.probe(locator, base_cookies) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            eprintln!("warn: probe failed for {locator}, assuming HTML: {e:#}");
-            None
-        }
-    };
-    if let Some(p) = &seed_probe {
-        if p.status == 404 || p.status == 410 {
-            return fail(&format!("Crawl start page returned HTTP {}.", p.status));
-        }
-        if p.kind == UrlKind::File && (200..300).contains(&p.status) {
-            return fail(
-                "Crawling needs an HTML page to start from; this URL is a file. \
-                 Capture it without crawling.",
-            );
-        }
-    }
-
-    // 2. Stage the seed page; no container exists until it succeeds.
-    let timestamp = capture::new_capture_timestamp();
-    let seed_session = session.filter(|s| s.storage_applies_to(locator));
-    let storage_origin = seed_session.and_then(|s| s.storage_origin());
-    let storage_seed = storage_origin
-        .as_deref()
-        .zip(seed_session)
-        .map(|(origin, s)| LocalStorageSeed {
-            origin,
-            items: &s.local_storage,
-        });
-    let mut staged = match fetcher.stage_page(
-        &timestamp,
-        WebPageFetch {
-            url: locator,
-            cookies: base_cookies,
-            freedium: false,
-            storage_seed,
-            collect_links: options.max_depth > 0,
-            timeout: Some(CRAWL_PAGE_TIMEOUT),
-        },
-    ) {
-        Ok(staged) => staged,
-        Err(e) => return fail(&format!("Failed to archive web page: {e}")),
-    };
-    let (ublock_skipped, cookie_ext_skipped) = (staged.ublock_skipped, staged.cookie_ext_skipped);
-    let seed_links = staged.links.take();
-    let probe_final = seed_probe
-        .as_ref()
-        .and_then(|p| Url::parse(&p.final_url).ok());
-    let seed_url = seed_links
-        .as_ref()
-        .and_then(|l| Url::parse(&l.page_url).ok())
-        .or_else(|| probe_final.clone())
-        .unwrap_or_else(|| locator_url.clone());
-    let seed_page_url = seed_url.to_string();
-    let scope = ScopeRule::new(&seed_url, options.scope);
-    let mut progress = CrawlProgress::initial(options);
-    progress.scope_url = Some(scope.scope_url(&seed_url));
-
-    // 3. Container entry.
-    let container = (|| -> Result<database::ArchivedEntry> {
-        let identity = database::upsert_source_identity(
-            conn,
-            "web",
-            "site",
-            None,
-            Some(&seed_page_url),
-            &seed_page_url,
-        )?;
-        let container = database::create_archived_entry(
-            conn,
-            &database::NewEntry {
-                source_identity_id: identity,
-                archive_run_id: run.id,
-                parent_entry_id: None,
-                root_entry_id: None,
-                created_by_user_id: user_id,
-                owned_by_user_id: user_id,
-                source_kind: "web".to_string(),
-                entity_kind: "site".to_string(),
-                title: Some(container_title(staged.title.clone(), &seed_url)),
-                visibility: "private".to_string(),
-                representation_kind: "container".to_string(),
-                source_metadata_json: json!({
-                    "requested_locator": locator,
-                    "canonical_locator": seed_page_url,
-                    "crawl": {
-                        "scope": options.scope,
-                        "scope_url": progress.scope_url,
-                        "max_depth": options.max_depth,
-                        "max_pages": options.max_pages,
-                        "respect_robots": options.respect_robots,
-                        "include_files": options.include_files,
-                        "max_file_mib": options.max_file_mib,
-                    },
-                })
-                .to_string(),
-                display_metadata_json: None,
-            },
-        )?;
-        database::complete_archive_run_item(conn, container_item.id, container.id)?;
-        Ok(container)
-    })();
-    let container = match container {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
-            return fail(&format!("Failed to record crawl: {e:#}"));
-        }
-    };
-
-    // 4. Seed page as the first child; its favicon also marks the container.
-    let mut crawl = Crawl {
-        conn,
-        store_path,
-        user_id,
-        run,
-        config,
-        options,
-        session,
-        fetcher,
-        container_id: container.id,
-        container_item_id: container_item.id,
-        scope,
-        progress,
-        queue: VecDeque::new(),
-        seen: HashSet::new(),
-        robots: HashMap::new(),
-        interval: CRAWL_MIN_INTERVAL,
-        last_fetch: seed_started,
-        next_ordinal: 1,
-        attempted: 1,
-    };
-    let seed_item = crawl.new_item(locator, &seed_page_url, "page");
-    let seed_recorded = seed_item.as_ref().map(|item| {
-        capture::record_web_page(
-            conn,
-            store_path,
-            user_id,
-            run,
-            item,
-            locator,
-            &seed_page_url,
-            staged,
-            Some(container.id),
-            page_metadata(locator, &seed_page_url, 0, None),
-        )
-    });
-    match seed_recorded {
-        Some(Ok((_, favicon))) => {
-            crawl.progress.pages_archived += 1;
-            if let Some((relpath, blob_id)) = favicon {
-                let _ = database::add_entry_artifact(
-                    conn,
-                    &database::NewArtifact {
-                        entry_id: container.id,
-                        artifact_role: "favicon".to_string(),
-                        storage_area: "raw".to_string(),
-                        relpath,
-                        blob_id: Some(blob_id),
-                        logical_path: None,
-                        metadata_json: None,
-                    },
-                );
-            }
-        }
-        Some(Err(e)) => crawl.fail_item(
-            seed_item.as_ref(),
-            locator,
-            &format!("Failed to record web page: {e:#}"),
-        ),
-        None => {
-            let _ = std::fs::remove_dir_all(crate::spool::spool_path(store_path).join(&timestamp));
-            crawl.progress.failed += 1;
-        }
-    }
-
-    // 5. robots.txt of the scope origin decides the pace.
-    if options.respect_robots {
-        let scope_origin = seed_url.clone();
-        let cookies = crawl.cookies_for(scope_origin.as_str());
-        let fetched = crawl.fetcher.robots(&scope_origin, &cookies);
-        crawl.progress.robots = Some(match &fetched {
-            RobotsFetch::Found(_) => "applied",
-            RobotsFetch::NotFound => "not_found",
-            RobotsFetch::Unavailable => "unavailable",
-        });
-        let robots = match fetched {
-            RobotsFetch::Found(body) => Robots::parse(&body, ROBOTS_TOKEN),
-            RobotsFetch::NotFound => Robots::allow_all(),
-            RobotsFetch::Unavailable => Robots::disallow_all(),
-        };
-        if let Some(delay) = robots.crawl_delay {
-            crawl.interval = CRAWL_MIN_INTERVAL.max(delay.min(CRAWL_MAX_CRAWL_DELAY));
-        }
-        crawl
-            .robots
-            .insert(scope_origin.origin().ascii_serialization(), robots);
-    } else {
-        crawl.progress.robots = Some("ignored");
-    }
-
-    // 6. Frontier.
-    for url in [Some(&locator_url), probe_final.as_ref(), Some(&seed_url)]
-        .into_iter()
-        .flatten()
-    {
-        crawl.seen.insert(page_key(url));
-    }
-    if options.max_depth >= 1
-        && let Some(links) = &seed_links
-        && crawl.scope.contains(&seed_url)
-    {
-        crawl.enqueue(&links.links, 1, &seed_page_url);
-    }
-    crawl.progress.queued = crawl.queue.len() as u32;
-    crawl.save_progress();
-    eprintln!(
-        "info: crawl [{}/{}] {seed_page_url}",
-        crawl.attempted, options.max_pages
+    anyhow::ensure!(
+        source == crate::capture::Source::Url,
+        "Crawling is only supported for web page URLs."
     );
-
-    // 7. Breadth-first crawl.
-    while let Some((url, depth, from)) = crawl.queue.pop_front() {
-        if crawl.attempted >= options.max_pages {
-            crawl.progress.stop_reason = Some("max_pages");
-            break;
-        }
-        if crawl.cancel_requested() {
-            crawl.progress.stop_reason = Some("cancelled");
-            break;
-        }
-        let shown = url.to_string();
-        crawl.visit(url, depth, &from);
-        crawl.progress.queued = crawl.queue.len() as u32;
-        crawl.save_progress();
-        eprintln!(
-            "info: crawl [{}/{}] {shown}",
-            crawl.attempted, options.max_pages
-        );
-    }
-
-    // 8. Finish.
-    if let Err(e) = database::refresh_entry_cached_bytes(conn, container.id) {
-        eprintln!("warn: crawl could not refresh cached bytes: {e:#}");
-    }
-    database::finish_archive_run(conn, run.id)?;
-    crawl.progress.queued = crawl.queue.len() as u32;
-    crawl.progress.finished = true;
-    crawl.save_progress();
-
-    let status: String = conn
-        .query_row(
-            "SELECT status FROM archive_runs WHERE id = ?1",
-            [run.id],
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|_| "completed".to_string());
-    Ok(CaptureResult {
-        run_uid: run.run_uid.clone(),
-        status,
-        completed_child_count: database::get_run_completed_child_count(conn, run.id).unwrap_or(0),
-        ublock_skipped,
-        cookie_ext_skipped,
-    })
+    engine::run_fixture(
+        conn, store_path, run, locator, session, config, options, fetcher,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{archive, downloader::singlefile::CollectedLinks};
+    use crate::{
+        archive,
+        capture::Source,
+        database,
+        downloader::{http::UrlKind, singlefile::CollectedLinks},
+    };
     use anyhow::bail;
+    use robots::RobotsFetch;
+    use serde_json::json;
     use std::path::PathBuf;
 
     const SEED: &str = "https://example.com/docs/";
@@ -993,7 +341,15 @@ mod tests {
                 cookie_ext_skipped: false,
                 links: fetch.collect_links.then(|| CollectedLinks {
                     page_url: final_url,
-                    links: links.iter().map(|l| l.to_string()).collect(),
+                    links: links
+                        .iter()
+                        .map(|l| crate::downloader::singlefile::CollectedLink {
+                            url: l.to_string(),
+                            text: None,
+                            context: None,
+                            zone: "unknown".to_string(),
+                        })
+                        .collect(),
                 }),
             })
         }
@@ -1022,8 +378,6 @@ mod tests {
                 Some("file.pdf".to_string()),
             ))
         }
-
-        fn sleep(&mut self, _: Duration) {}
     }
 
     struct Outcome {
@@ -1571,5 +925,178 @@ mod tests {
         assert_eq!(notes["cancel_requested"], true);
         assert_eq!(notes["finished"], true);
         assert_eq!(out.result.as_ref().unwrap().status, "completed");
+    }
+
+    fn crawl_state(out: &Outcome) -> String {
+        out.conn
+            .query_row(
+                "SELECT crawl_state FROM capture_jobs WHERE job_uid = ?1",
+                [&out.job_uid],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn node_count(out: &Outcome, host: &str) -> i64 {
+        out.conn
+            .query_row(
+                "SELECT COUNT(*) FROM crawl_nodes WHERE normalized_host = ?1",
+                [host],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn outside_site() -> Vec<(String, Res)> {
+        vec![
+            (
+                SEED.to_string(),
+                Res::Page(vec![
+                    "https://other.org/1",
+                    "https://other.org/2",
+                    "https://example.com/docs/a.html",
+                    "https://example.com/blog/post",
+                ]),
+            ),
+            (u("/docs/a.html"), Res::Page(vec![])),
+            (u("/blog/post"), Res::Page(vec![])),
+            (
+                "https://other.org/1".to_string(),
+                Res::Page(vec!["https://other.org/3", "https://third.net/z"]),
+            ),
+            ("https://other.org/2".to_string(), Res::Page(vec![])),
+            ("https://other.org/3".to_string(), Res::Page(vec![])),
+            ("https://third.net/z".to_string(), Res::Page(vec![])),
+        ]
+    }
+
+    #[test]
+    fn crawl_off_mode_never_records_outside_links() {
+        let out = run(outside_site(), RobotsFetch::NotFound, options(3, 100), None);
+        assert_eq!(out.child_urls(), vec![SEED.to_string(), u("/docs/a.html")]);
+        assert_eq!(node_count(&out, "other.org"), 0);
+        let outside: i64 = out
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM crawl_nodes WHERE scope_bucket != 'in_scope'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(outside, 0);
+        assert_eq!(crawl_state(&out), "completed");
+        assert_eq!(out.notes()["external_mode"], "off");
+        assert_eq!(out.notes()["pending_review"], 0);
+    }
+
+    #[test]
+    fn crawl_prompt_mode_waits_without_contacting_outside_links() {
+        let out = run(
+            outside_site(),
+            RobotsFetch::NotFound,
+            CrawlOptions {
+                external_mode: ExternalMode::Prompt,
+                ..options(3, 100)
+            },
+            None,
+        );
+        assert_eq!(out.child_urls(), vec![SEED.to_string(), u("/docs/a.html")]);
+        // No probe, robots request or browser capture reached an unapproved URL.
+        assert!(
+            !out.calls
+                .iter()
+                .any(|c| c.contains("other.org") || c.contains("/blog/")),
+            "{:?}",
+            out.calls
+        );
+        assert_eq!(crawl_state(&out), "awaiting_review");
+        let notes = out.notes();
+        assert_eq!(notes["state"], "awaiting_review");
+        assert_eq!(notes["pending_review"], 3);
+        assert_eq!(notes["preview_ready"], true);
+        assert!(notes["root_entry_uid"].as_str().is_some());
+        let job = database::get_capture_job(&out.conn, &out.job_uid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.status, "running");
+        let buckets: Vec<(String, String)> = out
+            .conn
+            .prepare(
+                "SELECT fetch_url, scope_bucket FROM crawl_nodes \
+                 WHERE review_state = 'pending_review' ORDER BY discovery_ordinal",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            buckets,
+            vec![
+                (
+                    "https://other.org/1".to_string(),
+                    "external_host".to_string()
+                ),
+                (
+                    "https://other.org/2".to_string(),
+                    "external_host".to_string()
+                ),
+                (u("/blog/post"), "same_host_out_of_prefix".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn crawl_preapprove_all_respects_the_external_host_cap_and_depth() {
+        let out = run(
+            outside_site(),
+            RobotsFetch::NotFound,
+            CrawlOptions {
+                external_mode: ExternalMode::PreapproveAll,
+                max_pages_per_external_host: 1,
+                ..options(2, 100)
+            },
+            None,
+        );
+        let children = out.child_urls();
+        assert!(
+            children.contains(&"https://other.org/1".to_string()),
+            "{children:?}"
+        );
+        // Depth never resets at a host boundary: third.net is two links from the seed.
+        assert!(
+            children.contains(&"https://third.net/z".to_string()),
+            "{children:?}"
+        );
+        assert!(!children.contains(&"https://other.org/2".to_string()));
+        assert!(!children.contains(&"https://other.org/3".to_string()));
+        assert!(
+            !out.calls
+                .iter()
+                .any(|c| c.ends_with("other.org/2") || c.ends_with("other.org/3"))
+        );
+        let deferred: i64 = out
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM crawl_nodes WHERE skip_reason = 'host_budget'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deferred, 2);
+        // Budget-capped links cannot be fetched by this crawl, so it finishes.
+        assert_eq!(crawl_state(&out), "completed");
+        assert_eq!(out.result.as_ref().unwrap().status, "completed");
+    }
+
+    #[test]
+    fn crawl_request_identity_is_stricter_than_the_archival_alias() {
+        let https = Url::parse("https://www.example.com/a/index.html?utm_source=x").unwrap();
+        let http = Url::parse("http://www.example.com/a/").unwrap();
+        let port = Url::parse("https://www.example.com:8443/a/").unwrap();
+        assert_eq!(url::page_key(&https), url::page_key(&http));
+        assert_ne!(url::request_key(&https), url::request_key(&http));
+        assert_ne!(url::request_key(&https), url::request_key(&port));
+        assert_eq!(url::request_key(&https), "https://www.example.com/a/");
     }
 }

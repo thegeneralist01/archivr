@@ -13,6 +13,7 @@ pub(crate) mod env_config;
 pub mod export;
 pub mod hash;
 pub mod ingest;
+pub mod net_guard;
 pub mod page_view;
 pub(crate) mod process;
 pub mod search_index;

@@ -234,6 +234,79 @@ test("completed jobs open their saved archive and cannot cross the server or sen
   expect(() => jobArchive([job], "old", "https://evil")).toThrow();
   expect(() => jobArchive([job], "old", "http://server:8080", 13)).toThrow();
 });
+import {
+  archivrUrl,
+  crawlProgress,
+  isWaiting,
+  jobPollMinutes,
+  ownedJob,
+} from "../src/core";
+const crawlJob = (crawl: Record<string, unknown>, status = "running") => ({
+  status,
+  notes_json: JSON.stringify({ crawl }),
+});
+test("job updates track crawl review state from notes or the job detail view", () => {
+  const job = {
+    job_uid: "crawl",
+    origin: "http://server:8080",
+    archiveId: "a",
+    status: "running",
+    createdAt: 1,
+  };
+  const waiting = updateJob(job, crawlJob({ state: "awaiting_review", pending_review: 12 }));
+  expect(waiting).toMatchObject({ crawl: true, crawlState: "awaiting_review", pendingReview: 12 });
+  expect(isPending(waiting)).toBe(true);
+  expect(isWaiting(waiting)).toBe(true);
+  expect(isWaiting(updateJob(job, crawlJob({ state: "paused_restart" })))).toBe(true);
+  // The detail view wins over the coarser notes summary.
+  expect(crawlProgress({
+    ...crawlJob({ state: "crawling", pending_review: 1 }),
+    crawl: { state: "awaiting_review", counts: { pending_review: 40 } },
+  })).toEqual({ state: "awaiting_review", pendingReview: 40 });
+  const resumed = updateJob({ ...waiting, reviewNotified: true }, crawlJob({ state: "crawling", pending_review: 0 }));
+  expect(isWaiting(resumed)).toBe(false);
+  expect(resumed.reviewNotified).toBe(true);
+  // A finished crawl is no longer waiting even if its last notes said so.
+  expect(isWaiting(updateJob(job, crawlJob({ state: "awaiting_review" }, "completed")))).toBe(false);
+  // Non-crawl and malformed notes leave the job a plain capture.
+  for (const response of [{ status: "running" }, { status: "running", notes_json: "{" }, { status: "running", notes_json: "{\"ublock_skipped\":true}" }]) {
+    const plain = updateJob(job, response);
+    expect(plain.crawl).toBeUndefined();
+    expect(isWaiting(plain)).toBe(false);
+  }
+  expect(crawlProgress(crawlJob({ state: 7, pending_review: -1 }))).toEqual({ state: undefined, pendingReview: undefined });
+});
+test("background polling slows down only while every pending job waits for review", () => {
+  const base = { origin: "o", archiveId: "a", createdAt: 1 };
+  const waiting = { ...base, job_uid: "w", status: "running", crawl: true, crawlState: "awaiting_review" };
+  const crawling = { ...base, job_uid: "c", status: "running", crawl: true, crawlState: "crawling" };
+  const done = { ...base, job_uid: "d", status: "completed", crawlState: "awaiting_review" };
+  expect(jobPollMinutes([])).toBeNull();
+  expect(jobPollMinutes([done])).toBeNull();
+  expect(jobPollMinutes([waiting, done])).toBe(2);
+  expect(jobPollMinutes([waiting, crawling])).toBe(0.5);
+  expect(jobPollMinutes([{ ...base, job_uid: "p", status: "pending" }])).toBe(0.5);
+});
+test("Open in Archivr deep-links crawl jobs only inside their own known archive", () => {
+  const archives = [{ id: "a" }, { id: "b" }];
+  expect(archivrUrl("http://server:8080", archives, "a", { archiveId: "b", jobUid: "job/1" })).toBe(
+    "http://server:8080/?archive=b&job=job%2F1",
+  );
+  expect(archivrUrl("http://server:8080", archives, "a", { archiveId: "b" })).toBe(
+    "http://server:8080/?archive=b",
+  );
+  // A removed archive falls back to the default archive without carrying the job over.
+  expect(archivrUrl("http://server:8080", archives, "a", { archiveId: "gone", jobUid: "job" })).toBe(
+    "http://server:8080/?archive=a",
+  );
+  expect(archivrUrl("http://server:8080", archives, "a", { locator: "https://x.test/p?q=1" })).toBe(
+    "http://server:8080/?archive=a&capture=https%3A%2F%2Fx.test%2Fp%3Fq%3D1",
+  );
+  const job = { job_uid: "crawl", origin: "http://server:8080", archiveId: "b", status: "running", createdAt: 1, tabId: 4, crawl: true };
+  expect(ownedJob([job], "crawl", "http://server:8080", 4)).toBe(job);
+  expect(() => ownedJob([job], "crawl", "http://server:8080", 5)).toThrow();
+  expect(() => ownedJob([job], "crawl", "https://evil")).toThrow();
+});
 import { recoverPairing } from "../src/core";
 test("worker initialization recovers an interrupted mint before returning status", () => {
   expect(
@@ -306,6 +379,9 @@ test("captureRequestOptions forwards only supported capture options", () => {
     crawl_respect_robots: false,
     crawl_include_files: true,
     crawl_max_file_mib: 0,
+    crawl_external_mode: "prompt",
+    crawl_max_pages_per_external_host: 30,
+    crawl_classify_external: true,
     browser_session: { cookies: { session: "private" } },
     locator: "https://untrusted.example",
     unknown: true,
@@ -325,6 +401,9 @@ test("captureRequestOptions forwards only supported capture options", () => {
     crawl_respect_robots: false,
     crawl_include_files: true,
     crawl_max_file_mib: 0,
+    crawl_external_mode: "prompt",
+    crawl_max_pages_per_external_host: 30,
+    crawl_classify_external: true,
   });
 });
 
@@ -354,7 +433,16 @@ test("captureRequestOptions drops wrong types and out-of-range numbers", () => {
     crawl_respect_robots: "false",
     crawl_include_files: null,
     crawl_max_file_mib: -1,
+    crawl_external_mode: "ask",
+    crawl_max_pages_per_external_host: "30",
+    crawl_classify_external: "true",
   })).toEqual({});
+  for (const value of [-1, 1001, 2.5, NaN, Infinity, null, true]) {
+    expect(captureRequestOptions({ crawl_max_pages_per_external_host: value })).toEqual({});
+  }
+  for (const value of ["Prompt", "preapprove-all", "", 1, null, ["prompt"]]) {
+    expect(captureRequestOptions({ crawl_external_mode: value })).toEqual({});
+  }
   for (const value of [-1, 1048577, NaN, Infinity, null, true]) {
     expect(captureRequestOptions({
       crawl_max_depth: value,
@@ -385,6 +473,19 @@ test("captureRequestOptions preserves existing quality rules and crawl boundarie
     crawl_scope: "host",
   });
   expect(captureRequestOptions({ per_item_quality: null })).toEqual({});
+});
+
+test("captureRequestOptions forwards external crawl boundaries and every mode", () => {
+  for (const mode of ["off", "prompt", "preapprove_all"]) {
+    expect(captureRequestOptions({ crawl_external_mode: mode })).toEqual({ crawl_external_mode: mode });
+  }
+  expect(captureRequestOptions({
+    crawl_max_pages_per_external_host: 0,
+    crawl_classify_external: false,
+  })).toEqual({ crawl_max_pages_per_external_host: 0, crawl_classify_external: false });
+  expect(captureRequestOptions({ crawl_max_pages_per_external_host: 1000 })).toEqual({
+    crawl_max_pages_per_external_host: 1000,
+  });
 });
 
 test("validateBrowserSession rejects cross-origin url", () => {

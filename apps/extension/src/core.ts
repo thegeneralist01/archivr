@@ -179,19 +179,96 @@ export type Job = {
   tabId?: number;
   entry_uid?: string;
   error?: string;
+  /** Set once a server response shows this job is a crawl. */
+  crawl?: boolean;
+  crawlState?: string;
+  pendingReview?: number;
+  /** The single "waiting for review" notice for this job has been sent. */
+  reviewNotified?: boolean;
   [key: string]: unknown;
 };
+/** Crawl states in which a running crawl idles until the user acts in Archivr. */
+export const WAITING_CRAWL_STATES = ["awaiting_review", "paused_restart"] as const;
+export function isWaitingCrawlState(state: unknown) {
+  return (WAITING_CRAWL_STATES as readonly unknown[]).includes(state);
+}
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+/**
+ * Crawl progress from a capture-job response: the job detail's `crawl` view
+ * when present, otherwise `notes_json.crawl` (a JSON string on the wire).
+ */
+export function crawlProgress(
+  response: unknown,
+): { state?: string; pendingReview?: number } | null {
+  const body = record(response);
+  let notes: Record<string, unknown> | undefined;
+  if (typeof body?.notes_json === "string") {
+    try {
+      notes = record(record(JSON.parse(body.notes_json))?.crawl);
+    } catch {}
+  }
+  const view = record(body?.crawl);
+  if (!view && !notes) return null;
+  const state = typeof view?.state === "string" ? view.state : notes?.state;
+  const pending = record(view?.counts)?.pending_review ?? notes?.pending_review;
+  return {
+    state: typeof state === "string" ? state : undefined,
+    pendingReview:
+      typeof pending === "number" && Number.isInteger(pending) && pending >= 0
+        ? pending
+        : undefined,
+  };
+}
 export function updateJob(job: Job, response: any): Job {
+  const crawl = crawlProgress(response);
   return {
     ...job,
     status: typeof response.status === "string" ? response.status : job.status,
     entry_uid: response.entry_uid || job.entry_uid,
     error: response.error_text || response.error || undefined,
+    ...(crawl
+      ? { crawl: true, crawlState: crawl.state, pendingReview: crawl.pendingReview }
+      : {}),
     updatedAt: Date.now(),
   };
 }
 export function isPending(job: Job) {
   return ["pending", "running"].includes(job.status);
+}
+/** A running crawl parked until the user reviews links or resumes it in Archivr. */
+export function isWaiting(job: Job) {
+  return isPending(job) && isWaitingCrawlState(job.crawlState);
+}
+/**
+ * Background polling period in minutes: 0.5 while any job is actively
+ * running, 2 while every pending job is a crawl waiting for the user, and
+ * null (stop polling) when nothing is pending.
+ */
+export function jobPollMinutes(jobs: Job[]): number | null {
+  const pending = jobs.filter(isPending);
+  if (!pending.length) return null;
+  return pending.every(isWaiting) ? 2 : 0.5;
+}
+/** Archivr web URL for an archive, optionally prefilling a capture or opening a crawl job. */
+export function archivrUrl(
+  origin: string,
+  archives: { id: string }[],
+  defaultArchiveId: string,
+  target: { archiveId?: string; locator?: string; jobUid?: string } = {},
+) {
+  const url = new URL("/", origin);
+  const known =
+    target.archiveId !== undefined &&
+    archives.some((archive) => archive.id === target.archiveId);
+  url.searchParams.set("archive", known ? target.archiveId! : defaultArchiveId);
+  if (target.locator) url.searchParams.set("capture", target.locator);
+  // A job UID belongs to its own archive; never attach it to a fallback archive.
+  if (known && target.jobUid) url.searchParams.set("job", target.jobUid);
+  return url.href;
 }
 export function validateLocator(locator: unknown): string {
   if (typeof locator !== "string" || !locator.trim() || locator.length > 10000)
@@ -229,7 +306,8 @@ export function menuTarget(
         : undefined),
   );
 }
-export function jobArchive(
+/** The recorded job for this server (and sender tab, for content senders). */
+export function ownedJob(
   jobs: Job[],
   jobUid: string,
   origin: string,
@@ -243,7 +321,15 @@ export function jobArchive(
   );
   if (!job)
     throw new Error("This capture is not available for the connected server.");
-  return job.archiveId;
+  return job;
+}
+export function jobArchive(
+  jobs: Job[],
+  jobUid: string,
+  origin: string,
+  tabId?: number,
+) {
+  return ownedJob(jobs, jobUid, origin, tabId).archiveId;
 }
 export function recoverPairing<T extends { state: string; error?: string }>(
   pairing: T,
@@ -345,6 +431,7 @@ export function captureRequestOptions(options: unknown): Record<string, unknown>
     "crawl",
     "crawl_respect_robots",
     "crawl_include_files",
+    "crawl_classify_external",
   ]) {
     if (typeof values[key] === "boolean") payload[key] = values[key];
   }
@@ -359,6 +446,13 @@ export function captureRequestOptions(options: unknown): Record<string, unknown>
   }
   if (values.crawl_scope === "prefix" || values.crawl_scope === "host") {
     payload.crawl_scope = values.crawl_scope;
+  }
+  const perHost = values.crawl_max_pages_per_external_host;
+  if (typeof perHost === "number" && Number.isInteger(perHost) && perHost >= 0 && perHost <= 1000) {
+    payload.crawl_max_pages_per_external_host = perHost;
+  }
+  if (["off", "prompt", "preapprove_all"].includes(values.crawl_external_mode as string)) {
+    payload.crawl_external_mode = values.crawl_external_mode;
   }
   return payload;
 }

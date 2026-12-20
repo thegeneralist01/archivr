@@ -94,7 +94,7 @@ Two further restrictions apply:
 
 ## Tool catalogue
 
-There are 76 tools in total. 70 are registered by default and the 6 `credentials` tools are opt-in.
+There are 80 tools in total. 74 are registered by default and the 6 `credentials` tools are opt-in.
 
 Columns: **Role** is the minimum role for the tool to be shown. The server still enforces it. **Class** is `read`, `write` or `destructive`. `open-world` means the tool makes outbound requests to arbitrary URLs or to a configured LLM provider. Destructive tools require a literal `confirm: true` argument and refuse the call without it.
 
@@ -118,11 +118,11 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `download_artifact` | user | write | Stream an archived file into `ARCHIVR_MCP_DOWNLOAD_DIR` (no size limit). |
 | `export_entries` | user | write | Export up to 100 entries as an HTML or Markdown ZIP bundle saved into `ARCHIVR_MCP_DOWNLOAD_DIR`. |
 
-### Capture (18 tools, default on)
+### Capture (22 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
-| `capture_url` | user | write, open-world | Archive a URL (web pages, tweets, YouTube, Reddit, Instagram, TikTok and more), optionally crawling linked same-site pages and files as a site snapshot. Accepts an optional `note`. |
+| `capture_url` | user | write, open-world | Archive a URL (web pages, tweets, YouTube, Reddit, Instagram, TikTok and more), optionally crawling linked same-site pages and files as a site snapshot, with outside links off, held for review or pre-approved (`crawl_external_mode`). Accepts an optional `note`. |
 | `capture_text` | user | write | Archive text as a new entry with the given title (max 2 MiB). Accepts an optional `note`. |
 | `capture_file` | user | write | Upload a file from the directories in `ARCHIVR_MCP_UPLOAD_ROOTS` and archive it. Accepts an optional `note`. |
 | `probe_url` | user | read, open-world | Run yt-dlp against a URL to list the video qualities before capturing. |
@@ -132,6 +132,10 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `list_capture_jobs` | user | read | List capture jobs in an archive, newest first, optionally filtered by status. |
 | `get_capture_job` | user | read | Get one capture job: status, error, produced entries and per-item outcomes (items capped at 200). |
 | `cancel_capture_job` | user | write | Stop a pending or running crawl, keeping pages already archived. |
+| `get_crawl_tree` | user | read | Browse a crawl's discovered links one branch at a time: in-scope children, same-host pages outside the section, and outside hosts clustered with pending and suggested counts. |
+| `list_crawl_nodes` | user | read | List a crawl's links filtered by review state, host, scope, suggestion or text (the review queue), paged by cursor. |
+| `decide_crawl_links` | user | write, open-world | Approve, deny, pre-approve or undo outside links of a crawl (by link, host or branch, or all pending), or finish or resume it. |
+| `classify_crawl_links` | user | write, open-world | Ask the server's configured AI classifier to suggest which pending outside links to keep. Advisory only. |
 | `list_runs` | user | read | List capture runs (one per capture, including each playlist item), newest first. |
 | `get_summary` | user | read | Read the latest completed summary of an entry and the latest generation attempt. |
 | `summarize_entry` | user | write, open-world | Generate an LLM summary of an entry with a server-configured provider. |
@@ -187,7 +191,7 @@ The optional `note` field records the **purpose** of a capture — why something
 | `rename_role` | admin | write | Change a custom role's display name (built-in roles cannot be renamed). |
 | `delete_role` | owner | destructive | Permanently delete a custom role; holders are signed out and built-in roles are refused. |
 | `server_info` | admin | read | Read-only server view: `instance_settings`, `effective_config`, `ytdlp`, `cookie_rules`, `archive_info`. |
-| `update_instance_settings` | admin | write | Partially update instance settings. Some fields are inert (see Known limitations). |
+| `update_instance_settings` | admin | write | Partially update instance settings, including the crawl classifier provider, model and limits. Some fields are inert (see Known limitations). |
 | `update_ytdlp` | admin | write, open-world | Download and install the latest yt-dlp and deno on the server (can take minutes). |
 | `delete_cookie_rule` | admin | destructive | Permanently delete a download cookie rule by `rule_uid`. |
 | `blob_cleanup_scan` | admin | read | Dry run: count orphaned blobs, reclaimable bytes and pending remote deletions; optional `grace_seconds` (minimum 60, default 900) and `include_remote`. |
@@ -247,6 +251,14 @@ Wait limits:
 When a wait runs out, the tool returns `{"status": "running", "job_uid": ...}`. That is not an error. The job keeps running on the server. Check it with `get_capture_job` or `list_capture_jobs`. Cancelling the MCP request stops only the polling, not the job. Pass `wait: false` to get the job back without waiting.
 
 Crawls can run much longer than the default wait limit. Use `capture_url` with `crawl: true` and `wait: false`, then poll `get_capture_job` for `notes.crawl` progress. Use `cancel_capture_job` to request a stop; already archived pages are kept. Re-crawling creates a new site snapshot.
+
+### Crawls that follow outside links
+
+`capture_url` with `crawl: true` takes `crawl_external_mode`: `off` (default; links to other hosts and same-host pages outside the crawled section are not followed), `prompt` (they wait for review) or `preapprove_all` (they are followed automatically within every limit). `crawl_max_pages_per_external_host` caps pages per outside host (server default 30, `0` = only the global page limit). `crawl_classify_external: true` lets the server's configured AI classifier suggest which outside links to keep; it sends link URLs and nearby text to that provider and is refused when no classifier is configured.
+
+In `prompt` mode the server fetches nothing outside the scope until it is approved. When only outside links are left, the crawl parks: the job stays `running`, and any wait (`capture_url`, `get_capture_job` with `wait: true`) returns early, not as an error, with `{"status": "awaiting_review", "pending_review", "counts", "top_hosts", "root_entry_uid", "policy_version", "hint"}`. A crawl paused across a server restart returns `"status": "paused_restart"` instead; its browser session lived only in memory, so it needs `resume_without_session`, `finish` or a resupply from the web UI. Pages saved so far are already viewable.
+
+To review, browse with `get_crawl_tree` (per branch, outside hosts clustered) or list the queue with `list_crawl_nodes` (`review_state: "pending_review"`), then call `decide_crawl_links`. Approving a page (`mode: "site"`, the default) also follows same-host links along that branch for the remaining depth; `mode: "page"` fetches only that page. Every decision carries a policy version: pass `revisions.policy` from the view you decided on as `expected_policy_version`, or omit it to use the current one. A 409 `stale_policy_version` means decisions changed in the meantime; re-read and decide again. Each call gets a `client_command_id` (generated when omitted, returned in the result) so retrying the same call is safe, and returns a `command_id` for `undo`. Bulk host approvals stop at the host's page budget and leave the rest pending. `finish` completes the crawl with the pages saved so far. These tools are hidden in read-only mode, and a read-scope token gets 403. Only the crawl's creator or an admin can see or steer it.
 
 ## Uploads and downloads
 

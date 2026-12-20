@@ -164,3 +164,96 @@ export function crawlSummary(crawl) {
   if (crawl.skipped_too_large > 0) lines.push(`${crawl.skipped_too_large} files skipped for exceeding the size limit`)
   return { headline, text: lines.join('\n') || null, type: crawl.failed > 0 || crawl.robots === 'unavailable' ? 'warning' : 'success' }
 }
+
+// ── External links (docs/design/2026-12-20-external-crawl.md) ───────────────
+
+export const EXTERNAL_MODES = [
+  ['off', 'Off'],
+  ['prompt', 'Ask me'],
+  ['preapprove_all', 'Approve all (within limits)'],
+]
+
+export const EXTERNAL_MODE_HINTS = {
+  off: 'Links to other sites, or outside this section, are not followed.',
+  prompt: 'Outside links wait for your review in the crawl monitor.',
+  preapprove_all: 'Outside links are followed automatically, within every limit.',
+}
+
+export const CLASSIFIER_DISCLOSURE = 'Sends link URLs and nearby text to the configured AI provider.'
+
+export function isAwaitingReview(crawl) {
+  return crawl?.state === 'awaiting_review'
+}
+
+// ── Polling with backoff ─────────────────────────────────────────────────────
+// Network and server errors back off ×1.5 up to 15 s; 401/403/404 stop at once,
+// since retrying cannot fix them.
+
+export const POLL_BACKOFF_FACTOR = 1.5
+export const POLL_MAX_DELAY_MS = 15000
+
+export function isFatalPollError(err) {
+  return err?.status === 401 || err?.status === 403 || err?.status === 404
+}
+
+export function nextPollDelay(delay, baseMs) {
+  return Math.min(POLL_MAX_DELAY_MS, Math.round(Math.max(delay, baseMs) * POLL_BACKOFF_FACTOR))
+}
+
+// Runs `tick` after `baseMs`, then again after each settled run (never two at
+// once). `tick` resolves to false to stop, to a number to change the base
+// delay, or to anything else to keep it. onError(err, { fatal, delay }) reports
+// each failure; onRecover() the first success after one.
+export function createPoller({ tick, baseMs, onError = () => {}, onRecover = () => {}, immediate = false, timers = globalThis }) {
+  let timer = null
+  let stopped = false
+  let failing = false
+  let base = baseMs
+  let delay = baseMs
+
+  async function run() {
+    timer = null
+    if (stopped) return
+    try {
+      const next = await tick()
+      if (stopped) return
+      if (next === false) {
+        stopped = true
+        return
+      }
+      if (typeof next === 'number') base = next
+      delay = base
+      if (failing) {
+        failing = false
+        onRecover()
+      }
+    } catch (err) {
+      if (stopped) return
+      if (isFatalPollError(err)) {
+        stopped = true
+        onError(err, { fatal: true, delay })
+        return
+      }
+      delay = nextPollDelay(failing ? delay : base, base)
+      failing = true
+      onError(err, { fatal: false, delay })
+    }
+    if (!stopped) timer = timers.setTimeout(run, delay)
+  }
+
+  timer = timers.setTimeout(run, immediate ? 0 : baseMs)
+  return {
+    stop() {
+      stopped = true
+      if (timer != null) timers.clearTimeout(timer)
+      timer = null
+    },
+    // Run now instead of after the pending delay; a run in flight is left alone.
+    poke() {
+      if (stopped || timer == null) return
+      timers.clearTimeout(timer)
+      timer = timers.setTimeout(run, 0)
+    },
+    get stopped() { return stopped },
+  }
+}

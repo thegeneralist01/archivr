@@ -1,3 +1,4 @@
+pub(crate) mod crawl_store;
 pub mod placement;
 pub mod storage_admin;
 pub mod storage_ops;
@@ -232,6 +233,15 @@ pub struct InstanceSettings {
     pub crawl_include_files: bool,
     /// 0 = no limit.
     pub crawl_max_file_mib: u32,
+    /// Provider kind for crawl link suggestions (`summarizer::PROVIDER_KINDS`); `None` =
+    /// fall back to `ARCHIVR_CLASSIFIER_PROVIDER`, then off. See `crawl::classify`.
+    pub crawl_classifier_provider: Option<String>,
+    /// Classifier model override; `None` = `ARCHIVR_CLASSIFIER_MODEL`, then the title model.
+    pub crawl_classifier_model: Option<String>,
+    /// Output token limit (Anthropic only); `None` = `ARCHIVR_CLASSIFIER_MAX_TOKENS`, then built-in.
+    pub crawl_classifier_max_tokens: Option<u32>,
+    /// Per-request time limit; `None` = `ARCHIVR_CLASSIFIER_TIMEOUT_SECS`, then 30 s.
+    pub crawl_classifier_timeout_secs: Option<u32>,
 }
 
 impl InstanceSettings {
@@ -657,6 +667,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
     // pre-migration and CLI rows). The index follows the ALTER so legacy tables
     // have the column by the time it is created.
     let _ = conn.execute("ALTER TABLE capture_jobs ADD COLUMN created_by TEXT", []);
+    crawl_store::initialize_crawl_schema(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_capture_jobs_created_by ON capture_jobs(created_by);",
     )?;
@@ -882,6 +893,7 @@ pub(crate) fn commit_ingested_blob(
     publish: impl FnOnce(&Connection, &BlobRecord) -> Result<()>,
 ) -> Result<(i64, BlobRecord, bool)> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    crate::crawl::check_publication_fence(&tx)?;
     let existing = get_blob_by_sha256(&tx, &blob.sha256)?;
     let reused = existing.is_some();
     let canonical = existing.unwrap_or_else(|| blob.clone());
@@ -1232,6 +1244,18 @@ pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
             [],
         );
     }
+    // Crawl link classifier settings, all nullable = env / built-in fallback (idempotent migration)
+    for (column, kind) in [
+        ("crawl_classifier_provider", "TEXT"),
+        ("crawl_classifier_model", "TEXT"),
+        ("crawl_classifier_max_tokens", "INTEGER"),
+        ("crawl_classifier_timeout_secs", "INTEGER"),
+    ] {
+        let _ = conn.execute(
+            &format!("ALTER TABLE instance_settings ADD COLUMN {column} {kind}"),
+            [],
+        );
+    }
 
     // Backfill allocations for custom roles created before role_bit_allocations existed.
     // Roles deleted before this migration left no record here, so their bits cannot be
@@ -1497,7 +1521,9 @@ pub fn get_instance_settings(conn: &Connection) -> Result<InstanceSettings> {
                 COALESCE(crawl_max_pages, 100),
                 COALESCE(crawl_respect_robots, 1),
                 COALESCE(crawl_include_files, 1),
-                COALESCE(crawl_max_file_mib, 0)
+                COALESCE(crawl_max_file_mib, 0),
+                crawl_classifier_provider, crawl_classifier_model,
+                crawl_classifier_max_tokens, crawl_classifier_timeout_secs
          FROM instance_settings WHERE id = 1",
         [],
         |row| {
@@ -1526,6 +1552,14 @@ pub fn get_instance_settings(conn: &Connection) -> Result<InstanceSettings> {
                 crawl_respect_robots: row.get::<_, i64>(19)? != 0,
                 crawl_include_files: row.get::<_, i64>(20)? != 0,
                 crawl_max_file_mib: row.get::<_, i64>(21)? as u32,
+                crawl_classifier_provider: row.get(22)?,
+                crawl_classifier_model: row.get(23)?,
+                crawl_classifier_max_tokens: row
+                    .get::<_, Option<i64>>(24)?
+                    .and_then(|v| u32::try_from(v).ok()),
+                crawl_classifier_timeout_secs: row
+                    .get::<_, Option<i64>>(25)?
+                    .and_then(|v| u32::try_from(v).ok()),
             })
         },
     )
@@ -1556,7 +1590,11 @@ pub fn update_instance_settings(conn: &Connection, settings: &InstanceSettings) 
              crawl_max_pages = ?19,
              crawl_respect_robots = ?20,
              crawl_include_files = ?21,
-             crawl_max_file_mib = ?22
+             crawl_max_file_mib = ?22,
+             crawl_classifier_provider = ?23,
+             crawl_classifier_model = ?24,
+             crawl_classifier_max_tokens = ?25,
+             crawl_classifier_timeout_secs = ?26
          WHERE id = 1",
         params![
             settings.public_index_enabled as i64,
@@ -1581,6 +1619,10 @@ pub fn update_instance_settings(conn: &Connection, settings: &InstanceSettings) 
             settings.crawl_respect_robots as i64,
             settings.crawl_include_files as i64,
             settings.crawl_max_file_mib as i64,
+            settings.crawl_classifier_provider,
+            settings.crawl_classifier_model,
+            settings.crawl_classifier_max_tokens.map(i64::from),
+            settings.crawl_classifier_timeout_secs.map(i64::from),
         ],
     )?;
     Ok(())
@@ -2442,7 +2484,9 @@ pub fn fail_stalled_capture_jobs(conn: &Connection) -> Result<usize> {
     conn.execute(
         "UPDATE archive_run_items
          SET status = 'failed', error_text = 'interrupted by server restart'
-         WHERE status = 'in_progress'",
+         WHERE status = 'in_progress'
+           AND run_id NOT IN (SELECT r.id FROM archive_runs r
+                              JOIN crawl_sessions s ON s.run_uid = r.run_uid)",
         [],
     )?;
 
@@ -2456,7 +2500,8 @@ pub fn fail_stalled_capture_jobs(conn: &Connection) -> Result<usize> {
                  WHERE run_id = archive_runs.id AND status = 'failed'
              ),
              error_summary = 'interrupted by server restart'
-         WHERE status = 'in_progress'",
+         WHERE status = 'in_progress'
+           AND run_uid NOT IN (SELECT run_uid FROM crawl_sessions)",
         [now.clone()],
     )?;
 
@@ -2465,7 +2510,7 @@ pub fn fail_stalled_capture_jobs(conn: &Connection) -> Result<usize> {
         "UPDATE capture_jobs SET status = 'failed',
          error_text = 'interrupted by server restart',
          updated_at = ?1
-         WHERE status = 'running'",
+         WHERE status IN ('pending', 'running') AND crawl_state IS NULL",
         [now],
     )?;
 
@@ -3383,16 +3428,39 @@ pub fn get_blob_by_sha256(conn: &Connection, sha256: &str) -> Result<Option<Blob
     .map_err(anyhow::Error::from)
 }
 
-/// Returns `true` if any capture job in this archive is `pending` or `running`.
-/// Call before scanning or deleting orphans: the capture pipeline moves files into
-/// `raw/` before writing the DB rows, so a mid-capture scan can falsely flag live files.
-pub fn has_active_capture_jobs(conn: &Connection) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM capture_jobs WHERE status IN ('pending', 'running')",
-        [],
-        |row| row.get(0),
+/// Active publication work, not merely a job waiting for a human or an origin timer.
+/// Call again inside a deletion transaction to close the publication/GC race.
+pub fn has_active_capture_work(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM capture_jobs
+         WHERE (crawl_state IS NULL AND status IN ('pending','running'))
+            OR (crawl_state IS NOT NULL AND
+                (worker_lease_id IS NOT NULL OR crawl_state IN ('submitted','finalizing'))))
+         OR EXISTS(SELECT 1 FROM entry_summaries WHERE status IN ('pending','running')
+                   AND input_sha256=?1)",
+        [crate::summarizer::SUBTITLE_FETCH_PENDING_INPUT_SHA256],
+        |r| r.get(0),
+    )?)
+}
+
+/// Running crawl roots cannot be removed while workers or review commands reference them.
+pub fn crawl_root_is_active(conn: &Connection, entry_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM crawl_sessions s JOIN capture_jobs j ON j.job_uid=s.job_uid
+         WHERE s.root_entry_id=?1 AND j.crawl_state NOT IN ('completed','cancelled'))",
+        [entry_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Remove only a terminal crawl's graph; the archive run and job remain available.
+pub fn delete_finished_crawl_for_root(conn: &Connection, entry_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM crawl_sessions WHERE root_entry_id=?1 AND job_uid IN
+         (SELECT job_uid FROM capture_jobs WHERE crawl_state IN ('completed','cancelled'))",
+        [entry_id],
     )?;
-    Ok(n > 0)
+    Ok(())
 }
 
 /// Returns `true` while a summary-time subtitle fetch is in flight (a
@@ -6315,32 +6383,32 @@ mod tests {
     // ── Orphan blob cleanup ───────────────────────────────────────────────────────
 
     #[test]
-    fn has_active_capture_jobs_false_when_none() {
+    fn has_active_capture_work_false_when_none() {
         let conn = conn();
-        assert!(!has_active_capture_jobs(&conn).unwrap());
+        assert!(!has_active_capture_work(&conn).unwrap());
     }
 
     #[test]
-    fn has_active_capture_jobs_true_for_pending() {
+    fn has_active_capture_work_true_for_pending() {
         let conn = conn();
         create_capture_job(&conn, "test").unwrap();
-        assert!(has_active_capture_jobs(&conn).unwrap());
+        assert!(has_active_capture_work(&conn).unwrap());
     }
 
     #[test]
-    fn has_active_capture_jobs_true_for_running() {
+    fn has_active_capture_work_true_for_running() {
         let conn = conn();
         let uid = create_capture_job(&conn, "test").unwrap();
         update_capture_job_status(&conn, &uid, "running", None, None, None).unwrap();
-        assert!(has_active_capture_jobs(&conn).unwrap());
+        assert!(has_active_capture_work(&conn).unwrap());
     }
 
     #[test]
-    fn has_active_capture_jobs_false_for_completed() {
+    fn has_active_capture_work_false_for_completed() {
         let conn = conn();
         let uid = create_capture_job(&conn, "test").unwrap();
         update_capture_job_status(&conn, &uid, "completed", Some("run_x"), None, None).unwrap();
-        assert!(!has_active_capture_jobs(&conn).unwrap());
+        assert!(!has_active_capture_work(&conn).unwrap());
     }
 
     #[test]

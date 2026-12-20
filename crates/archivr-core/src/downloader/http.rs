@@ -3,6 +3,10 @@ use std::{collections::HashMap, io::Read, path::Path, time::Duration};
 
 use crate::downloader::cookies::cookies_to_header;
 use crate::hash::hash_file;
+use crate::net_guard::{
+    EgressPolicy, Fetched, HopAuthorizer, MAX_REDIRECTS, is_egress_blocked,
+    redirect::{guarded_client, send_guarded},
+};
 
 /// User agent for archivr's plain HTTP fetches (probes, file downloads, robots.txt).
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 archivr/0.1";
@@ -130,36 +134,118 @@ pub(crate) fn probe_page(url: &str, cookies: &HashMap<String, String>) -> Result
         }
         req.send().with_context(|| format!("failed to probe {url}"))
     };
-    let describe = |response: &reqwest::blocking::Response| {
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        PageProbe {
-            status: response.status().as_u16(),
-            final_url: response.url().to_string(),
-            kind: if content_type_is_html(&content_type) {
-                UrlKind::Html
-            } else {
-                UrlKind::File
-            },
-            content_length: response.content_length(),
-            content_type,
-        }
-    };
 
     if let Ok(head) = send(reqwest::Method::HEAD) {
-        let probe = describe(&head);
+        let probe = describe_probe(&head);
         if head.status().is_success() && !probe.content_type.is_empty() {
             return Ok(probe);
         }
     }
     // Dropping the GET response closes the connection without reading the body.
     let get = send(reqwest::Method::GET)?;
-    Ok(describe(&get))
+    Ok(describe_probe(&get))
+}
+
+fn describe_probe(response: &reqwest::blocking::Response) -> PageProbe {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    PageProbe {
+        status: response.status().as_u16(),
+        final_url: response.url().to_string(),
+        kind: if content_type_is_html(&content_type) {
+            UrlKind::Html
+        } else {
+            UrlKind::File
+        },
+        content_length: response.content_length(),
+        content_type,
+    }
+}
+
+/// [`probe_page`] for crawls: redirects are followed hop by hop under the
+/// crawl's [`HopAuthorizer`] (cookies re-resolved per hop) and every
+/// destination passes `egress`. A refused hop is `Ok(RedirectBlocked)` and its
+/// target is never requested; a start URL refused by `egress` is an `Err`
+/// wrapping [`crate::net_guard::EgressBlocked`].
+pub(crate) fn probe_page_guarded(
+    url: &reqwest::Url,
+    auth: &dyn HopAuthorizer,
+    egress: &EgressPolicy,
+) -> Result<Fetched<PageProbe>> {
+    let timeout = Duration::from_secs(30);
+    let started = std::time::Instant::now();
+    let client = guarded_client(egress, Some(timeout))?;
+    let send = |method| {
+        let remaining = timeout
+            .checked_sub(started.elapsed())
+            .context("probe deadline exceeded")?;
+        send_guarded(&client, method, url, auth, egress, MAX_REDIRECTS, remaining)
+    };
+    match send(reqwest::Method::HEAD) {
+        Ok(Fetched::Done(head)) => {
+            let probe = describe_probe(&head);
+            if head.status().is_success() && !probe.content_type.is_empty() {
+                return Ok(Fetched::Done(probe));
+            }
+        }
+        // GET would meet the same redirect.
+        Ok(Fetched::RedirectBlocked {
+            from,
+            target,
+            reason,
+        }) => {
+            return Ok(Fetched::RedirectBlocked {
+                from,
+                target,
+                reason,
+            });
+        }
+        Err(e) if is_egress_blocked(&e) => return Err(e),
+        Err(_) => {}
+    }
+    Ok(send(reqwest::Method::GET)?.map(|get| describe_probe(&get)))
+}
+
+/// [`download_capped`] for crawls, with the redirect and egress rules of
+/// [`probe_page_guarded`].
+pub(crate) fn download_capped_guarded(
+    url: &reqwest::Url,
+    store_path: &Path,
+    timestamp: &str,
+    auth: &dyn HopAuthorizer,
+    egress: &EgressPolicy,
+    max_bytes: Option<u64>,
+    timeout: Duration,
+) -> Result<Fetched<(String, String, Option<String>)>> {
+    let client = guarded_client(egress, Some(timeout))?;
+    match send_guarded(
+        &client,
+        reqwest::Method::GET,
+        url,
+        auth,
+        egress,
+        MAX_REDIRECTS,
+        timeout,
+    )? {
+        Fetched::Done(response) => {
+            download_response_capped(response, url.as_str(), store_path, timestamp, max_bytes)
+                .map(Fetched::Done)
+        }
+        Fetched::RedirectBlocked {
+            from,
+            target,
+            reason,
+        } => Ok(Fetched::RedirectBlocked {
+            from,
+            target,
+            reason,
+        }),
+    }
 }
 
 /// Downloads a crawled file with a total deadline and an optional size cap.
@@ -832,5 +918,67 @@ mod tests {
                 .len(),
             100
         );
+    }
+
+    #[test]
+    fn crawl_guarded_probe_blocks_cross_host_redirect() {
+        use crate::net_guard::{
+            BlockReason,
+            redirect::tests::{fixture, no_auth, ok, redirect_to, test_policy},
+        };
+        let target = fixture(|_| ok("text/html", "x"));
+        let target_url = format!("http://other.test:{}/page", target.addr.port());
+        let source = fixture(move |_| redirect_to(&target_url));
+        let url =
+            reqwest::Url::parse(&format!("http://seed.test:{}/a", source.addr.port())).unwrap();
+        let fetched = probe_page_guarded(&url, &no_auth(), &test_policy("other.test")).unwrap();
+        assert!(matches!(
+            fetched,
+            Fetched::RedirectBlocked {
+                reason: BlockReason::CrossHost,
+                ..
+            }
+        ));
+        // HEAD met the redirect; GET was not retried and the target saw nothing.
+        assert_eq!(source.seen.lock().unwrap().len(), 1);
+        assert!(target.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn crawl_guarded_probe_and_download_follow_same_origin() {
+        use crate::net_guard::redirect::tests::{fixture, no_auth, ok, redirect_to, test_policy};
+        let source = fixture(|line| {
+            if line.contains("/old") {
+                redirect_to("/new.pdf")
+            } else {
+                ok("application/pdf", "%PDF-1.7")
+            }
+        });
+        let url =
+            reqwest::Url::parse(&format!("http://seed.test:{}/old", source.addr.port())).unwrap();
+        let policy = test_policy("");
+        let Fetched::Done(probe) = probe_page_guarded(&url, &no_auth(), &policy).unwrap() else {
+            panic!("same-origin redirect blocked");
+        };
+        assert_eq!(
+            probe.final_url,
+            format!("http://seed.test:{}/new.pdf", source.addr.port())
+        );
+        assert_eq!(probe.kind, UrlKind::File);
+        let tmp = tempfile::tempdir().unwrap();
+        let Fetched::Done((_, ext, title)) = download_capped_guarded(
+            &url,
+            tmp.path(),
+            "g",
+            &no_auth(),
+            &policy,
+            Some(100),
+            Duration::from_secs(10),
+        )
+        .unwrap() else {
+            panic!("same-origin redirect blocked");
+        };
+        assert_eq!(ext, ".pdf");
+        assert_eq!(title.as_deref(), Some("new.pdf"));
     }
 }

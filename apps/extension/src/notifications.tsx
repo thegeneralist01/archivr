@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { send } from "./bridge";
+import { isWaitingCrawlState } from "./core";
 import type { CaptureCollectionsResponse } from "./messages";
 
 const NOTICE_TTLS: Record<Notice["type"], number> = {
@@ -21,6 +22,36 @@ export type Notice = {
   detail?: string;
 };
 export type NoticeInput = Omit<Notice, "id"> & { id?: string };
+const CAPTURING_MESSAGE = "Capturing… You can close this tab.";
+/**
+ * The capture-feedback notice for a crawl parked until the user acts in
+ * Archivr, or null while it is not waiting. It occupies the job's notice slot
+ * and its "Open in Archivr" action opens the crawl monitor.
+ */
+export function crawlWaitingNotice(
+  jobUid: string,
+  crawl: { state?: unknown; pending_review?: unknown } | null | undefined,
+  locator?: string,
+): NoticeInput | null {
+  if (!isWaitingCrawlState(crawl?.state)) return null;
+  const pending = crawl?.pending_review;
+  const count = typeof pending === "number" && Number.isInteger(pending) && pending >= 0 ? pending : null;
+  const review = crawl?.state === "awaiting_review";
+  return {
+    id: jobUid,
+    jobUid,
+    locator,
+    type: "info",
+    message: review
+      ? count === null
+        ? "Crawl waiting for review"
+        : `Crawl waiting for review · ${count} ${count === 1 ? "link" : "links"}`
+      : "Crawl paused",
+    detail: review
+      ? "Outside links wait for your approval. Approve, deny or finish the crawl in Archivr."
+      : "The server restarted during this crawl. Resume or finish it in Archivr.",
+  };
+}
 export function replaceNotice(current: Notice[], input: NoticeInput): Notice[] {
   const notice = { ...input, id: input.id || crypto.randomUUID() };
   return [...current.filter((item) => item.id !== notice.id), notice].slice(-5);
@@ -44,22 +75,39 @@ export function useCaptureNotifications(
 ) {
   const jobs = useRef(new Map<string, { jobUid: string; locator: string; batchId?: string | null }>());
   const batches = useRef(new Map<string, string[]>());
+  const waiting = useRef(new Set<string>());
   const settled = useRef<{ jobUid: string; locator: string } | undefined>(undefined);
+  const capturing = (job: { jobUid: string; locator: string }) =>
+    notify({
+      id: job.jobUid,
+      jobUid: job.jobUid,
+      locator: job.locator,
+      message: CAPTURING_MESSAGE,
+      type: "info",
+      persistent: true,
+    });
   return {
     onJobStarted(job: { id: string; jobUid: string; locator: string; batchId?: string | null }) {
       jobs.current.set(job.id, job);
-      notify({
-        id: job.jobUid,
-        jobUid: job.jobUid,
-        locator: job.locator,
-        message: "Capturing… You can close this tab.",
-        type: "info",
-        persistent: true,
-      });
+      capturing(job);
+    },
+    // Crawl progress arrives on every poll; the notice changes only when the
+    // crawl starts or stops waiting for the user, never per poll.
+    onJobProgress(id: string, crawl: { state?: unknown; pending_review?: unknown } | null) {
+      const job = jobs.current.get(id);
+      if (!job) return;
+      const notice = crawlWaitingNotice(job.jobUid, crawl, job.locator);
+      if (notice && !waiting.current.has(id)) {
+        waiting.current.add(id);
+        notify(notice);
+      } else if (!notice && waiting.current.delete(id)) {
+        capturing(job);
+      }
     },
     onJobSettled(id: string, result?: { status: string }) {
       const job = jobs.current.get(id);
       if (!job) return;
+      waiting.current.delete(id);
       settled.current = job;
       if (job.batchId && result?.status === "completed") {
         const completed = batches.current.get(job.batchId) || [];
@@ -80,7 +128,7 @@ export function useCaptureNotifications(
         locator && settled.current?.locator === locator
           ? settled.current
           : undefined;
-      const kind = type === "success" || type === "warning" ? type : "error";
+      const kind = type === "success" || type === "warning" || type === "info" ? type : "error";
       notify({
         id: job?.jobUid,
         jobUid: job?.jobUid,
@@ -93,7 +141,9 @@ export function useCaptureNotifications(
             ? "Archived in Archivr."
             : kind === "warning"
               ? "Archived with warnings"
-              : "Capture failed"),
+              : kind === "info"
+                ? message || "Capture update"
+                : "Capture failed"),
         detail: message || undefined,
       });
       settled.current = undefined;
