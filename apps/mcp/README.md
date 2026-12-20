@@ -106,7 +106,7 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `list_archives` | guest | read | List the archives mounted on the server (id and label). |
 | `capture_options` | user | read | Show capture defaults and which helpers are available (ad-blocker, cookie-banner and modal-closer settings, browser extensions). |
 | `list_entries` | user | read | List archived root entries as compact rows, newest first. |
-| `search_entries` | user | read | Search entries with free text and prefix filters (`source:`, `type:`, `url:`, `title:`, `after:`, `before:`, `tag:`). |
+| `search_entries` | user | read | Search entries with free text (titles, notes, summaries and archived contents: post and page text, transcripts) and prefix filters (`source:`, `type:`, `url:`, `title:`, `after:`, `before:`, `tag:`). Rows whose contents matched carry `matches` snippets. |
 | `get_entry` | user | read | Get one entry, including its purpose in `note` (null if absent); `include` adds tags, collections, summary, metadata or artifacts. |
 | `entry_storage` | user | read | Show per-artifact local/remote placement, pinning and availability, including offline-only content. |
 | `list_entry_children` | user | read | List a container entry's direct children (playlist videos, thread posts) in display order, paged. |

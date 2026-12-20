@@ -220,6 +220,122 @@ pub const BRIDGE_SCRIPT: &str = r#"(function () {
                 }
             } catch (ignore) {}
         });
+        if (!window.__archivrNested) {
+            var hlRanges = [], hlMarks = [], hlIndex = -1, hlStyle = null;
+            var hlApi = typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight === 'function';
+            function hlTotal() { return hlApi ? hlRanges.length : hlMarks.length; }
+            function hlClear() {
+                if (hlApi) {
+                    CSS.highlights['delete']('archivr-search');
+                    CSS.highlights['delete']('archivr-search-active');
+                }
+                for (var i = 0; i < hlMarks.length; i++) {
+                    var mark = hlMarks[i], owner = mark.parentNode;
+                    if (owner) {
+                        owner.replaceChild(document.createTextNode(mark.textContent), mark);
+                        owner.normalize();
+                    }
+                }
+                hlRanges = []; hlMarks = []; hlIndex = -1;
+            }
+            function hlFocus(index) {
+                var total = hlTotal();
+                if (!total) { return; }
+                hlIndex = ((index % total) + total) % total;
+                if (hlApi) {
+                    var range = hlRanges[hlIndex], active = new Highlight();
+                    active.add(range);
+                    CSS.highlights.set('archivr-search-active', active);
+                    var holder = range.startContainer.parentElement;
+                    if (holder && holder.scrollIntoView) { holder.scrollIntoView({ block: 'center' }); }
+                    var rect = range.getBoundingClientRect();
+                    if (rect.top < 0 || rect.bottom > window.innerHeight) {
+                        window.scrollBy(0, rect.top - window.innerHeight / 3);
+                    }
+                } else {
+                    for (var j = 0; j < hlMarks.length; j++) {
+                        if (j === hlIndex) { hlMarks[j].setAttribute('data-archivr-hl-active', ''); }
+                        else { hlMarks[j].removeAttribute('data-archivr-hl-active'); }
+                    }
+                    hlMarks[hlIndex].scrollIntoView({ block: 'center' });
+                }
+            }
+            function hlApply(terms) {
+                hlClear();
+                var parts = [];
+                for (var i = 0; i < terms.length && parts.length < 16; i++) {
+                    var term = typeof terms[i] === 'string' ? terms[i].replace(/\s+/g, ' ').replace(/^ | $/g, '') : '';
+                    if (term) { parts.push(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); }
+                }
+                if (!parts.length || !document.body) { return 0; }
+                parts.sort(function (a, b) { return b.length - a.length; });
+                var pattern = new RegExp(parts.join('|'), 'gi');
+                if (!hlStyle) {
+                    hlStyle = document.createElement('style');
+                    hlStyle.textContent = '::highlight(archivr-search){background-color:#ffe94d;color:#1a1a1a}'
+                        + '::highlight(archivr-search-active){background-color:#ff9f1c;color:#1a1a1a}'
+                        + 'mark[data-archivr-hl]{background:#ffe94d!important;color:#1a1a1a!important}'
+                        + 'mark[data-archivr-hl-active]{background:#ff9f1c!important}';
+                    (document.head || document.documentElement).appendChild(hlStyle);
+                }
+                var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+                var nodes = [], node;
+                while ((node = walker.nextNode())) {
+                    var holder = node.parentNode;
+                    if (!holder || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|TITLE)$/.test(holder.nodeName)) { continue; }
+                    pattern.lastIndex = 0;
+                    if (pattern.test(node.nodeValue) && holder.getClientRects().length) { nodes.push(node); }
+                }
+                var found = 0, highlight = hlApi ? new Highlight() : null;
+                for (var k = 0; k < nodes.length && found < 2000; k++) {
+                    var text = nodes[k], value = text.nodeValue, match, last = 0;
+                    var fragment = hlApi ? null : document.createDocumentFragment();
+                    pattern.lastIndex = 0;
+                    while (found < 2000 && (match = pattern.exec(value))) {
+                        found++;
+                        if (hlApi) {
+                            var range = document.createRange();
+                            range.setStart(text, match.index);
+                            range.setEnd(text, match.index + match[0].length);
+                            highlight.add(range);
+                            hlRanges.push(range);
+                        } else {
+                            fragment.appendChild(document.createTextNode(value.slice(last, match.index)));
+                            var mark = document.createElement('mark');
+                            mark.setAttribute('data-archivr-hl', '');
+                            mark.textContent = match[0];
+                            fragment.appendChild(mark);
+                            hlMarks.push(mark);
+                        }
+                        last = match.index + match[0].length;
+                    }
+                    if (!hlApi) {
+                        fragment.appendChild(document.createTextNode(value.slice(last)));
+                        text.parentNode.replaceChild(fragment, text);
+                    }
+                }
+                if (hlApi && found) { CSS.highlights.set('archivr-search', highlight); }
+                return found;
+            }
+            window.addEventListener('message', function (event) {
+                try {
+                    if (window.parent === window || event.source !== window.parent) { return; }
+                    var data = event.data;
+                    if (!data) { return; }
+                    if (data.type === 'archivr:highlight') {
+                        var terms = Object.prototype.toString.call(data.terms) === '[object Array]' ? data.terms : [];
+                        var run = function () {
+                            if (hlApply(terms)) { hlFocus(0); }
+                            window.parent.postMessage({ type: 'archivr:highlight-result', count: hlTotal(), index: hlIndex }, '*');
+                        };
+                        if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', run); } else { run(); }
+                    } else if (data.type === 'archivr:highlight-step') {
+                        hlFocus(hlIndex + (data.delta < 0 ? -1 : 1));
+                        window.parent.postMessage({ type: 'archivr:highlight-result', count: hlTotal(), index: hlIndex }, '*');
+                    }
+                } catch (ignore) {}
+            });
+        }
         window.addEventListener('load', function () {
             try {
                 if (window.parent !== window) {

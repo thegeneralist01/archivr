@@ -7,6 +7,7 @@ import {
   trackMetaDetail,
   transcriptPlainText,
 } from '../transcripts'
+import { MatchNav, useRangeHighlight } from './Highlight'
 
 const LANGUAGE_OPTIONS = [
   { value: '', label: 'Auto-detect language' },
@@ -46,6 +47,11 @@ export default function TranscriptView({
   const [copied, setCopied] = useState(false)
   const [language, setLanguage] = useState('')
   const copyTimerRef = useRef(null)
+  const rootRef = useRef(null)
+  const filterTerms = useMemo(() => [filter.trim()], [filter])
+  // Search terms plus the local filter, painted over the cues. In the rail the
+  // cue list scrolls on its own; the rail itself must not jump to the transcript.
+  const matches = useRangeHighlight(rootRef, { extraTerms: filterTerms, contained: compact })
 
   const activeTrack = tracks[selectedIdx] ?? tracks[0] ?? null
   const activeArtifactIdx = activeTrack?.artifact_index
@@ -136,9 +142,13 @@ export default function TranscriptView({
     : (activeEngineInfo?.label || 'local engine')
 
   return (
-    <div className={`transcript-view${compact ? ' transcript-view--compact' : ''}`}>
+    <div
+      ref={rootRef}
+      className={`transcript-view${compact ? ' transcript-view--compact' : ''}`}
+      data-highlight-skip=""
+    >
       {tracks.length > 0 && activeTrack && (
-        <div className="transcript-header">
+        <div className="transcript-header" data-highlight-skip="">
           <div className="transcript-track-bar">
             {tracks.length > 1 ? (
               <select
@@ -159,6 +169,7 @@ export default function TranscriptView({
               </span>
             )}
             <div className="transcript-actions">
+              <MatchNav count={matches.count} index={matches.index} onStep={matches.step} />
               <button
                 type="button"
                 className="transcript-action-btn"
@@ -187,7 +198,7 @@ export default function TranscriptView({
       )}
 
       {tracks.length > 0 && cues.length > 8 && (
-        <div className="transcript-filter-wrap">
+        <div className="transcript-filter-wrap" data-highlight-skip="">
           <input
             type="search"
             className="transcript-filter"

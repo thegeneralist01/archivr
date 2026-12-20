@@ -26,6 +26,8 @@ import { useTheme } from './useTheme'
 import { displayPath, copyText, entryOpenKind, valueText } from './utils'
 import { entryMenuItems, entryLink } from './entryMenu'
 import ToastStack from './components/ToastStack'
+import { HighlightTermsContext } from './components/Highlight'
+import { searchTerms } from './highlight'
 import { parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
 
 export const AuthContext = createContext(null);
@@ -189,6 +191,7 @@ export default function App() {
   const [view, setView] = useState(() => parseLocation().view)
   const [settingsTab, setSettingsTab] = useState(() => parseLocation().settingsTab)
   const [searchQuery, setSearchQuery] = useState(() => parseLocation().q)
+  const highlightTerms = useMemo(() => searchTerms(searchQuery), [searchQuery])
   const [resultCount, setResultCount] = useState('')
   const [searchBusy, setSearchBusy] = useState(false)
   const [runs, setRuns] = useState([])
@@ -1372,7 +1375,7 @@ export default function App() {
 
   return (
     <AuthContext.Provider value={{ currentUser, setCurrentUser }}>
-      <>
+      <HighlightTermsContext.Provider value={highlightTerms}>
         <Topbar
           archives={archives}
           archiveId={archiveId}
@@ -1407,7 +1410,7 @@ export default function App() {
                     type="search"
                     aria-label="Search archive"
                     aria-busy={searchBusy}
-                    placeholder="Search titles, URLs, types, tags…"
+                    placeholder="Search titles, contents, transcripts, summaries…"
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
                   />
@@ -1592,7 +1595,7 @@ export default function App() {
         />}
         {helpOpen && <ShortcutHelp signedIn={!!currentUser} onClose={() => setHelpOpen(false)} />}
         <ToastStack toasts={toasts} onDismiss={handleDismissToast} onIgnoreUblock={handleIgnoreUblock} />
-      </>
+      </HighlightTermsContext.Provider>
     </AuthContext.Provider>
   )
 }

@@ -1,17 +1,30 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { fetchEntryDetail } from '../api'
 import PreviewPanel from './PreviewPanel'
+import { HighlightTermsContext } from './Highlight'
+import { searchTerms } from '../highlight'
 
 // Standalone full-page preview — rendered when the URL is /preview/:archiveId/:entryUid.
 // Auth uses the existing session cookie; no login flow needed here since the
 // main app will have set one.
-export default function PreviewPage({ archiveId, entryUid }) {
+export default function PreviewPage(props) {
+  // "Open in new tab" from a search carries the query, so matches stay highlighted.
+  const terms = useMemo(() => searchTerms(new URLSearchParams(window.location.search).get('q') || ''), [])
+  return (
+    <HighlightTermsContext.Provider value={terms}>
+      <PreviewPageContent {...props} />
+    </HighlightTermsContext.Provider>
+  )
+}
+
+function PreviewPageContent({ archiveId, entryUid }) {
   const [detail, setDetail] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   // Set to true by ArticleRenderer when the entry turns out to be an X article,
   // triggering the X dark palette on the page shell.
   const [xArticle, setXArticle] = useState(false)
+  const [matchNavSlot, setMatchNavSlot] = useState(null)
 
   // When displaying an X article, make the document scroll (not an inner div)
   // and apply color-scheme:dark so native scrollbars match the dark palette.
@@ -79,6 +92,7 @@ export default function PreviewPage({ archiveId, entryUid }) {
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
         }}>{title}</span>
+        <span className="preview-modal-matches" ref={setMatchNavSlot} />
         {originalUrl && (
           <a
             href={originalUrl}
@@ -111,6 +125,7 @@ export default function PreviewPage({ archiveId, entryUid }) {
             fullPage
             onXArticle={setXArticle}
             onDetailRefresh={loadDetail}
+            matchNavSlot={matchNavSlot}
           />
         )}
       </div>

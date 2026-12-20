@@ -7,9 +7,11 @@ import {
   EntryDetailSchema,
   EntryNoteResponseSchema,
   EntrySummaryListSchema,
+  SearchHitListSchema,
   TagListSchema,
   type EntryDetail,
   type EntrySummary,
+  type SearchHit,
 } from "../client/schemas";
 import { entryNoteInput } from "../lib/note";
 import { jsonResult, pageResult, paginate, paginationInput } from "../lib/output";
@@ -46,8 +48,17 @@ function compactEntry(entry: EntrySummary): Record<string, unknown> {
   };
 }
 
-function entryPage(entries: readonly EntrySummary[], page: { limit: number; offset: number }, extra: Record<string, unknown> = {}) {
-  const result = paginate(entries.map(compactEntry), page);
+function entryPage(
+  entries: readonly SearchHit[],
+  page: { limit: number; offset: number },
+  extra: Record<string, unknown> = {},
+) {
+  const result = paginate(
+    entries.map(entry =>
+      entry.matches?.length ? { ...compactEntry(entry), matches: entry.matches } : compactEntry(entry),
+    ),
+    page,
+  );
   return pageResult(result, { ...extra, note: ARCHIVED_DATA_NOTE });
 }
 
@@ -85,8 +96,11 @@ export const searchEntries = defineTool({
     "source:<kind> (e.g. source:youtube), type:<entity kind>, url:<substring>, title:<substring>, after:<date>, before:<date> (YYYY-MM-DD), " +
     "tag:</full/tag/path> (the server needs the leading slash, e.g. tag:/dev/rust). Values cannot contain spaces. " +
     "Any other word containing a colon is rejected as an unknown prefix (so search URLs with url:example.com, not https://...). " +
-    "Remaining words are matched as free text. The `tag` argument is an alternative to tag:<path> in `q` (searching by tag also finds child entries). " +
-    "Returns compact rows, paged with limit/offset.",
+    "Remaining words are matched as free text: every word (or \"double quoted\" phrase) must occur, case-insensitively, in the title, URL, note, " +
+    "latest summary or archived contents (post and thread text, page text, pasted text, subtitles and transcripts, including a playlist's or crawl's children). " +
+    "The `tag` argument is an alternative to tag:<path> in `q` (searching by tag also finds child entries). " +
+    "Returns compact rows, paged with limit/offset; a row whose contents matched carries `matches`: field (content, transcript, summary, note), " +
+    "a snippet around the first match, the occurrence count, and child_entry_uid/child_title when the match is in a child entry.",
   toolset: "core",
   minRole: "user",
   annotations: READ,
@@ -102,7 +116,7 @@ export const searchEntries = defineTool({
     const entries = await ctx.client.request("GET", `/api/archives/${seg(archive)}/entries/search`, {
       // The server matches tag filters on the full path ("/dev/rust") and silently finds nothing without the slash.
       query: { q: args.q, tag: args.tag === undefined ? undefined : `/${args.tag.replace(/^\/+/, "")}`, collection: args.collection },
-      schema: EntrySummaryListSchema,
+      schema: SearchHitListSchema,
     });
     return entryPage(entries, args);
   },

@@ -1,6 +1,31 @@
 import { useState, useRef, useEffect } from 'react';
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg } from '../utils';
 import { fetchEntryChildren, reorderEntryChildren } from '../api';
+import { Highlight } from './Highlight';
+import { matchFieldLabel } from '../highlight';
+
+// Where the search matched inside the entry: field, count and a snippet.
+function EntryMatches({ entry }) {
+  return (
+    <div className="entry-matches">
+      {entry.matches.map((match, i) => (
+        <div className="entry-match" key={`${match.field}:${match.child_entry_uid ?? ''}:${i}`}>
+          <span className="entry-match__field">
+            {matchFieldLabel(match, entry.entity_kind)}
+            {match.count > 1 ? ` · ${match.count >= 999 ? '999+' : match.count}` : ''}
+            {match.child_title ? <span className="entry-match__child"> in {match.child_title}</span> : null}
+          </span>
+          <span className="entry-match__text"><Highlight text={match.snippet} /></span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// With match snippets below it, the title row needs its own line box.
+function TitleLine({ wrap, children }) {
+  return wrap ? <div className="entry-title-line">{children}</div> : children;
+}
 
 function ChildRow({
   entry, index, onRowClick, onRowContextMenu, selectedUids,
@@ -75,7 +100,7 @@ function ChildRow({
         <span className="source-icon">
           <span dangerouslySetInnerHTML={{ __html: sourceIconSvg(entry.source_kind) }} />
         </span>
-        <span className="entry-title">{label}</span>
+        <span className="entry-title"><Highlight text={label} /></span>
       </div>
       <div className="col-type">
         <span className="type-pill">{valueText(entry.entity_kind)}</span>
@@ -252,22 +277,25 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
           />
         </div>
         <div className="col-added">{formatTimestamp(entry.archived_at)}</div>
-        <div className="col-title">
-          {hasChildren && (
-            <button
-              type="button"
-              className={`entry-expand-btn${expanded ? ' is-expanded' : ''}`}
-              aria-label={expanded ? 'Collapse children' : `Expand ${entry.child_count} items`}
-              aria-expanded={expanded}
-              onClick={handleExpandClick}
-              onKeyDown={e => e.stopPropagation()}
-            />
-          )}
-          <span className="source-icon">{icon}</span>
-          <span className="entry-title">{valueText(entry.title) || valueText(entry.entry_uid)}</span>
-          {hasChildren && (
-            <span className="child-count-badge" aria-hidden="true">{entry.child_count}</span>
-          )}
+        <div className={`col-title${entry.matches?.length > 0 ? ' has-matches' : ''}`}>
+          <TitleLine wrap={entry.matches?.length > 0}>
+            {hasChildren && (
+              <button
+                type="button"
+                className={`entry-expand-btn${expanded ? ' is-expanded' : ''}`}
+                aria-label={expanded ? 'Collapse children' : `Expand ${entry.child_count} items`}
+                aria-expanded={expanded}
+                onClick={handleExpandClick}
+                onKeyDown={e => e.stopPropagation()}
+              />
+            )}
+            <span className="source-icon">{icon}</span>
+            <span className="entry-title"><Highlight text={valueText(entry.title) || valueText(entry.entry_uid)} /></span>
+            {hasChildren && (
+              <span className="child-count-badge" aria-hidden="true">{entry.child_count}</span>
+            )}
+          </TitleLine>
+          {entry.matches?.length > 0 && <EntryMatches entry={entry} />}
         </div>
         <div className="col-type">
           <span className="type-pill">{valueText(entry.entity_kind)}</span>
@@ -280,7 +308,7 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
             </span>
           )}
         </div>
-        <div className="url-cell col-url">{valueText(entry.original_url)}</div>
+        <div className="url-cell col-url"><Highlight text={valueText(entry.original_url)} /></div>
       </div>
       {expanded && (
         <>

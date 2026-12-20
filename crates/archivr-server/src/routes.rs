@@ -621,7 +621,7 @@ async fn search_entries_handler(
     auth: AuthUser,
     Path(archive_id): Path<String>,
     Query(params): Query<EntrySearchParams>,
-) -> Result<Json<Vec<archive::EntrySummary>>, ApiError> {
+) -> Result<Json<Vec<archivr_core::search_index::SearchHit>>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     let coll = match params.collection.as_deref() {
@@ -641,7 +641,12 @@ async fn search_entries_handler(
     }
     search_query.caller_bits = auth_to_caller_bits(&auth);
     search_query.collection_id = Some(coll.id);
-    Ok(Json(archive::search_entries(&conn, &search_query)?))
+    let entries = archive::search_entries(&conn, &search_query)?;
+    Ok(Json(archivr_core::search_index::with_matches(
+        &conn,
+        entries,
+        search_query.q.as_deref(),
+    )?))
 }
 
 async fn entry_detail(
@@ -12364,6 +12369,62 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn search_returns_content_matches_beside_the_entry_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("store");
+        let paths =
+            archivr_core::archive::initialize_archive(dir.path(), &store_path, "test", false)
+                .unwrap();
+        let auth_path = dir.path().join("auth.sqlite");
+        {
+            let conn = archivr_core::database::open_auth_db(&auth_path).unwrap();
+            archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
+        }
+        let registry = ServerRegistry {
+            archives: vec![MountedArchive {
+                id: "test".to_string(),
+                label: "Test".to_string(),
+                archive_path: paths.archive_path.clone(),
+            }],
+            bind: None,
+            auth_db_path: None,
+        };
+        let session = make_test_session(&auth_path);
+        let entry = make_entry_with_artifact(&paths.archive_path, &store_path);
+        {
+            let conn = database::open_or_initialize(&paths.archive_path).unwrap();
+            let reader = archivr_core::blob_reader::LocalBlobReader::new(&store_path);
+            let indexed = archivr_core::search_index::index_pending(
+                &conn,
+                &reader,
+                10,
+                &mut std::collections::HashSet::new(),
+            )
+            .unwrap();
+            assert_eq!(indexed, 1);
+        }
+        let resp = app(registry, auth_path)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries/search?q=PUB")
+                    .header("cookie", &session)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body.as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(body[0]["entry_uid"], entry.entry_uid.as_str());
+        assert_eq!(body[0]["title"], "Artifact Test");
+        assert_eq!(
+            body[0]["matches"],
+            serde_json::json!([{ "field": "content", "snippet": "pub", "count": 1 }])
+        );
     }
 
     #[tokio::test]

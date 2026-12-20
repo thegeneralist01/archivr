@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import VideoPreview from './VideoPreview';
 import IframePreview from './IframePreview';
 import ImagePreview from './ImagePreview';
@@ -7,6 +8,7 @@ import TextPreview from './TextPreview';
 import SitePreview from './SitePreview';
 import TranscriptView from './TranscriptView';
 import StorageOfflineNotice, { useMediaStorageError } from './StorageOfflineNotice';
+import { MatchNav, useRangeHighlight } from './Highlight';
 import { trackDisplayLabel } from '../transcripts';
 import { useEntryTranscription } from '../useEntryTranscription';
 
@@ -37,7 +39,24 @@ function InlineAudio({ audioRef, src, onTimeUpdate }) {
   );
 }
 
-export default function PreviewPanel({
+// Search matches in the rendered preview (tweets, text) are painted here; the
+// MatchNav goes into the caller's header (`matchNavSlot`). Archived pages and
+// transcripts mark themselves data-highlight-skip and handle their own matches.
+export default function PreviewPanel({ matchNavSlot = null, ...props }) {
+  const scopeRef = useRef(null);
+  const matches = useRangeHighlight(scopeRef);
+  return (
+    <div ref={scopeRef} className="preview-highlight-scope">
+      <PreviewContent {...props} />
+      {matchNavSlot && createPortal(
+        <MatchNav count={matches.count} index={matches.index} onStep={matches.step} />,
+        matchNavSlot,
+      )}
+    </div>
+  );
+}
+
+function PreviewContent({
   archiveId,
   entry,
   detail,

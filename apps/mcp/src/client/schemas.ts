@@ -70,6 +70,18 @@ export const EntrySummarySchema = looseObject({
 });
 export const EntrySummaryListSchema = z.array(EntrySummarySchema);
 
+/** Where a search matched inside an entry's contents (search results only). */
+export const SearchMatchSchema = looseObject({
+  field: z.string(),
+  snippet: z.string(),
+  count: z.number(),
+  child_entry_uid: z.string().optional(),
+  child_title: nullableString.optional(),
+});
+export const SearchHitListSchema = z.array(
+  EntrySummarySchema.extend({ matches: z.array(SearchMatchSchema).optional() }),
+);
+
 export const EntryArtifactSummarySchema = looseObject({
   artifact_role: z.string(),
   storage_area: z.string(),
@@ -670,6 +682,7 @@ export const ApiErrorBodySchema = looseObject({ error: z.string() });
 
 export type MountedArchive = z.infer<typeof MountedArchiveSchema>;
 export type EntrySummary = z.infer<typeof EntrySummarySchema>;
+export type SearchHit = z.infer<typeof SearchHitListSchema>[number];
 export type EntryDetail = z.infer<typeof EntryDetailSchema>;
 export type EntrySummaryRecord = z.infer<typeof EntrySummaryRecordSchema>;
 export type SubtitleTrackInfo = z.infer<typeof SubtitleTrackInfoSchema>;

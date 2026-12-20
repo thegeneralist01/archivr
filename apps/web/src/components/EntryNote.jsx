@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { updateEntryNote } from '../api'
+import { Highlight } from './Highlight.jsx'
 
 export function EntryNoteForm({ archiveId, entryUid, draft, onDraftChange, onSaved, onCancel, busy, onBusy, error, onError, errorId }) {
   async function handleSubmit(event) {
@@ -60,7 +61,7 @@ export default function EntryNote({ archiveId, entryUid, note, canEdit }) {
           busy={busy} onBusy={setBusy} error={error} onError={setError} errorId={errorId} />
       ) : (
         <>
-          {storedNote && <p className="rail-note-text">{storedNote}</p>}
+          {storedNote && <p className="rail-note-text"><Highlight text={storedNote} /></p>}
           {canEdit && <button type="button" className="rail-summary-edit-btn" onClick={() => {
             setDraft(storedNote ?? '')
             setError('')

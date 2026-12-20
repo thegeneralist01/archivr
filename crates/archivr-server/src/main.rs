@@ -21,6 +21,71 @@ use anyhow::{Context, Result};
 use std::{net::SocketAddr, path::PathBuf};
 
 const DEFAULT_BIND: &str = "127.0.0.1:8080";
+/// Entries indexed per blocking batch; the loop continues at once while batches fill.
+const CONTENT_INDEX_BATCH: usize = 25;
+/// Idle interval between checks for new or changed entries.
+const CONTENT_INDEX_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Keeps one archive's content search index current: the first passes backfill
+/// existing entries, later ones pick up captures, fetched subtitles and
+/// transcripts (anything that changes an entry's artifacts).
+fn spawn_content_indexer(
+    archive_id: String,
+    archive_path: PathBuf,
+    reader: archivr_storage::resolver::StorageBlobReader,
+) {
+    let reader = std::sync::Arc::new(reader);
+    tokio::spawn(async move {
+        let mut failed = std::collections::HashSet::new();
+        let mut backfilled = 0usize;
+        let mut backfilling = true;
+        loop {
+            let path = archive_path.clone();
+            let batch_reader = reader.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                let result = archivr_core::database::open_existing(&path).and_then(|conn| {
+                    archivr_core::search_index::index_pending(
+                        &conn,
+                        batch_reader.as_ref(),
+                        CONTENT_INDEX_BATCH,
+                        &mut failed,
+                    )
+                });
+                (result, failed)
+            })
+            .await;
+            let indexed = match outcome {
+                Ok((result, returned)) => {
+                    failed = returned;
+                    result.unwrap_or_else(|e| {
+                        eprintln!("warn: content index pass failed for '{archive_id}': {e:#}");
+                        0
+                    })
+                }
+                Err(e) => {
+                    eprintln!("warn: content indexer task failed for '{archive_id}': {e}");
+                    return;
+                }
+            };
+            if backfilling {
+                backfilled += indexed;
+            }
+            if indexed == CONTENT_INDEX_BATCH {
+                continue;
+            }
+            if backfilling {
+                backfilling = false;
+                if backfilled > 0 {
+                    eprintln!(
+                        "info: indexed contents of {backfilled} entr{} for search in '{archive_id}'",
+                        if backfilled == 1 { "y" } else { "ies" }
+                    );
+                }
+            }
+            tokio::time::sleep(CONTENT_INDEX_INTERVAL).await;
+        }
+    });
+}
 
 /// Prune abandoned staged-upload UUID dirs under `uploads_dir` whose content
 /// is older than `cutoff`.
@@ -193,6 +258,12 @@ async fn main() -> Result<()> {
             archivr_storage::coordinator::Coordinator::new(storage.source(&archive.id));
         storage.set_coordinator(&archive.id, coordinator.clone());
         coordinator.start();
+    }
+
+    for archive in &registry.archives {
+        let reader =
+            archivr_storage::resolver::StorageBlobReader::new(storage.manager(&archive.id)?)?;
+        spawn_content_indexer(archive.id.clone(), archive.archive_path.clone(), reader);
     }
 
     // Spawn maintenance task: session cleanup + staged-upload pruning, every 24 h.
