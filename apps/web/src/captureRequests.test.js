@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { capturePersistenceKey, seedCaptureItems, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest, tweetStatusId, applyTweetMode } from './captureRequests'
+import { capturePersistenceKey, seedCaptureItems, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest, tweetStatusId, tweetStatusMode, applyTweetMode } from './captureRequests'
 
 describe('capture request drafts', () => {
   test('separate requests never persist over the ordinary capture draft', () => {
@@ -125,6 +125,19 @@ describe('tweet locator detection and mode mapping', () => {
     ]) {
       expect(tweetStatusId(input)).toBeNull()
     }
+  })
+
+  test('tweetStatusMode detects post, thread and trace modes from locators', () => {
+    expect(tweetStatusMode('https://x.com/user/status/42?s=46')).toBe('post')
+    expect(tweetStatusMode('x:42')).toBe('post')
+    expect(tweetStatusMode('x:tweet:42')).toBe('post')
+    expect(tweetStatusMode('x:thread:42')).toBe('thread')
+    expect(tweetStatusMode('twitter:thread:42')).toBe('thread')
+    expect(tweetStatusMode('x:trace:42')).toBe('trace')
+    expect(tweetStatusMode('x:42:trace')).toBe('trace')
+    expect(tweetStatusMode('twitter:thread:42:trace')).toBe('trace')
+    expect(tweetStatusMode('x:media:42')).toBeNull()
+    expect(tweetStatusMode('https://example.com/post')).toBeNull()
   })
 
   test('applyTweetMode formats tweet locators for post, thread and trace and leaves non-tweets untouched', () => {

@@ -80,7 +80,7 @@ async function fixture(
             if (message.type === "CAPTURE_CONTEXT")
               return { ok: true, data: { archiveId: "archive" } };
             if (message.type === "API") {
-              if (message.method === "submitTextCapture")
+              if (message.method === "submitTextCapture" || message.method === "submitCapture")
                 return {
                   ok: true,
                   data: {
@@ -556,6 +556,81 @@ try {
         failures.push("in-page-mixed-origins: same-host cookies were omitted");
     },
   );
+  await fixture(
+    "in-page-tweet-modes",
+    "/fixture",
+    { config },
+    900,
+    700,
+    async (page) => {
+      await page.addScriptTag({ url: origin + "/content.js" });
+      await page.evaluate(() =>
+        (window as any).__listeners[0](
+          {
+            type: "SHOW_CAPTURE",
+            requestKey: "tweet-url",
+            items: [{ locator: "https://x.com/Seoirse_/status/2134585125971091751" }],
+          },
+          {},
+          () => {},
+        ),
+      );
+      await page.waitForSelector("archivr-capture .capture-tweet-modes");
+      const modeRows = page.locator("archivr-capture .capture-tweet-mode-row input[type=checkbox]");
+      if ((await modeRows.count()) !== 2)
+        failures.push("in-page-tweet-modes: expected Thread and Trace checkboxes");
+      if (await modeRows.nth(0).isChecked() || await modeRows.nth(1).isChecked())
+        failures.push("in-page-tweet-modes: a plain URL unexpectedly selected a mode");
+      await modeRows.nth(1).check();
+      if (!(await modeRows.nth(0).isChecked()) || !(await modeRows.nth(0).isDisabled()))
+        failures.push("in-page-tweet-modes: Trace did not include Thread");
+
+      async function expectSubmission(locator: string, count: number) {
+        await page.locator("archivr-capture .capture-submit").click();
+        await page.waitForFunction(
+          (expected: number) => (window as any).__requests.filter((r: any) => r.method === "submitCapture").length === expected,
+          count,
+        );
+        const actual = await page.evaluate(() =>
+          (window as any).__requests.filter((r: any) => r.method === "submitCapture").at(-1)?.args[1],
+        );
+        if (actual !== locator)
+          failures.push(`in-page-tweet-modes: expected ${locator}, submitted ${actual}`);
+      }
+      await expectSubmission("x:trace:2134585125971091751", 1);
+
+      async function openSeed(locator: string, requestKey: string) {
+        await page.evaluate(({ locator, requestKey }: { locator: string; requestKey: string }) =>
+          (window as any).__listeners[0](
+            { type: "SHOW_CAPTURE", requestKey, items: [{ locator }] },
+            {},
+            () => {},
+          ), { locator, requestKey });
+        await page.waitForSelector("archivr-capture .capture-dialog[open]");
+      }
+      await openSeed("x:thread:2134585125971091751", "seed-thread");
+      if (!(await modeRows.nth(0).isChecked()) || await modeRows.nth(1).isChecked())
+        failures.push("in-page-tweet-modes: thread seed selected the wrong mode");
+      await modeRows.nth(1).check();
+      await modeRows.nth(1).uncheck();
+      if (!(await modeRows.nth(0).isChecked()) || await modeRows.nth(0).isDisabled())
+        failures.push("in-page-tweet-modes: toggling Trace lost the existing Thread choice");
+      await modeRows.nth(0).uncheck();
+      await expectSubmission("x:tweet:2134585125971091751", 2);
+
+      await openSeed("x:trace:2134585125971091751", "disable-trace");
+      await page.waitForSelector("archivr-capture .capture-tweet-mode-note");
+      await modeRows.nth(1).uncheck();
+      if (await modeRows.nth(0).isChecked() || await modeRows.nth(0).isDisabled())
+        failures.push("in-page-tweet-modes: disabling a trace seed kept Thread selected or disabled");
+      await expectSubmission("x:tweet:2134585125971091751", 3);
+
+      await openSeed("x:trace:2134585125971091751", "tweet-trace");
+      await page.waitForSelector("archivr-capture .capture-tweet-mode-note");
+      if (!(await modeRows.nth(0).isChecked()) || !(await modeRows.nth(0).isDisabled()) || !(await modeRows.nth(1).isChecked()))
+        failures.push("in-page-tweet-modes: seeded x:trace locator did not pre-check Trace and Thread");
+    },
+  );
   // ── fallback dialog must not show browser data controls ──────────────────────
   await fixture(
     "fallback-no-browser-data",
@@ -578,7 +653,7 @@ try {
   if (failures.length) throw new Error(failures.join("\n"));
   await Bun.write("artifacts/ui/report.json", JSON.stringify(report, null, 2));
   console.log(
-    "UI smoke passed: 17 surfaces, no page errors or horizontal overflow; shared capture styles match; batch, repeated and warning notifications settle correctly.",
+    "UI smoke passed: 18 surfaces, no page errors or horizontal overflow; shared capture styles match; batch, repeated and warning notifications settle correctly.",
   );
 } finally {
   await browser.close();

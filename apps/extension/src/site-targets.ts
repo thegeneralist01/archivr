@@ -66,12 +66,12 @@ export function tweetStatus(value: string): TweetStatus | undefined {
   return id && /^\d+$/.test(id) ? { id } : undefined;
 }
 
-export function tweetLocator(id: string, intent: "tweet" | "thread") {
+export function tweetLocator(id: string, intent: "tweet" | "thread" | "trace") {
   return `x:${intent}:${id}`;
 }
 
 export function xMenuLocator(
-  intent: "tweet" | "thread",
+  intent: "tweet" | "thread" | "trace",
   link: string | undefined,
   context: { url?: string; at: number } | undefined,
   now = Date.now(),
