@@ -38,6 +38,8 @@ class FixtureElement {
     if (selector === "a[href*='/status/']" || selector === 'a[href*="/status/"]')
       return this.tag === "a" && this.attrs.href?.includes("/status/");
     if (selector === "time") return this.tag === "time";
+    if (selector === "article") return this.tag === "article";
+    if (selector === '[role="article"]') return this.attrs.role === "article";
     if (selector === 'article[data-testid="tweet"]')
       return this.tag === "article" && this.attrs["data-testid"] === "tweet";
     if (selector === "div.tweet")
@@ -70,6 +72,8 @@ class FixtureElement {
       ].includes(selector)
     )
       return this.tag === selector;
+    if (selector === '[data-slot="embedded-tweet-frame"]')
+      return this.attrs["data-slot"] === "embedded-tweet-frame";
     if (selector === '[data-testid="quoteTweet"]')
       return this.attrs["data-testid"] === "quoteTweet";
     if (selector === '[data-testid="card.wrapper"]')
@@ -257,6 +261,47 @@ test("a post action uses its own timestamp while an intentional status link wins
     "x:tweet:2107253221244715130",
   );
   expect(article.children).toHaveLength(childrenBefore);
+});
+
+test("current X main posts and role-based replies exclude embedded quotes from ownership", () => {
+  for (const [tag, attrs] of [
+    ["article", {}],
+    ["div", { role: "article" }],
+  ] as const) {
+    const post = new FixtureElement(tag, attrs);
+    const quote = new FixtureElement("div", { "data-slot": "embedded-tweet-frame" });
+    const quotedLink = new FixtureElement(
+      "a", { href: "/quoted/status/2133572745325690955" },
+      "https://x.com/quoted/status/2133572745325690955",
+    ).add(new FixtureElement("span"));
+    const quotedBody = new FixtureElement("div");
+    const video = new FixtureElement("video");
+    quote.add(quotedLink, quotedBody, video);
+    const body = new FixtureElement("div");
+    const actions = new FixtureElement("div", { role: "group" });
+    const permalink = new FixtureElement(
+      "a", { href: "/bbdepaulista/status/2134379468236239010" },
+      "https://x.com/bbdepaulista/status/2134379468236239010",
+    ).add(new FixtureElement("span"));
+    // The main post's quote precedes its own permalink, which has no <time>.
+    post.add(quote, body, permalink, actions);
+    for (const target of [body, actions, quotedBody]) {
+      expect(tweetTargetFromElement(asElement(target))).toEqual({ id: "2134379468236239010" });
+    }
+    expect(tweetTargetFromElement(asElement(quotedLink.children[0]!))).toEqual({ id: "2133572745325690955" });
+    expect(mediaTargetFromElement(asElement(video))).toEqual({ id: "2133572745325690955" });
+  }
+});
+
+test("post containers without their own identity do not guess from quotes or the page URL", () => {
+  const page = "https://x.com/bbdepaulista/status/2134379468236239010";
+  const post = new FixtureElement("article");
+  const body = new FixtureElement("div");
+  post.add(body, new FixtureElement("div", { "data-slot": "embedded-tweet-frame" }).add(
+    new FixtureElement("a", { href: "https://x.com/quoted/status/2133572745325690955" }),
+  ));
+  expect(nativeContextTarget("x", page, asElement(body))).toBeUndefined();
+  expect(nativeContextTarget("x", page, asElement(new FixtureElement("main")))).toBeUndefined();
 });
 
 test("OldTwitter notification rows use data-tweet-id without numeric coercion", () => {

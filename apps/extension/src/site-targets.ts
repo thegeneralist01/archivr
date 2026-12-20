@@ -103,14 +103,15 @@ function hrefOf(link: Element | null) {
   return (link as HTMLAnchorElement).href || link.getAttribute("href") || undefined;
 }
 
+const QUOTE_SELECTOR =
+  '[data-testid="quoteTweet"], [data-testid="card.wrapper"], [data-slot="embedded-tweet-frame"], .tweet-body-quote';
+
 function isQuoted(element: Element) {
-  return !!element.closest(
-    '[data-testid="quoteTweet"], [data-testid="card.wrapper"], .tweet-body-quote',
-  );
+  return !!element.closest(QUOTE_SELECTOR);
 }
 
 function postFor(element: Element) {
-  return element.closest('article[data-testid="tweet"], div.tweet');
+  return element.closest('article, [role="article"], div.tweet');
 }
 
 function statusFromLink(link: Element | null) {
@@ -135,9 +136,7 @@ function ownTweetStatus(article: Element): TweetStatus | undefined {
 }
 
 function quotedTweetStatus(element: Element): TweetStatus | undefined {
-  const quote = element.closest(
-    '[data-testid="quoteTweet"], [data-testid="card.wrapper"], .tweet-body-quote',
-  );
+  const quote = element.closest(QUOTE_SELECTOR);
   if (!quote) return undefined;
   const links = Array.from(quote.querySelectorAll('a[href*="/status/"]'));
   const timestamp = links.find(

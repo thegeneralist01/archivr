@@ -1,6 +1,6 @@
 # Release checklist
 
-The extension has not published a release or browser-store listing. Version 0.1.5 is an unpacked development build; a source push does not install or update browser users automatically.
+The extension has not published a release or browser-store listing. Version 0.1.6 is an unpacked development build; a source push does not install or update browser users automatically.
 
 ## Prepare
 

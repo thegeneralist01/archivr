@@ -15,7 +15,7 @@ Install the browser binary first with `bunx playwright install chromium`. On Lin
 
 ## Automated browser checks
 
-`test:browser` exercises trusted right-clicks, delayed menus, quoted video ownership, keyboard activation, stale/detached players, SPA navigation, rerender restoration, and cleanup. It uses controlled X markup, not a live X account.
+`test:browser` exercises trusted right-clicks on current X main-post and reply containers (plain `article` / `role="article"`), embedded quote ownership, Tweet/Thread/Trace locator routing, delayed menus, quoted video ownership, keyboard activation, stale/detached players, SPA navigation, rerender restoration, and cleanup. It uses controlled X markup, not a live X account.
 
 Browser tests use one Chromium process with a fresh context per fixture, so DOM, storage, routes and menu timers remain isolated without repeatedly opening browser control pipes. Tests have a 30-second overall budget; fixture setup/execution and context cleanup each have a 10-second deadline. Ordinary Playwright locator/wait operations have a 5-second deadline, while explicit short menu/navigation assertions keep their original deadlines. Unexpected browser disconnects fail immediately, and combined fixture/cleanup failures retain both errors. For control-pipe diagnostics, run `DEBUG=pw:api,pw:browser bun run test:browser` against these controlled fixtures.
 

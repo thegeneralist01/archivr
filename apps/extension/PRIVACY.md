@@ -1,6 +1,6 @@
 # Privacy
 
-This document describes the development extension, version 0.1.5. It connects to one server chosen by you and has no extension analytics or advertising service.
+This document describes the development extension, version 0.1.6. It connects to one server chosen by you and has no extension analytics or advertising service.
 
 ## Data stored locally
 
