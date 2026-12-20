@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { capturePersistenceKey, seedCaptureItems, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
+import { capturePersistenceKey, seedCaptureItems, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest, tweetStatusId, applyTweetMode } from './captureRequests'
 
 describe('capture request drafts', () => {
   test('separate requests never persist over the ordinary capture draft', () => {
@@ -78,5 +78,62 @@ describe('share target', () => {
     expect(parseShareTarget('/', '?url=https%3A%2F%2Fexample.com')).toBeNull()
     expect(parseShareTarget('/share', '?title=&text=')).toBeNull()
     expect(resolveCaptureLink(parseShareTarget('/share', '?url=https%3A%2F%2Fexample.com'), []).error).toContain('no archive')
+  })
+})
+
+describe('tweet locator detection and mode mapping', () => {
+  test('tweetStatusId extracts numeric ids from supported URLs and shorthands', () => {
+    const cases = [
+      ['https://x.com/user/status/123456', '123456'],
+      ['https://www.x.com/user/status/123456', '123456'],
+      ['https://mobile.x.com/user/status/123456', '123456'],
+      ['https://twitter.com/user/status/123456', '123456'],
+      ['https://www.twitter.com/user/status/123456', '123456'],
+      ['https://mobile.twitter.com/user/status/123456', '123456'],
+      ['  https://x.com/user/status/123456/photo/1?s=46#img  ', '123456'],
+      ['https://x.com/i/web/status/789012?s=46', '789012'],
+      ['https://mobile.twitter.com/i/web/status/789012/video/1', '789012'],
+      ['x:123', '123'],
+      ['twitter:123', '123'],
+      ['tweet:123', '123'],
+      ['x:tweet:123', '123'],
+      ['x:thread:123', '123'],
+      ['x:trace:123', '123'],
+      ['twitter:thread:123', '123'],
+      ['tweet:trace:123', '123'],
+      ['x:123:trace', '123'],
+      ['x:tweet:123:trace', '123'],
+      ['  twitter:thread:123:trace  ', '123'],
+    ]
+    for (const [input, expected] of cases) {
+      expect(tweetStatusId(input)).toBe(expected)
+    }
+  })
+
+  test('tweetStatusId rejects media shorthands and non-tweet inputs', () => {
+    for (const input of [
+      'x:media:123',
+      'twitter:media:123',
+      'tweet:media:123',
+      'https://example.com/user/status/123',
+      'https://x.com/user',
+      'https://x.com/user/status/notdigits',
+      'x:abc',
+      '123',
+      '',
+      '   ',
+    ]) {
+      expect(tweetStatusId(input)).toBeNull()
+    }
+  })
+
+  test('applyTweetMode formats tweet locators for post, thread and trace and leaves non-tweets untouched', () => {
+    const url = '  https://x.com/user/status/42?s=46  '
+    expect(applyTweetMode(url, 'post')).toBe('https://x.com/user/status/42?s=46')
+    expect(applyTweetMode(url, 'thread')).toBe('x:thread:42')
+    expect(applyTweetMode(url, 'trace')).toBe('x:trace:42')
+    expect(applyTweetMode('x:thread:42', 'thread')).toBe('x:thread:42')
+    expect(applyTweetMode('x:thread:42', 'trace')).toBe('x:trace:42')
+    expect(applyTweetMode('  https://example.com/post  ', 'trace')).toBe('  https://example.com/post  ')
   })
 })

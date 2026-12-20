@@ -279,6 +279,7 @@ pub(crate) fn load_entry(
         }
     } else if ek == "tweet"
         || ek == "tweet_thread"
+        || ek == "tweet_trace"
         || (sk == "x" && ek == "post")
         || (sk == "twitter" && ek == "post")
     {
@@ -418,9 +419,97 @@ fn load_posts(
             Some(s) => vec![parse_post(&s, asset_map, None)],
             None => vec![],
         }
+    } else if entity_kind == "tweet_trace" {
+        build_forest(&statuses, &status_map, seed_id.as_deref(), asset_map)
     } else {
         build_thread(&statuses, &status_map, seed_id.as_deref(), asset_map)
     }
+}
+
+fn build_forest(
+    statuses: &[serde_json::Value],
+    status_map: &HashMap<String, serde_json::Value>,
+    seed_id: Option<&str>,
+    asset_map: &HashMap<String, Asset>,
+) -> Vec<Post> {
+    if statuses.is_empty() {
+        return vec![];
+    }
+
+    let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut roots: Vec<String> = Vec::new();
+    for status in statuses {
+        let Some(id) = tweet_id(status) else {
+            continue;
+        };
+        if let Some(parent) = in_reply_to_id(status)
+            && parent != id
+            && status_map.contains_key(&parent)
+        {
+            children_map.entry(parent).or_default().push(id);
+        } else {
+            roots.push(id);
+        }
+    }
+
+    for children in children_map.values_mut() {
+        children.sort_by(|a, b| {
+            let ca = status_map.get(a).and_then(created_at_secs).unwrap_or(0);
+            let cb = status_map.get(b).and_then(created_at_secs).unwrap_or(0);
+            ca.cmp(&cb).then(a.cmp(b))
+        });
+    }
+
+    // Walk up from seed_id so the target tweet's tree is exported first.
+    let mut seed_root = seed_id.unwrap_or_default().to_string();
+    let mut seen: HashSet<String> = HashSet::from([seed_root.clone()]);
+    while let Some(status) = status_map.get(&seed_root) {
+        match in_reply_to_id(status) {
+            Some(pid) if status_map.contains_key(&pid) && seen.insert(pid.clone()) => {
+                seed_root = pid;
+            }
+            _ => break,
+        }
+    }
+
+    roots.sort_by(|a, b| {
+        let ca = status_map.get(a).and_then(created_at_secs).unwrap_or(0);
+        let cb = status_map.get(b).and_then(created_at_secs).unwrap_or(0);
+        (a != &seed_root, ca, a).cmp(&(b != &seed_root, cb, b))
+    });
+
+    let mut result = Vec::new();
+    let mut conversation_ids: HashSet<String> = HashSet::new();
+    for root_id in roots {
+        dfs(
+            &root_id,
+            status_map,
+            &children_map,
+            asset_map,
+            &mut result,
+            &mut conversation_ids,
+        );
+    }
+
+    // Any disconnected cycle remaining in status_map.
+    let mut remaining: Vec<String> = status_map
+        .keys()
+        .filter(|id| !conversation_ids.contains(*id))
+        .cloned()
+        .collect();
+    remaining.sort();
+    for id in remaining {
+        dfs(
+            &id,
+            status_map,
+            &children_map,
+            asset_map,
+            &mut result,
+            &mut conversation_ids,
+        );
+    }
+
+    result
 }
 
 fn build_thread(

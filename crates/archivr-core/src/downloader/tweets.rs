@@ -31,8 +31,29 @@ pub(crate) fn x_url_path(path: &str) -> Option<&str> {
     .then_some(url_path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TweetMode {
+    Single,
+    Thread,
+    Trace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TraceSummary {
+    pub posts: usize,
+    pub authors: usize,
+    pub truncated: bool,
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TweetCaptureOutput {
+    pub relpaths: Vec<String>,
+    pub trace: Option<TraceSummary>,
+}
+
 /// Extracts a tweet ID from a supported X/Twitter status URL or an archivr
-/// shorthand like `"tweet:123"`.
+/// shorthand like `"tweet:123"`, `"x:thread:123"`, `"x:trace:123"`, or `"x:tweet:123:trace"`.
 pub(crate) fn tweet_id_from_path(path: &str) -> Option<String> {
     if path.starts_with("https://") || path.starts_with("http://") {
         let url_path = x_url_path(path)?;
@@ -48,7 +69,8 @@ pub(crate) fn tweet_id_from_path(path: &str) -> Option<String> {
         return parse_tweet_id(id);
     }
 
-    path.split(':').next_back().and_then(parse_tweet_id)
+    let base = path.strip_suffix(":trace").unwrap_or(path);
+    base.split(':').next_back().and_then(parse_tweet_id)
 }
 
 /// Resolves `path` relative to `cwd` if it is not already absolute.
@@ -92,17 +114,17 @@ fn build_scraper_args(
     args
 }
 
-/// Runs the scraper in the spool, ingests its assets and JSON into raw/,
-/// and returns immutable canonical store-relative JSON paths.
-/// The staging dir starts empty so all files found there are exactly the touched set.
+/// Resolves credentials (cookie rule temp file or `ARCHIVR_TWITTER_CREDENTIALS_FILE`),
+/// runs the scraper in the spool, ingests its assets and JSON into `raw/`,
+/// and returns immutable canonical store-relative JSON paths + optional trace summary.
 fn run_scraper_staged(
     conn: &rusqlite::Connection,
     tweet_id: &str,
-    thread: bool,
+    mode: TweetMode,
     store_path: &Path,
     timestamp: &str,
     cookies: &HashMap<String, String>,
-) -> Result<Vec<String>> {
+) -> Result<TweetCaptureOutput> {
     let invocation_cwd = env::current_dir().context("Failed to read current working directory")?;
     let _cleanup = crate::spool::CleanupDir(crate::spool::spool_path(store_path).join(timestamp));
 
@@ -169,68 +191,118 @@ fn run_scraper_staged(
         );
     }
 
-    let mut cmd = Command::new(&python);
-    cmd.env("PYTHONDONTWRITEBYTECODE", "1");
-    // Run the scraper from staging_dir so relative paths in JSON resolve correctly.
-    cmd.current_dir(&staging_dir).arg(&scraper_path);
-    for arg in build_scraper_args(
-        tweet_id,
-        thread,
-        &staging_tweets_dir,
-        &staging_dir,
-        &credentials_file,
-    ) {
-        cmd.arg(arg);
-    }
+    let (staged_jsons, trace_summary) = if mode == TweetMode::Trace {
+        let mut worker = crate::twitter::TraceWorkerClient::spawn(
+            &python,
+            &scraper_path,
+            &staging_dir,
+            &staging_tweets_dir,
+            &staging_dir.join("media"),
+            &credentials_file,
+        )?;
+        let limits = crate::tweet_trace::TraceLimits::from_env();
+        let expand_res = crate::tweet_trace::expand(tweet_id, &mut worker, limits);
+        let finish_res = worker.finish();
+        if let Some(cf) = &temp_creds_path {
+            let _ = fs::remove_file(cf);
+        }
+        let graph = match expand_res {
+            Ok(graph) => {
+                finish_res?;
+                graph
+            }
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
 
-    let spawn_result = cmd.output().with_context(|| {
-        format!(
-            "Failed to spawn tweet scraper at {}",
-            scraper_path.display()
-        )
-    });
-    if let Some(cf) = &temp_creds_path {
-        let _ = fs::remove_file(cf);
-    }
-    let output = spawn_result?;
-    if !output.status.success() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        bail!(
-            "Tweet scraper failed.\nstdout:\n{}\nstderr:\n{}",
-            stdout.trim(),
-            stderr.trim()
-        );
-    }
+        // Ingest only JSON files belonging to included trace nodes (rejected reply parents
+        // by other authors may have been written to staging_tweets_dir during inspection).
+        let mut jsons = Vec::with_capacity(graph.nodes.len());
+        for node in &graph.nodes {
+            let path = staging_tweets_dir.join(format!("tweet-{}.json", node.id));
+            if !path.exists() {
+                let _ = fs::remove_dir_all(&staging_dir);
+                bail!(
+                    "Tweet trace completed but expected JSON file is missing: {}",
+                    path.display()
+                );
+            }
+            jsons.push(path);
+        }
+        let summary = TraceSummary {
+            posts: graph.nodes.len(),
+            authors: graph.authors.len(),
+            truncated: graph.truncated,
+            missing: graph.missing,
+        };
+        (jsons, Some(summary))
+    } else {
+        let mut cmd = Command::new(&python);
+        cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+        // Run the scraper from staging_dir so relative paths in JSON resolve correctly.
+        cmd.current_dir(&staging_dir).arg(&scraper_path);
+        for arg in build_scraper_args(
+            tweet_id,
+            mode == TweetMode::Thread,
+            &staging_tweets_dir,
+            &staging_dir,
+            &credentials_file,
+        ) {
+            cmd.arg(arg);
+        }
 
-    let root_json = staging_tweets_dir.join(format!("tweet-{tweet_id}.json"));
-    if !root_json.exists() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        bail!(
-            "Tweet scraper completed but did not create expected JSON file: {}\nstdout:\n{}\nstderr:\n{}",
-            root_json.display(),
-            stdout.trim(),
-            stderr.trim()
-        );
-    }
+        let spawn_result = cmd.output().with_context(|| {
+            format!(
+                "Failed to spawn tweet scraper at {}",
+                scraper_path.display()
+            )
+        });
+        if let Some(cf) = &temp_creds_path {
+            let _ = fs::remove_file(cf);
+        }
+        let output = spawn_result?;
+        if !output.status.success() {
+            let _ = fs::remove_dir_all(&staging_dir);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            bail!(
+                "Tweet scraper failed.\nstdout:\n{}\nstderr:\n{}",
+                stdout.trim(),
+                stderr.trim()
+            );
+        }
 
-    // Remove the scraping_summary.json if the scraper left one.
-    cleanup_summary(&staging_tweets_dir)?;
+        let root_json = staging_tweets_dir.join(format!("tweet-{tweet_id}.json"));
+        if !root_json.exists() {
+            let _ = fs::remove_dir_all(&staging_dir);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            bail!(
+                "Tweet scraper completed but did not create expected JSON file: {}\nstdout:\n{}\nstderr:\n{}",
+                root_json.display(),
+                stdout.trim(),
+                stderr.trim()
+            );
+        }
 
-    // Collect all tweet-*.json files from staging (this is the exact touched set).
-    let mut staged_jsons: Vec<PathBuf> = fs::read_dir(&staging_tweets_dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("tweet-") && n.ends_with(".json"))
-        })
-        .collect();
-    staged_jsons.sort();
+        // Remove the scraping_summary.json if the scraper left one.
+        cleanup_summary(&staging_tweets_dir)?;
+
+        // Collect all tweet-*.json files from staging (this is the exact touched set).
+        let mut staged_jsons: Vec<PathBuf> = fs::read_dir(&staging_tweets_dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("tweet-") && n.ends_with(".json"))
+            })
+            .collect();
+        staged_jsons.sort();
+        (staged_jsons, None)
+    };
 
     // Embed canonical asset paths before ingesting the immutable JSON blobs.
     let mut relpaths = Vec::with_capacity(staged_jsons.len());
@@ -257,7 +329,46 @@ fn run_scraper_staged(
     // Clean up the staging directory (media already moved to raw/ by rewrite_tweet_outputs).
     let _ = fs::remove_dir_all(&staging_dir);
 
-    Ok(relpaths)
+    Ok(TweetCaptureOutput {
+        relpaths,
+        trace: trace_summary,
+    })
+}
+
+/// Archives a tweet, thread, or trace identified by `path`.
+pub fn archive_mode(
+    conn: &rusqlite::Connection,
+    reader: &dyn crate::blob_reader::BlobReader,
+    path: &str,
+    mode: TweetMode,
+    store_path: &Path,
+    timestamp: &str,
+    cookies: &HashMap<String, String>,
+) -> Result<TweetCaptureOutput> {
+    let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
+    if mode == TweetMode::Single
+        && let Some(relpath) = crate::database::existing_tweet_relpath(conn, &tweet_id)?
+        && reader.materialize(&relpath).is_ok()
+    {
+        return Ok(TweetCaptureOutput {
+            relpaths: vec![relpath],
+            trace: None,
+        });
+    }
+    run_scraper_staged(conn, &tweet_id, mode, store_path, timestamp, cookies)
+}
+
+/// Re-archives a tweet, thread, or trace as new immutable JSON blobs.
+pub fn rearchive_mode(
+    conn: &rusqlite::Connection,
+    path: &str,
+    mode: TweetMode,
+    store_path: &Path,
+    timestamp: &str,
+    cookies: &HashMap<String, String>,
+) -> Result<TweetCaptureOutput> {
+    let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
+    run_scraper_staged(conn, &tweet_id, mode, store_path, timestamp, cookies)
 }
 
 /// Archives a tweet (or full thread) identified by `path`.
@@ -274,14 +385,12 @@ pub fn archive(
     timestamp: &str,
     cookies: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
-    let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
-    if !thread
-        && let Some(relpath) = crate::database::existing_tweet_relpath(conn, &tweet_id)?
-        && reader.materialize(&relpath).is_ok()
-    {
-        return Ok(vec![relpath]);
-    }
-    run_scraper_staged(conn, &tweet_id, thread, store_path, timestamp, cookies)
+    let mode = if thread {
+        TweetMode::Thread
+    } else {
+        TweetMode::Single
+    };
+    Ok(archive_mode(conn, reader, path, mode, store_path, timestamp, cookies)?.relpaths)
 }
 
 /// Re-archives a tweet or thread as new immutable JSON blobs.
@@ -296,8 +405,12 @@ pub fn rearchive(
     timestamp: &str,
     cookies: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
-    let tweet_id = tweet_id_from_path(path).context("Invalid tweet ID")?;
-    run_scraper_staged(conn, &tweet_id, thread, store_path, timestamp, cookies)
+    let mode = if thread {
+        TweetMode::Thread
+    } else {
+        TweetMode::Single
+    };
+    Ok(rearchive_mode(conn, path, mode, store_path, timestamp, cookies)?.relpaths)
 }
 
 /// Removes the `scraping_summary.json` file left by the scraper, if present.
@@ -600,6 +713,9 @@ mod tests {
             "tweet:2107253221244715130",
             "x:tweet:2107253221244715130",
             "x:thread:2107253221244715130",
+            "x:trace:2107253221244715130",
+            "x:tweet:2107253221244715130:trace",
+            "x:thread:2107253221244715130:trace",
             "2107253221244715130",
         ];
 
@@ -831,6 +947,103 @@ EOF
                 .join("tweet_stage")
                 .exists()
         );
+
+        remove_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE");
+        remove_test_env("ARCHIVR_TWEET_SCRAPER");
+        remove_test_env("ARCHIVR_TWEET_PYTHON");
+        let _ = fs::remove_dir_all(store_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_archive_trace_worker_ingests_only_included_nodes() {
+        let _guard = env_lock();
+        let store_path = unique_path("archivr-tweet-trace-worker");
+        fs::create_dir_all(&store_path).unwrap();
+        let conn = crate::database::test_connection();
+        fs::create_dir_all(crate::spool::spool_path(&store_path)).unwrap();
+
+        let credentials = store_path.join("creds.txt");
+        fs::write(&credentials, "ct0=test;auth_token=test").unwrap();
+
+        let script = store_path.join("stub_trace_worker.sh");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output-dir) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$out"
+while IFS= read -r line; do
+  op=$(printf '%s\n' "$line" | sed -n 's/.*"op":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  if [ "$op" = "node" ]; then
+    case "$id" in
+      10)
+        printf '{"id":"10","author":{"id":"a1"},"in_reply_to_status_id":"900","quoted_status_id":"20"}' > "$out/tweet-10.json"
+        printf '{"node":{"id":"10","author_id":"a1","reply_to":"900","quoted_id":"20"}}\n'
+        ;;
+      900)
+        # Rejected wrong-author parent: worker writes its JSON, Rust must NOT ingest it.
+        printf '{"id":"900","author":{"id":"other"}}' > "$out/tweet-900.json"
+        printf '{"node":{"id":"900","author_id":"other","reply_to":null,"quoted_id":null}}\n'
+        ;;
+      20)
+        printf '{"id":"20","author":{"id":"a2"},"in_reply_to_status_id":null,"quoted_status_id":null}' > "$out/tweet-20.json"
+        printf '{"node":{"id":"20","author_id":"a2","reply_to":null,"quoted_id":null}}\n'
+        ;;
+      *)
+        printf '{"missing":true}\n'
+        ;;
+    esac
+  elif [ "$op" = "replies" ]; then
+    printf '{"ids":[]}\n'
+  fi
+done
+"#,
+        )
+        .unwrap();
+        Command::new("chmod")
+            .arg("+x")
+            .arg(&script)
+            .status()
+            .unwrap();
+
+        set_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE", &credentials);
+        set_test_env("ARCHIVR_TWEET_SCRAPER", &script);
+        set_test_env("ARCHIVR_TWEET_PYTHON", "/bin/sh");
+
+        let out = archive_mode(
+            &conn,
+            &crate::blob_reader::LocalBlobReader::new(&store_path),
+            "x:trace:10",
+            TweetMode::Trace,
+            &store_path,
+            "trace-ts",
+            &HashMap::new(),
+        )
+        .unwrap();
+
+        let summary = out.trace.expect("trace summary present");
+        assert_eq!(summary.posts, 2);
+        assert_eq!(summary.authors, 2);
+        assert!(!summary.truncated);
+        assert!(summary.missing.is_empty());
+        assert_eq!(out.relpaths.len(), 2);
+
+        let all_contents: Vec<String> = out
+            .relpaths
+            .iter()
+            .map(|r| fs::read_to_string(store_path.join(r)).unwrap())
+            .collect();
+        assert!(all_contents.iter().any(|c| c.contains(r#""id":"10""#)));
+        assert!(all_contents.iter().any(|c| c.contains(r#""id":"20""#)));
+        assert!(!all_contents.iter().any(|c| c.contains(r#""id":"900""#)));
 
         remove_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE");
         remove_test_env("ARCHIVR_TWEET_SCRAPER");

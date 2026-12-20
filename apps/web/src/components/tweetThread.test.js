@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { buildTweetThread, linkedStatusIds, resolveEntityBounds, statusIdFromUrl } from './tweetThread';
+import { buildTweetForest, buildTweetThread, linkedStatusIds, resolveEntityBounds, statusIdFromUrl } from './tweetThread';
 
 const post = (id, reply, quote, urls = []) => ({
   id, in_reply_to_status_id: reply, quoted_status_id: quote,
@@ -64,6 +64,38 @@ describe('buildTweetThread', () => {
   test('handles cyclic references without looping', () => {
     const view = buildTweetThread([post('a', 'b', 'b'), post('b', 'a', 'a')], 'a');
     expect(view.rows).toHaveLength(2);
+  });
+});
+
+describe('buildTweetForest', () => {
+  test('orders roots by BigInt status id ascending, includes context roots, and keeps every post once', () => {
+    const tweets = [
+      // Main author tree (root 200, reply 201 quotes 50, reply 202)
+      post('202', '201'),
+      post('200'),
+      post('201', '200', '50'),
+      // Context root by another author (100) that main author's post (105) replies to
+      post('105', '100'),
+      post('100', '999999'), // 999999 is not archived
+      // Separate quoted author tree (root 50 with reply 55) — also compare BigInt ('50' < '100' < '200')
+      post('55', '50'),
+      post('50'),
+    ];
+    const view = buildTweetForest(tweets, '200');
+    expect(view.trees.map(tree => tree.tweet.id)).toEqual(['50', '100', '200']);
+    expect(view.rows.map(row => [row.tweet.id, row.depth])).toEqual([
+      ['50', 0], ['55', 1],
+      ['100', 0], ['105', 1],
+      ['200', 0], ['201', 1], ['202', 2],
+    ]);
+    expect(view.mainIds.size).toBe(7);
+    expect(view.extra).toEqual([]);
+  });
+
+  test('guards reply cycles and includes every post once', () => {
+    const view = buildTweetForest([post('2', '1'), post('1', '2'), post('3', '2')], '1');
+    expect(view.rows.map(row => row.tweet.id)).toEqual(['1', '2', '3']);
+    expect(view.trees.map(tree => tree.tweet.id)).toEqual(['1']);
   });
 });
 

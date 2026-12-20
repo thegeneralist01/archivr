@@ -16,6 +16,7 @@ See also: [provider and transcription configuration](configuration.md#llm-provid
 | YouTube channel | `https://youtube.com/@handle` |
 | X/Twitter tweet (JSON) | `tweet:ID` · `x:tweet:ID` · `twitter:tweet:ID` |
 | X/Twitter thread (JSON) | `x:thread:ID` · `twitter:thread:ID` |
+| X/Twitter trace (JSON) | `x:trace:ID` · `x:tweet:ID:trace` · `x:thread:ID:trace` |
 | X/Twitter media download | `tweet:media:ID` |
 | Instagram | Direct URL · `instagram:ID` |
 | TikTok | Direct URL · `tiktok:ID` |
@@ -24,7 +25,9 @@ See also: [provider and transcription configuration](configuration.md#llm-provid
 | Snapchat | Direct URL · `snapchat:ID` |
 | Arbitrary URL / web page | Any `https://` URL |
 
-Thread previews follow archived reply relationships, group each reply branch under its parent post, and show captured quoted, retweeted, or linked posts inside the post that references them. Long or media-heavy embedded posts start as compact previews; **Show full post** reveals their complete archived content. Deep reference chains link to their archived posts under “Other archived posts”. Links to posts already in the conversation jump to their place in the thread; press Esc or click/tap beside the thread to clear the focused post. Posts with missing relationship data remain available under “Other archived posts”.
+When capturing an X/Twitter post URL or shorthand in the Capture dialog, **Thread** and **Trace** checkboxes appear below the input so you can switch modes without rewriting the URL. **Trace** includes **Thread** and follows the author's upward/downward reply links, same-author quotes, and quoted authors' own threads and traces (matched by numeric author ID, capped at 300 posts by default). A post where an author later quotes one of their own posts is found only when a reply also connects it.
+
+Thread and trace previews follow archived reply relationships, group each reply branch under its parent post, and show captured quoted, retweeted, or linked posts inside the post that references them. Long or media-heavy embedded posts start as compact previews; **Show full post** reveals their complete archived content. Deep reference chains link to their archived posts under “Other archived posts”. Links to posts already in the conversation jump to their place in the thread or trace; press Esc or click/tap beside the conversation to clear the focused post. Posts with missing relationship data remain available under “Other archived posts”.
 
 X Articles are titled `<article title> — @handle` from the article's own title instead of the tweet text (usually a
 bare `t.co` link). Article entries archived before this change are retitled on the next `archivr-server` start, but only

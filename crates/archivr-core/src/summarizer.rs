@@ -1088,7 +1088,7 @@ pub(crate) fn artifact_text_content(
     // and a THREAD is materialized as N separate JSON files (one per status).
     // Load every matching artifact in insertion order so a thread summarizes
     // as the whole conversation, not just its first status.
-    let is_tweetish = matches!(entity_kind, "tweet" | "tweet_thread");
+    let is_tweetish = matches!(entity_kind, "tweet" | "tweet_thread" | "tweet_trace");
     let primary_role = if is_tweetish {
         "raw_tweet_json"
     } else {

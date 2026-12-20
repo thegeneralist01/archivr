@@ -252,6 +252,48 @@ describe('shared CaptureDialog', () => {
     expect(markup.match(/aria-label="Video quality"/g)).toHaveLength(locators.length)
     expect(markup).toContain('1080p')
   })
+
+  test('shows Thread and Trace checkboxes for tweet links and hides them for non-tweet URLs', () => {
+    globalThis.sessionStorage = storage()
+    const tweetMarkup = renderToStaticMarkup(
+      <CaptureDialog
+        open
+        archiveId="personal"
+        requestKey="tweet-modes"
+        initialItems={[{ locator: 'https://x.com/user/status/2107165034463867001?s=46' }]}
+      />
+    )
+    expect(tweetMarkup).toContain('Thread')
+    expect(tweetMarkup).toContain('the reply chain this post belongs to')
+    expect(tweetMarkup).toContain('Trace')
+    expect(tweetMarkup).toContain('everything this author linked to it by replies and quotes, plus quoted authors')
+    expect(tweetMarkup).not.toContain('Applies to')
+
+    const multiMarkup = renderToStaticMarkup(
+      <CaptureDialog
+        open
+        archiveId="personal"
+        requestKey="tweet-modes-multi"
+        initialItems={[
+          { locator: 'https://x.com/user/status/111' },
+          { locator: 'https://example.com/article' },
+          { locator: 'x:222' },
+        ]}
+      />
+    )
+    expect(multiMarkup).toContain('Applies to 2 posts')
+
+    const webMarkup = renderToStaticMarkup(
+      <CaptureDialog
+        open
+        archiveId="personal"
+        requestKey="non-tweet"
+        initialItems={[{ locator: 'https://example.com/article' }]}
+      />
+    )
+    expect(webMarkup).not.toContain('the reply chain this post belongs to')
+    expect(webMarkup).not.toContain('everything this author linked to it by replies and quotes, plus quoted authors')
+  })
 })
 
 describe('manual title controls', () => {

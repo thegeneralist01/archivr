@@ -20,8 +20,10 @@ The Chrome extension bundles the Capture dialog, its helpers and `styles.css` fr
 ## Important Files
 
 - `src/App.jsx` / `src/api.js` — frontend root state and API surface.
+- `src/captureRequests.js` — capture draft/link/share state plus X post locator detection (`tweetStatusId`, `applyTweetMode`).
 - `src/components/CaptureDialog.jsx` — `CaptureRow` (locator input, playlist quality selectors) and `CaptureTextRow` (the "Add text" flow), plus job polling.
-- `src/components/ContextRail.jsx` — the Summary section (provider selector, local-transcription engine selector, generate/regenerate, polling), the thread **Generate title** button, and the bulk panel's **Generate titles** (`handleBulkGenerateTitles`: ≥2 selected with ≥1 `tweet_thread`; skips non-threads; rail's Summary provider; per-entry `thread-title` calls 2 at a time; progress + `X updated, Y failed`; a selection change stops picking up new entries).
+- `src/components/tweetThread.js` — reply tree/forest builders (`buildTweetThread`, `buildTweetForest`) and X URL/entity offset helpers.
+- `src/components/ContextRail.jsx` — the Summary section (provider selector, local-transcription engine selector, generate/regenerate, polling), the thread **Generate title** button, and the bulk panel's **Generate titles** (`handleBulkGenerateTitles`: ≥2 selected with ≥1 `tweet_thread` or `tweet_trace`; skips non-threads; rail's Summary provider; per-entry `thread-title` calls 2 at a time; progress + `X updated, Y failed`; a selection change stops picking up new entries).
 - `src/components/SettingsView.jsx` — Settings, incl. the admin `YtDlpSection` (Instance › yt-dlp status + update).
 - Storage UI: Settings → Storage policy/backends/encryption/backup and entry placement/offline states; see [Storage and recovery](../../docs/guide/storage.md) and [binding storage payloads](../../docs/design/2026-12-19-remote-storage.md#13-api-payloads-binding-contract-for-server-web-ui-and-mcp).
 - `src/components/TextPreview.jsx` — preview renderer for text/markdown entries.

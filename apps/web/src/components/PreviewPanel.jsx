@@ -130,8 +130,19 @@ function PreviewContent({
   const entryUid = summary.entry_uid;
   const entityKind = summary.entity_kind;
 
-  // 1. Tweet / tweet thread
-  if (entityKind === 'tweet' || entityKind === 'tweet_thread') {
+  // 1. Tweet / tweet thread / tweet trace
+  if (entityKind === 'tweet' || entityKind === 'tweet_thread' || entityKind === 'tweet_trace') {
+    let traceInfo = null;
+    if (entityKind === 'tweet_trace' && detail.source_metadata_json) {
+      try {
+        const parsed = typeof detail.source_metadata_json === 'string'
+          ? JSON.parse(detail.source_metadata_json)
+          : detail.source_metadata_json;
+        if (parsed?.trace && typeof parsed.trace === 'object') {
+          traceInfo = parsed.trace;
+        }
+      } catch {}
+    }
     const tweetPreview = (
       <TweetPreview
         archiveId={archiveId}
@@ -139,6 +150,7 @@ function PreviewContent({
         artifacts={artifacts}
         entityKind={entityKind}
         originalUrl={summary.original_url}
+        traceInfo={traceInfo}
         fullPage={fullPage}
         onXArticle={onXArticle}
       />

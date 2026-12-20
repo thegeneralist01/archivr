@@ -81,7 +81,7 @@ export function entryOpenKind(detail) {
   const ext = idx >= 0 ? detail.artifacts[idx].relpath.split('.').pop().toLowerCase() : ''
   if (AUDIO_EXTS.has(ext)) return 'play'
   const kind = detail.summary.entity_kind
-  if (kind === 'tweet' || kind === 'tweet_thread' || kind === 'site' || PREVIEW_EXTS.has(ext)) return 'preview'
+  if (kind === 'tweet' || kind === 'tweet_thread' || kind === 'tweet_trace' || kind === 'site' || PREVIEW_EXTS.has(ext)) return 'preview'
   return null
 }
 

@@ -9,7 +9,7 @@ A word matches when it appears, ignoring case, anywhere in:
 - the title, original URL, purpose note, type and source;
 - the latest completed summary: its TL;DR, summary and tags;
 - the archived contents:
-  - the text of a post, thread or X Article;
+  - the text of a post, thread, trace or X Article;
   - the text of an archived web page;
   - pasted text;
   - every subtitle track and transcript of a video or audio entry;
@@ -25,6 +25,7 @@ Filters narrow the results and can be combined with words:
 | --- | --- |
 | `source:youtube` | source kind |
 | `type:tweet_thread` | entity kind |
+| `type:tweet_trace` | entity kind |
 | `url:example.com` | part of the original URL |
 | `title:otter` | part of the title |
 | `after:2026-01-01`, `before:2026-02-01` | archive date |
@@ -34,11 +35,11 @@ Filters narrow the results and can be combined with words:
 
 Matches are highlighted in yellow wherever they appear:
 
-- **Result list:** below the title, each result shows where its contents matched (Page, Post, Thread, Text,
+- **Result list:** below the title, each result shows where its contents matched (Page, Post, Thread, Trace, Text,
   Transcript, Summary or Note), how many times, and the surrounding text.
 - **Context rail:** the title, purpose, summary and tags. The transcript marks matching lines and scrolls to the
   first one.
-- **Previews:** posts and threads, text notes, transcripts and archived web pages. The current match is orange.
+- **Previews:** posts, threads and traces, text notes, transcripts and archived web pages. The current match is orange.
   `‹` and `›` next to the match count step through all matches, and the page scrolls to each one.
 
 "Open in new tab" from a preview keeps the highlights.

@@ -132,7 +132,7 @@ impl BrowserSession {
 
         let source = determine_source(locator);
         match source {
-            Source::Tweet | Source::TweetThread => {
+            Source::Tweet | Source::TweetThread | Source::TweetTrace => {
                 let host = domain_from_url(&self.url).to_lowercase();
                 is_x_family_host(&host)
             }

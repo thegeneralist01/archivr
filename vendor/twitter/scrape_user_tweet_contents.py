@@ -1304,6 +1304,169 @@ def scrape_tweets_recursive(
             )
 
 
+# --- Trace worker -------------------------------------------------------------
+# archivr's trace capture (crates/archivr-core/src/tweet_trace.rs) decides which
+# posts belong to a trace; this worker only fetches. It reads one JSON request
+# per line on stdin and answers with one JSON line on the protocol stream:
+#   {"op": "node", "id": ID}
+#       Saves tweet-ID.json (with media and avatar) and answers
+#       {"node": {"id", "author_id", "reply_to", "quoted_id"}}, or
+#       {"missing": true} when the post is deleted, private or unavailable.
+#   {"op": "replies", "id": ID, "author_id": AUTHOR}
+#       Answers {"ids": [...]}: posts by AUTHOR that reply directly to ID, read
+#       from the post's conversation (TweetDetail) and its next pages.
+# Failures that are not about one post answer {"error": "..."}.
+
+TRACE_REPLY_PAGES = 5
+
+
+def tweet_author_id(tweet_result: Dict) -> Optional[str]:
+    """rest_id of the author of a GraphQL tweet result."""
+    user = tweet_result.get("core", {}).get("user_results", {}).get("result", {})
+    return user.get("rest_id")
+
+
+def find_bottom_cursor(obj: Any) -> Optional[str]:
+    """Value of the first "Bottom" timeline cursor anywhere in a response."""
+    if isinstance(obj, dict):
+        if obj.get("cursorType") == "Bottom" and isinstance(obj.get("value"), str):
+            return obj["value"]
+        for value in obj.values():
+            found = find_bottom_cursor(value)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = find_bottom_cursor(item)
+            if found:
+                return found
+    return None
+
+
+def fetch_conversation_page(
+    scraper: Any, focal_id: str, cursor: Optional[str], delay: float
+) -> Optional[Any]:
+    """One TweetDetail page for `focal_id`; None when X has nothing for it."""
+    base = os.environ.get("ARCHIVR_TWITTER_MOCK_SERVER") or "https://twitter.com"
+    url = f"{base}/i/api/graphql/rU08O-YiXdr0IZfE7qaUMg/TweetDetail"
+    variables = {
+        "focalTweetId": focal_id,
+        "with_rux_injections": False,
+        "rankingMode": "Relevance",
+        "includePromotedContent": True,
+        "withCommunity": True,
+        "withQuickPromoteEligibilityTweetFields": True,
+        "withBirdwatchNotes": True,
+        "withVoice": True,
+    }
+    if cursor:
+        variables["cursor"] = cursor
+        variables["referrer"] = "tweet"
+    params = {
+        "variables": json.dumps(variables),
+        "features": DEFAULT_FEATURES_JSON,
+        "fieldToggles": DEFAULT_FIELD_TOGGLES_JSON,
+    }
+    for attempt in range(6):
+        _rate_limit(delay)
+        response = scraper.session.get(url, params=params)
+        if response.status_code == 200:
+            return parse_json_bytes(response.content)
+        if response.status_code == 429 and attempt < 5:
+            time.sleep(handle_rate_limit_error("429", attempt))
+            continue
+        if response.status_code in (401, 403):
+            raise Exception(
+                f"X refused the request ({response.status_code}); check the Twitter credentials"
+            )
+        return None
+    return None
+
+
+def run_trace_worker(
+    scraper: Any,
+    output_dir: str,
+    media_dir: str,
+    avatars_dir: str,
+    delay: float,
+    download_avatars: bool,
+    protocol: Any,
+) -> None:
+    first_pages: Dict[str, Optional[Any]] = {}
+
+    def first_page(tweet_id: str) -> Optional[Any]:
+        if tweet_id not in first_pages:
+            first_pages[tweet_id] = fetch_conversation_page(scraper, tweet_id, None, delay)
+        return first_pages[tweet_id]
+
+    def node(tweet_id: str) -> Dict:
+        page = first_page(tweet_id)
+        result = extract_tweet_from_response(page, tweet_id) if page else None
+        if not result:
+            return {"missing": True}
+        tweet_data = extract_tweet_data(result, bare_scrape=False, advanced_info=False)
+        session = getattr(scraper, "session", None)
+        author = tweet_data.get("author", {})
+        if download_avatars and author.get("id") and author.get("avatar_url"):
+            avatar_path = download_avatar(
+                author["avatar_url"], author["id"], avatars_dir, session=session
+            )
+            if avatar_path:
+                author["avatar_local_path"] = os.path.relpath(avatar_path, output_dir)
+        download_tweet_media(tweet_data, tweet_id, media_dir, session=session)
+        if tweet_data.get("is_article") and tweet_data.get("article"):
+            download_article_media(
+                tweet_data["article"], tweet_id, media_dir, output_dir, session=session
+            )
+        dump_json_file(os.path.join(output_dir, f"tweet-{tweet_id}.json"), tweet_data)
+        return {
+            "node": {
+                "id": tweet_id,
+                "author_id": author.get("id") or "",
+                "reply_to": tweet_data.get("in_reply_to_status_id"),
+                "quoted_id": tweet_data.get("quoted_status_id"),
+            }
+        }
+
+    def replies(tweet_id: str, author_id: str) -> Dict:
+        ids: List[str] = []
+        page = first_page(tweet_id)
+        pages = 0
+        while page is not None:
+            for reply_id, result in extract_all_tweets_from_response(page).items():
+                legacy = result.get("legacy", {})
+                if (
+                    legacy.get("in_reply_to_status_id_str") == tweet_id
+                    and tweet_author_id(result) == author_id
+                    and reply_id not in ids
+                ):
+                    ids.append(reply_id)
+            cursor = find_bottom_cursor(page)
+            pages += 1
+            if not cursor or pages >= TRACE_REPLY_PAGES:
+                break
+            page = fetch_conversation_page(scraper, tweet_id, cursor, delay)
+        return {"ids": ids}
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+            op = request.get("op")
+            if op == "node":
+                answer = node(str(request["id"]))
+            elif op == "replies":
+                answer = replies(str(request["id"]), str(request["author_id"]))
+            else:
+                answer = {"error": f"unknown trace worker op: {op}"}
+        except Exception as e:
+            answer = {"error": str(e) or e.__class__.__name__}
+        protocol.write(json.dumps(answer) + "\n")
+        protocol.flush()
+
+
 def load_scraped_tweets(output_dir: str) -> Dict[str, Dict]:
     """
     Load already scraped tweets from JSON files (for resume capability).
@@ -1459,11 +1622,21 @@ def main():
         type=str,
         help="Credentials string directly (cannot be used with --credentials-file)",
     )
+    parser.add_argument(
+        "--trace-worker",
+        action="store_true",
+        help="Serve archivr trace requests as JSON lines on stdin/stdout (see run_trace_worker)",
+    )
 
     args = parser.parse_args()
 
+    # The worker's stdout carries only protocol lines; progress output goes to stderr.
+    protocol = sys.stdout
+    if args.trace_worker:
+        sys.stdout = sys.stderr
+
     # Validate arguments
-    if not args.tweet_ids and not args.tweet_ids_file:
+    if not args.trace_worker and not args.tweet_ids and not args.tweet_ids_file:
         parser.error("Either --tweet-ids or --tweet-ids-file must be provided")
 
     if args.bare_scrape and args.advanced_info:
@@ -1475,14 +1648,16 @@ def main():
         )
 
     # Parse tweet IDs
-    print("Parsing tweet IDs...")
-    tweet_ids = parse_tweet_ids_from_args(args.tweet_ids, args.tweet_ids_file)
+    tweet_ids: Set[str] = set()
+    if not args.trace_worker:
+        print("Parsing tweet IDs...")
+        tweet_ids = parse_tweet_ids_from_args(args.tweet_ids, args.tweet_ids_file)
 
-    if not tweet_ids:
-        print("❌ No tweet IDs found. Exiting.")
-        return
+        if not tweet_ids:
+            print("❌ No tweet IDs found. Exiting.")
+            return
 
-    print(f"✓ Found {len(tweet_ids)} unique tweet ID(s)")
+        print(f"✓ Found {len(tweet_ids)} unique tweet ID(s)")
 
     # Set up directories
     output_dir = os.path.abspath(args.output_dir)
@@ -1525,6 +1700,18 @@ def main():
 
     # Initialize scraper
     scraper = SimpleTwitterScraper(cookies=cookie_dict)
+
+    if args.trace_worker:
+        run_trace_worker(
+            scraper,
+            output_dir,
+            media_dir,
+            avatars_dir,
+            args.delay_between_requests,
+            args.download_avatars,
+            protocol,
+        )
+        return
 
     # Load already scraped tweets (for resume)
     scraped_tweets = load_scraped_tweets(output_dir)

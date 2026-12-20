@@ -67,3 +67,30 @@ export function makeCaptureLinkRequest(resolved) {
     open: true,
   }
 }
+
+const TWEET_SHORTHAND_RE = /^(?:x|twitter|tweet):(?:(?:tweet|thread|trace):)?(\d+)(?::trace)?$/i
+
+export function tweetStatusId(text) {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const shorthand = trimmed.match(TWEET_SHORTHAND_RE)
+  if (shorthand) return shorthand[1]
+  if (!/^https?:\/\//i.test(trimmed)) return null
+  try {
+    const url = new URL(trimmed)
+    if (!/^(?:www\.|mobile\.)?(?:x|twitter)\.com$/i.test(url.hostname)) return null
+    return url.pathname.match(/^\/(?:i\/web|[^/]+)\/status\/(\d+)(?:\/.*)?$/i)?.[1] ?? null
+  } catch {
+    return null
+  }
+}
+
+export function applyTweetMode(text, mode) {
+  if (typeof text !== 'string') return text
+  const id = tweetStatusId(text)
+  if (!id) return text
+  if (mode === 'trace') return `x:trace:${id}`
+  if (mode === 'thread') return `x:thread:${id}`
+  return text.trim()
+}

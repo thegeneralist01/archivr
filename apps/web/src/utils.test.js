@@ -35,6 +35,7 @@ describe('entryOpenKind', () => {
     expect(entryOpenKind(detail('video', 'media/a.M4A'))).toBe('play')
     expect(entryOpenKind(detail('video', 'media/a.mp4'))).toBe('preview')
     expect(entryOpenKind(detail('tweet_thread', null))).toBe('preview')
+    expect(entryOpenKind(detail('tweet_trace', null))).toBe('preview')
     expect(entryOpenKind(detail('site', null))).toBe('preview')
     expect(entryOpenKind(detail('file', 'files/a.zip'))).toBeNull()
     expect(entryOpenKind(null)).toBeNull()

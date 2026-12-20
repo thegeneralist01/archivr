@@ -19,7 +19,7 @@ export default function PreviewModal({
   useEffect(() => {
     const handler = (e) => {
       if (e.key !== 'Escape') return
-      if (entityKind === 'tweet_thread' && /^#tweet-\d+$/.test(window.location.hash)
+      if ((entityKind === 'tweet_thread' || entityKind === 'tweet_trace') && /^#tweet-\d+$/.test(window.location.hash)
         && !document.querySelector('.tw-media-lightbox')) {
         e.preventDefault()
         window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
@@ -36,8 +36,8 @@ export default function PreviewModal({
     <div className="preview-modal-backdrop" onClick={onClose}>
       <div
         className={`preview-modal${
-          entityKind === 'tweet' || entityKind === 'tweet_thread' ? '' : ' preview-modal--full'
-        }${entityKind === 'tweet_thread' ? ' preview-modal--thread' : ''}`}
+          entityKind === 'tweet' || entityKind === 'tweet_thread' || entityKind === 'tweet_trace' ? '' : ' preview-modal--full'
+        }${entityKind === 'tweet_thread' || entityKind === 'tweet_trace' ? ' preview-modal--thread' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={entry?.title || 'Preview'}

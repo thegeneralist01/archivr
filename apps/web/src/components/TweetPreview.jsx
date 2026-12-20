@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { fetchEntryArtifacts, resolveTcoUrls } from '../api';
-import { buildTweetThread, linkedStatusIds, resolveEntityBounds, statusIdFromUrl } from './tweetThread';
+import { buildTweetForest, buildTweetThread, linkedStatusIds, resolveEntityBounds, statusIdFromUrl } from './tweetThread';
 
 // ── Date helper ────────────────────────────────────────────────────────────────
 
@@ -1347,14 +1347,15 @@ function ThreadNode({ node, artifactMap, byId, mainIds, extraIds, focusedTweetId
 
 // ── TweetPreview ───────────────────────────────────────────────────────────────
 
-export default function TweetPreview({ archiveId, entryUid, artifacts, entityKind, originalUrl, fullPage, onXArticle }) {
+export default function TweetPreview({ archiveId, entryUid, artifacts, entityKind, originalUrl, traceInfo = null, fullPage, onXArticle }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [tweets, setTweets] = useState([]);
   const [focusedTweetId, setFocusedTweetId] = useState(focusedTweetIdFromHash);
+  const isConversation = entityKind === 'tweet_thread' || entityKind === 'tweet_trace';
 
   useEffect(() => {
-    if (entityKind !== 'tweet_thread') return;
+    if (!isConversation) return;
 
     const syncFocus = () => setFocusedTweetId(focusedTweetIdFromHash());
     const clearFocus = () => {
@@ -1388,14 +1389,14 @@ export default function TweetPreview({ archiveId, entryUid, artifacts, entityKin
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('click', onClick);
     };
-  }, [entityKind, entryUid]);
+  }, [isConversation, entryUid]);
 
   // The archived JSON arrives after the initial page load. A direct link's
   // target is absent when the browser first processes its fragment.
   useEffect(() => {
-    if (entityKind !== 'tweet_thread' || loading || !focusedTweetId) return;
+    if (!isConversation || loading || !focusedTweetId) return;
     document.getElementById(`tweet-${focusedTweetId}`)?.scrollIntoView({ block: 'start' });
-  }, [entityKind, loading, focusedTweetId, tweets]);
+  }, [isConversation, loading, focusedTweetId, tweets]);
 
   useEffect(() => {
     setLoading(true);
@@ -1482,21 +1483,54 @@ export default function TweetPreview({ archiveId, entryUid, artifacts, entityKin
   // Build relpath → artifact URL map once for this entry
   const artifactMap = buildArtifactMap(archiveId, entryUid, artifacts);
 
+  const jumpToArchivedPost = event => {
+    const link = event.target instanceof Element ? event.target.closest('a[href^="#tweet-"]') : null;
+    if (!link || !event.currentTarget.contains(link)) return;
+    const id = link.getAttribute('href')?.match(/^#tweet-(\d+)$/)?.[1];
+    if (!id) return;
+    const post = document.getElementById(`tweet-${id}`);
+    if (!post) return;
+    event.preventDefault();
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + `#tweet-${id}`);
+    setFocusedTweetId(id);
+    post.scrollIntoView({ block: 'start' });
+  };
+
+  if (entityKind === 'tweet_trace') {
+    const requestedId = statusIdFromUrl(originalUrl);
+    const { trees, rows, byId, mainIds, extraIds } = buildTweetForest(tweets, requestedId);
+    const authorCount = new Set(
+      rows
+        .map(({ tweet }) => tweet.author?.id)
+        .filter(id => id != null && id !== '')
+        .map(String)
+    ).size;
+    const truncated = Boolean(traceInfo?.truncated);
+    const stoppedPosts = Number.isFinite(traceInfo?.posts) ? traceInfo.posts : rows.length;
+    const missingCount = Array.isArray(traceInfo?.missing) ? traceInfo.missing.length : 0;
+    return (
+      <div className="tw-conversation" onClickCapture={jumpToArchivedPost}>
+        <div className="tw-conversation__intro">
+          Trace · {rows.length} {rows.length === 1 ? 'post' : 'posts'} · {authorCount} {authorCount === 1 ? 'author' : 'authors'}
+        </div>
+        <div className="tw-conversation__notes">
+          <span>Later self-quotes appear only when a reply also connects them.</span>
+          {truncated && <span>Stopped at {stoppedPosts} {stoppedPosts === 1 ? 'post' : 'posts'}.</span>}
+          {missingCount > 0 && <span>{missingCount} {missingCount === 1 ? 'linked post was' : 'linked posts were'} deleted or private.</span>}
+        </div>
+        {trees.map(tree => (
+          <div key={tree.tweet.id} className="tw-trace__tree">
+            <ThreadNode node={tree} artifactMap={artifactMap} byId={byId} mainIds={mainIds} extraIds={extraIds}
+              focusedTweetId={focusedTweetId} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (entityKind === 'tweet_thread') {
     const requestedId = statusIdFromUrl(originalUrl);
     const { tree, rows, byId, mainIds, extra, extraIds } = buildTweetThread(tweets, requestedId);
-    const jumpToArchivedPost = event => {
-      const link = event.target instanceof Element ? event.target.closest('a[href^="#tweet-"]') : null;
-      if (!link || !event.currentTarget.contains(link)) return;
-      const id = link.getAttribute('href')?.match(/^#tweet-(\d+)$/)?.[1];
-      if (!id) return;
-      const post = document.getElementById(`tweet-${id}`);
-      if (!post) return;
-      event.preventDefault();
-      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + `#tweet-${id}`);
-      setFocusedTweetId(id);
-      post.scrollIntoView({ block: 'start' });
-    };
     return (
       <div className="tw-conversation" onClickCapture={jumpToArchivedPost}>
         <div className="tw-conversation__intro">Conversation · {rows.length} {rows.length === 1 ? 'post' : 'posts'}</div>

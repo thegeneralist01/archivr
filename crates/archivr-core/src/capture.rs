@@ -27,6 +27,7 @@ pub enum Source {
     X,
     Tweet,
     TweetThread,
+    TweetTrace,
     Instagram,
     Facebook,
     TikTok,
@@ -320,6 +321,9 @@ fn generate_entry_title(source: Source, meta: &PlatformMetadata) -> String {
         Source::TweetThread => {
             format!("Thread by @{}", meta.author.as_deref().unwrap_or("unknown"))
         }
+        Source::TweetTrace => {
+            format!("Trace by @{}", meta.author.as_deref().unwrap_or("unknown"))
+        }
         Source::Instagram => format!("Post by @{}", meta.author.as_deref().unwrap_or("unknown")),
         Source::Facebook => format!("Post by {}", meta.author.as_deref().unwrap_or("unknown")),
         Source::TikTok => format!("TikTok by @{}", meta.author.as_deref().unwrap_or("unknown")),
@@ -543,6 +547,30 @@ pub(crate) fn determine_source(path: &str) -> Source {
             .is_some()
         {
             return Source::Tweet;
+        }
+
+        // N:trace:id, N:tweet:id:trace, N:thread:id:trace, N:x:id:trace, N:id:trace
+        if let Some(rest) = after_scheme.strip_suffix(":trace") {
+            let id_candidate = rest
+                .strip_prefix("tweet:")
+                .or_else(|| rest.strip_prefix("x:"))
+                .or_else(|| rest.strip_prefix("thread:"));
+            let valid = match id_candidate {
+                Some(id) => parse_tweet_id(id).is_some(),
+                None => !rest.starts_with("media:") && parse_tweet_id(rest).is_some(),
+            };
+            return if valid {
+                Source::TweetTrace
+            } else {
+                Source::Other
+            };
+        }
+        if after_scheme
+            .strip_prefix("trace:")
+            .and_then(parse_tweet_id)
+            .is_some()
+        {
+            return Source::TweetTrace;
         }
 
         // N:thread:id
@@ -781,6 +809,7 @@ fn source_metadata(source: Source) -> (&'static str, &'static str, &'static str)
         Source::X => ("x", "post", "video"),
         Source::Tweet => ("x", "tweet", "tweet_json"),
         Source::TweetThread => ("x", "tweet_thread", "tweet_json"),
+        Source::TweetTrace => ("x", "tweet_trace", "tweet_json"),
         Source::Instagram => ("instagram", "post", "video"),
         Source::Facebook => ("facebook", "post", "video"),
         Source::TikTok => ("tiktok", "video", "video"),
@@ -1376,6 +1405,7 @@ fn record_tweet_entry(
     source: Source,
     tweet_id: &str,
     tweet_json_relpaths: &[String],
+    trace: Option<&downloader::tweets::TraceSummary>,
 ) -> Result<database::ArchivedEntry> {
     debug_assert!(run.run_uid.starts_with("run_"));
     debug_assert!(item.item_uid.starts_with("item_"));
@@ -1420,11 +1450,16 @@ fn record_tweet_entry(
             title: Some(tweet_title),
             visibility: "private".to_string(),
             representation_kind: representation_kind.to_string(),
-            source_metadata_json: json!({
-                "tweet_id": tweet_id,
-                "requested_locator": requested_locator
-            })
-            .to_string(),
+            source_metadata_json: {
+                let mut source_meta = json!({
+                    "tweet_id": tweet_id,
+                    "requested_locator": requested_locator
+                });
+                if let Some(trace) = trace {
+                    source_meta["trace"] = serde_json::to_value(trace)?;
+                }
+                source_meta.to_string()
+            },
             display_metadata_json: None,
         },
     )?;
@@ -2152,8 +2187,11 @@ fn perform_capture_inner(
         });
     }
 
-    // Sources: Tweets or Twitter Threads
-    if matches!(source, Source::Tweet | Source::TweetThread) {
+    // Sources: Tweets, Twitter Threads, or Tweet Traces
+    if matches!(
+        source,
+        Source::Tweet | Source::TweetThread | Source::TweetTrace
+    ) {
         let tweet_id = match downloader::tweets::tweet_id_from_path(locator) {
             Some(tweet_id) => tweet_id,
             None => {
@@ -2166,6 +2204,12 @@ fn perform_capture_inner(
             }
         };
 
+        let tweet_mode = match source {
+            Source::TweetThread => downloader::tweets::TweetMode::Thread,
+            Source::TweetTrace => downloader::tweets::TweetMode::Trace,
+            _ => downloader::tweets::TweetMode::Single,
+        };
+
         // Tweet shorthands (tweet:ID) don't expand to a URL, so `canonical_url`
         // won't match x.com patterns. Always resolve cookies against x.com so
         // that wildcard/global rules containing `ct0`+`auth_token` are picked up.
@@ -2173,16 +2217,16 @@ fn perform_capture_inner(
             resolve_cookies_for_url(&config.cookie_rules, "https://x.com/"),
             session,
         );
-        match downloader::tweets::archive(
+        match downloader::tweets::archive_mode(
             &conn,
             reader,
             locator,
-            source == Source::TweetThread,
+            tweet_mode,
             store_path,
             &timestamp,
             &tweet_cookies,
         ) {
-            Ok(tweet_json_relpaths) => {
+            Ok(output) => {
                 let tx = conn.transaction()?;
                 let tweet_entry = record_tweet_entry(
                     &tx,
@@ -2193,7 +2237,8 @@ fn perform_capture_inner(
                     locator,
                     source,
                     &tweet_id,
-                    &tweet_json_relpaths,
+                    &output.relpaths,
+                    output.trace.as_ref(),
                 )?;
                 database::refresh_entry_cached_bytes(&tx, tweet_entry.id)?;
                 database::finish_archive_run(&tx, run.id)?;
@@ -2588,8 +2633,11 @@ pub fn perform_rearchive(
         Some(e) => e,
     };
 
-    // Only tweet / tweet_thread entries can be re-archived this way.
-    if entry.entity_kind != "tweet" && entry.entity_kind != "tweet_thread" {
+    // Only tweet / tweet_thread / tweet_trace entries can be re-archived this way.
+    if entry.entity_kind != "tweet"
+        && entry.entity_kind != "tweet_thread"
+        && entry.entity_kind != "tweet_trace"
+    {
         return Ok(RearchiveResult {
             status: "not_a_tweet".to_string(),
             message: format!("entry is '{}', not a tweet", entry.entity_kind),
@@ -2608,7 +2656,11 @@ pub fn perform_rearchive(
         });
     }
 
-    let is_thread = entry.entity_kind == "tweet_thread";
+    let tweet_mode = match entry.entity_kind.as_str() {
+        "tweet_thread" => downloader::tweets::TweetMode::Thread,
+        "tweet_trace" => downloader::tweets::TweetMode::Trace,
+        _ => downloader::tweets::TweetMode::Single,
+    };
     let timestamp = format!(
         "{}-{}",
         chrono::Local::now().format("%Y-%m-%dT%H-%M-%S%.3f"),
@@ -2617,15 +2669,15 @@ pub fn perform_rearchive(
     let tweet_cookies = resolve_cookies_for_url(&config.cookie_rules, "https://x.com/");
 
     // Run the scraper (staged). If this fails, existing data is untouched.
-    let tweet_json_relpaths = match downloader::tweets::rearchive(
+    let output = match downloader::tweets::rearchive_mode(
         &conn,
         &requested_locator,
-        is_thread,
+        tweet_mode,
         store_path,
         &timestamp,
         &tweet_cookies,
     ) {
-        Ok(relpaths) => relpaths,
+        Ok(output) => output,
         Err(e) => {
             return Ok(RearchiveResult {
                 status: "scraper_failed".to_string(),
@@ -2638,7 +2690,12 @@ pub fn perform_rearchive(
     {
         let tx = conn.transaction()?;
         database::delete_entry_artifacts(&tx, entry.id)?;
-        register_tweet_artifacts(&tx, reader, entry.id, &tweet_json_relpaths, None)?;
+        register_tweet_artifacts(&tx, reader, entry.id, &output.relpaths, None)?;
+        if let Some(trace) = &output.trace {
+            let mut updated_meta = meta.clone();
+            updated_meta["trace"] = serde_json::to_value(trace)?;
+            database::update_entry_source_metadata(&tx, entry.id, &updated_meta.to_string())?;
+        }
         tx.commit()?;
     }
 
@@ -2646,7 +2703,7 @@ pub fn perform_rearchive(
 
     eprintln!(
         "info: rearchived entry {entry_uid}: {} tweet JSONs",
-        tweet_json_relpaths.len()
+        output.relpaths.len()
     );
 
     Ok(RearchiveResult {
@@ -2665,6 +2722,18 @@ mod tests {
     struct TestCase<'a> {
         url: &'a str,
         expected: Source,
+    }
+
+    #[test]
+    fn test_tweet_trace_entry_title() {
+        let meta = PlatformMetadata {
+            author: Some("alice".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            generate_entry_title(Source::TweetTrace, &meta),
+            "Trace by @alice"
+        );
     }
 
     #[test]
@@ -2709,6 +2778,34 @@ mod tests {
             TestCase {
                 url: "tweet:thread:1234567890",
                 expected: Source::TweetThread,
+            },
+            TestCase {
+                url: "x:trace:1234567890",
+                expected: Source::TweetTrace,
+            },
+            TestCase {
+                url: "twitter:trace:1234567890",
+                expected: Source::TweetTrace,
+            },
+            TestCase {
+                url: "tweet:trace:1234567890",
+                expected: Source::TweetTrace,
+            },
+            TestCase {
+                url: "x:tweet:1234567890:trace",
+                expected: Source::TweetTrace,
+            },
+            TestCase {
+                url: "x:thread:1234567890:trace",
+                expected: Source::TweetTrace,
+            },
+            TestCase {
+                url: "twitter:tweet:1234567890:trace",
+                expected: Source::TweetTrace,
+            },
+            TestCase {
+                url: "x:media:1234567890:trace",
+                expected: Source::Other,
             },
             TestCase {
                 url: "tweet:not-a-number",
@@ -3930,6 +4027,7 @@ mod tests {
             Source::Tweet,
             "123",
             std::slice::from_ref(&tweet.raw_relpath),
+            None,
         )
         .unwrap();
         database::finish_archive_run(&conn, run.id).unwrap();
@@ -4324,6 +4422,7 @@ mod tests {
                 Source::Tweet,
                 "555",
                 &[blob.raw_relpath],
+                None,
             )
             .unwrap();
             Fixture {
