@@ -119,6 +119,7 @@ fn kind_label(entity_kind: &str) -> &str {
         "album" => "Album",
         "post" | "tweet" => "Post",
         "tweet_thread" => "Thread",
+        "tweet_trace" => "Trace",
         "story" => "Story",
         "page" => "Page",
         "site" => "Site",

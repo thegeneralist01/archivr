@@ -82,6 +82,70 @@ export function buildTweetThread(tweets, requestedId) {
   return { tree, rows, byId, mainIds, extra, extraIds };
 }
 
+function compareStatusIds(a, b) {
+  try {
+    const ba = BigInt(a);
+    const bb = BigInt(b);
+    return ba < bb ? -1 : ba > bb ? 1 : 0;
+  } catch {
+    return String(a).localeCompare(String(b));
+  }
+}
+
+export function buildTweetForest(tweets, _requestedId) {
+  const byId = new Map();
+  tweets.forEach(tweet => {
+    if (tweet?.id && !byId.has(String(tweet.id))) byId.set(String(tweet.id), tweet);
+  });
+
+  if (byId.size === 0) {
+    return { trees: [], tree: null, rows: [], byId, mainIds: new Set(), extra: [], extraIds: new Set() };
+  }
+
+  const children = new Map();
+  const roots = [];
+  for (const tweet of byId.values()) {
+    const id = String(tweet.id);
+    const parentId = String(tweet.in_reply_to_status_id || '');
+    if (parentId && parentId !== id && byId.has(parentId)) {
+      if (!children.has(parentId)) children.set(parentId, []);
+      children.get(parentId).push(tweet);
+    } else {
+      roots.push(tweet);
+    }
+  }
+  roots.sort((a, b) => compareStatusIds(a.id, b.id));
+
+  const rows = [];
+  const mainIds = new Set();
+  function visit(tweet, depth) {
+    const id = String(tweet.id);
+    if (mainIds.has(id)) return null;
+    mainIds.add(id);
+    rows.push({ tweet, depth });
+    return {
+      tweet,
+      children: (children.get(id) || []).map(child => visit(child, depth + 1)).filter(Boolean),
+    };
+  }
+
+  const trees = roots.map(root => visit(root, 0)).filter(Boolean);
+
+  if (mainIds.size < byId.size) {
+    const remaining = [...byId.values()]
+      .filter(tweet => !mainIds.has(String(tweet.id)))
+      .sort((a, b) => compareStatusIds(a.id, b.id));
+    for (const tweet of remaining) {
+      if (!mainIds.has(String(tweet.id))) {
+        const node = visit(tweet, 0);
+        if (node) trees.push(node);
+      }
+    }
+  }
+
+  return { trees, tree: trees[0] ?? null, rows, byId, mainIds, extra: [], extraIds: new Set() };
+}
+
 export function statusIdFromUrl(value) {
   try {
     const url = new URL(value);

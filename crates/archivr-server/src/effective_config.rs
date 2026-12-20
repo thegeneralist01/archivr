@@ -180,6 +180,24 @@ pub(crate) static ENV_VARS: &[EnvSpec] = &[
         Some("python3"),
         "Python executable for the tweet scraper.",
     ),
+    spec(
+        "ARCHIVR_TWEET_TRACE_MAX_POSTS",
+        "tools",
+        Some("300"),
+        "Maximum number of posts collected by an X tweet trace.",
+    ),
+    spec(
+        "ARCHIVR_TWEET_TRACE_MAX_HOPS",
+        "tools",
+        None,
+        "Optional maximum cross-author quote depth for an X tweet trace (unlimited when unset).",
+    ),
+    spec(
+        "ARCHIVR_TWEET_TRACE_MAX_REQUESTS",
+        "tools",
+        Some("600"),
+        "Maximum TweetDetail worker requests per X tweet trace.",
+    ),
     // summaries
     secret(
         "ARCHIVR_ANTHROPIC_API_KEY",

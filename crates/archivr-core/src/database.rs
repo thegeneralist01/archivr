@@ -1792,7 +1792,7 @@ pub fn list_run_thread_entries(
     let mut stmt = conn.prepare(
         "SELECT e.entry_uid, e.title FROM archived_entries e
          JOIN archive_runs r ON r.id = e.archive_run_id
-         WHERE r.run_uid = ?1 AND e.entity_kind = 'tweet_thread' AND e.parent_entry_id IS NULL
+         WHERE r.run_uid = ?1 AND e.entity_kind IN ('tweet_thread', 'tweet_trace') AND e.parent_entry_id IS NULL
          ORDER BY e.id",
     )?;
     let rows = stmt.query_map([run_uid], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -4552,6 +4552,19 @@ pub fn delete_entry_artifacts(conn: &Connection, entry_id: i64) -> Result<usize>
         "DELETE FROM entry_artifacts WHERE entry_id = ?1",
         [entry_id],
     )?)
+}
+
+/// Replaces `source_metadata_json` on an existing archived entry.
+pub fn update_entry_source_metadata(
+    conn: &Connection,
+    entry_id: i64,
+    source_metadata_json: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE archived_entries SET source_metadata_json = ?1 WHERE id = ?2",
+        params![source_metadata_json, entry_id],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

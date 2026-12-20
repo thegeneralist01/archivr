@@ -154,7 +154,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
   const [bulkTitleProgress, setBulkTitleProgress] = useState({ done: 0, total: 0 })
   const [bulkTitleSummary, setBulkTitleSummary] = useState({ updated: 0, failed: 0, firstError: '' })
   const bulkTitleSeqRef = useRef(0)
-  const bulkThreads = (selectedEntries || []).filter(e => e.entity_kind === 'tweet_thread')
+  const bulkThreads = (selectedEntries || []).filter(e => e.entity_kind === 'tweet_thread' || e.entity_kind === 'tweet_trace')
   const bulkSkipped = (selectedUids?.size || 0) - bulkThreads.length
   const bulkSelectionKey = selectedUids ? [...selectedUids].sort().join(',') : ''
   useEffect(() => {
@@ -1193,7 +1193,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
 
           <div className="rail-section">
             <div className="rail-section-heading">Actions</div>
-            {detail && (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread') && (
+            {detail && (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread' || detail.summary.entity_kind === 'tweet_trace') && (
               <>
                 <button
                   className="rail-rearchive-btn"
@@ -1208,7 +1208,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
                 {rearchiveState === 'error' && (
                   <p className="form-msg form-msg--err" style={{ marginTop: '6px' }}>{rearchiveError}</p>
                 )}
-                {detail.summary.entity_kind === 'tweet_thread' && (
+                {(detail.summary.entity_kind === 'tweet_thread' || detail.summary.entity_kind === 'tweet_trace') && (
                   <>
                     <button
                       className="rail-rearchive-btn"
@@ -1231,7 +1231,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
             )}
             <button
               className="rail-rearchive-btn"
-              style={{ marginTop: detail && (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread') ? '8px' : undefined }}
+              style={{ marginTop: detail && (detail.summary.entity_kind === 'tweet' || detail.summary.entity_kind === 'tweet_thread' || detail.summary.entity_kind === 'tweet_trace') ? '8px' : undefined }}
               data-shortcut="export"
               onClick={() => setExportOpen(true)}
             >

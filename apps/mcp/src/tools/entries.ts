@@ -97,7 +97,7 @@ export const searchEntries = defineTool({
     "tag:</full/tag/path> (the server needs the leading slash, e.g. tag:/dev/rust). Values cannot contain spaces. " +
     "Any other word containing a colon is rejected as an unknown prefix (so search URLs with url:example.com, not https://...). " +
     "Remaining words are matched as free text: every word (or \"double quoted\" phrase) must occur, case-insensitively, in the title, URL, note, " +
-    "latest summary or archived contents (post and thread text, page text, pasted text, subtitles and transcripts, including a playlist's or crawl's children). " +
+    "latest summary or archived contents (post, thread and trace text, page text, pasted text, subtitles and transcripts, including a playlist's or crawl's children). " +
     "The `tag` argument is an alternative to tag:<path> in `q` (searching by tag also finds child entries). " +
     "Returns compact rows, paged with limit/offset; a row whose contents matched carries `matches`: field (content, transcript, summary, note), " +
     "a snippet around the first match, the occurrence count, and child_entry_uid/child_title when the match is in a child entry.",

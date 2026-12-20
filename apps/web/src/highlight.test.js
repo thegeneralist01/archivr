@@ -58,6 +58,7 @@ test('matchRanges reports offsets and respects the limit', () => {
 
 test('matchFieldLabel names the field for the entry kind', () => {
   expect(matchFieldLabel({ field: 'content' }, 'tweet_thread')).toBe('Thread')
+  expect(matchFieldLabel({ field: 'content' }, 'tweet_trace')).toBe('Trace')
   expect(matchFieldLabel({ field: 'content' }, 'document')).toBe('Text')
   expect(matchFieldLabel({ field: 'content' }, 'page')).toBe('Page')
   expect(matchFieldLabel({ field: 'transcript' }, 'video')).toBe('Transcript')

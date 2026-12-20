@@ -128,7 +128,7 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `probe_url` | user | read, open-world | Run yt-dlp against a URL to list the video qualities before capturing. |
 | `probe_playlist` | user | read, open-world | List the items of a YouTube playlist or channel, YouTube Music playlist, or Spotify album or playlist. |
 | `generate_text_title` | user | read, open-world | Ask a server-configured LLM to suggest a title for a text body (max 2 MiB). |
-| `rearchive_entry` | user | destructive, open-world | Re-fetch a tweet or tweet thread and replace the entry's archived artifacts on success; if the scrape fails the existing data is kept. |
+| `rearchive_entry` | user | destructive, open-world | Re-fetch a tweet, tweet thread, or tweet trace and replace the entry's archived artifacts on success; if the scrape fails the existing data is kept. |
 | `list_capture_jobs` | user | read | List capture jobs in an archive, newest first, optionally filtered by status. |
 | `get_capture_job` | user | read | Get one capture job: status, error, produced entries and per-item outcomes (items capped at 200). |
 | `cancel_capture_job` | user | write | Stop a pending or running crawl, keeping pages already archived. |
@@ -136,7 +136,7 @@ Columns: **Role** is the minimum role for the tool to be shown. The server still
 | `get_summary` | user | read | Read the latest completed summary of an entry and the latest generation attempt. |
 | `summarize_entry` | user | write, open-world | Generate an LLM summary of an entry with a server-configured provider. |
 | `write_summary` | user | write | Save an agent-written summary (tldr, summary, tags) as the entry's current summary; earlier summaries are kept. |
-| `generate_thread_title` | user | write, open-world | Name an X (Twitter) thread entry with an LLM and save it as the entry title (overwrites the current title). |
+| `generate_thread_title` | user | write, open-world | Name an X (Twitter) thread or trace entry with an LLM and save it as the entry title (overwrites the current title). |
 | `list_transcription_engines` | user | read | List the local speech-to-text engines enabled on the server. |
 | `get_transcription` | user | read | Inspect an entry's subtitle/transcript tracks, transcription status, and optionally reduced plain transcript text. |
 | `transcribe_entry` | user | write, open-world | Transcribe any archived video or audio entry locally into a saved WebVTT subtitle track. |

@@ -160,7 +160,7 @@ export const captureUrl = defineTool({
   annotations: openWorld(WRITE),
   input: {
     ...archiveInput,
-    locator: z.string().min(1).describe("The URL (or supported shorthand) to archive"),
+    locator: z.string().min(1).describe("The URL (or supported shorthand, e.g. x:thread:ID, x:trace:ID) to archive"),
     ...urlOptionInputs,
     ...waitInput(CAPTURE_WAIT_S),
   },
@@ -271,7 +271,7 @@ export const rearchiveEntry = defineTool({
   name: "rearchive_entry",
   title: "Re-archive an entry",
   description:
-    "DESTRUCTIVE: re-fetch an existing tweet or tweet-thread entry from the network and, on success, replace the entry's archived " +
+    "DESTRUCTIVE: re-fetch an existing tweet, tweet_thread, or tweet_trace entry from the network and, on success, replace the entry's archived " +
     "artifacts (the raw tweet JSON files and their media) with the freshly scraped ones; the previous versions are no longer attached " +
     "to the entry. Its uid, title, archived time, tags and collections stay. If the scraper fails (tweet deleted or private) the existing archived data is preserved unchanged. " +
     "Only tweet entries are supported (other kinds end as a failed job). Requires confirm: true. " +
@@ -281,7 +281,7 @@ export const rearchiveEntry = defineTool({
   annotations: openWorld(DESTRUCTIVE),
   input: {
     ...archiveInput,
-    entry_uid: z.string().min(1).describe("Tweet or tweet_thread entry to refresh"),
+    entry_uid: z.string().min(1).describe("Tweet, tweet_thread, or tweet_trace entry to refresh"),
     ...confirmInput,
     ...waitInput(CAPTURE_WAIT_S),
   },

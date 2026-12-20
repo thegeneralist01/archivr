@@ -98,6 +98,7 @@ export function matchFieldLabel(match, entityKind) {
   if (match?.field === 'note') return 'Note'
   if (entityKind === 'tweet') return 'Post'
   if (entityKind === 'tweet_thread') return 'Thread'
+  if (entityKind === 'tweet_trace') return 'Trace'
   if (entityKind === 'document') return 'Text'
   return 'Page'
 }

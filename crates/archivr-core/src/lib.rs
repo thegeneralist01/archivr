@@ -23,4 +23,5 @@ pub mod summarizer;
 pub mod text_title;
 pub mod thread_title;
 pub mod transcriber;
+pub mod tweet_trace;
 pub mod twitter;

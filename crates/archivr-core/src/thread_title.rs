@@ -207,9 +207,9 @@ pub fn load_thread_title_input(
     else {
         return Ok(None);
     };
-    if entity_kind != "tweet_thread" {
+    if entity_kind != "tweet_thread" && entity_kind != "tweet_trace" {
         return Err(anyhow::Error::new(ThreadTitleUserError(format!(
-            "entry is '{entity_kind}', not an X thread; titles can only be generated for threads"
+            "entry is '{entity_kind}', not an X thread or trace; titles can only be generated for threads and traces"
         ))));
     }
 

@@ -1,6 +1,6 @@
 import { useId, useRef, useEffect, useState } from 'react'
 import * as defaultApi from '../api'
-import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError } from '../captureRequests'
+import { capturePersistenceKey, captureDraftItems, applyGeneratedTitle, applyTitleGenerationError, tweetStatusId, applyTweetMode } from '../captureRequests'
 import { toRows, validateBrowserData, buildBrowserSessionPayload } from '../browserData.js'
 import { BrowserSessionToggle, BrowserDataSection } from './CaptureBrowserData.jsx'
 import { isWholeTweetUrl, isVideoSource, isPlaylistSource, isCrawlableLocator, crawlScopeLabels, crawlSummary } from '../crawl.js'
@@ -130,6 +130,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
   const fileInputRef = useRef(null)
   const [dragOver, setDragOver] = useState(false)
   const [note, setNote] = useState('')
+  const [tweetThread, setTweetThread] = useState(false)
+  const [tweetTrace, setTweetTrace] = useState(false)
   const purposeId = useId()
   const purposeDescId = useId()
   // Mirror of items state kept in a ref so the native 'close' event handler
@@ -180,6 +182,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       requestRef.current = { requestKey, draftKey }
       setItems(loadItems(initialItems, draftKey, false))
       setNote('')
+      setTweetThread(false)
+      setTweetTrace(false)
       return
     }
     const drafts = items.filter(it => it.kind !== 'file')
@@ -354,6 +358,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       if (!wasOpenRef.current && !isFirstRenderRef.current && initialItems == null && requestKey == null) {
         setItems([makeItem()])
         setNote('')
+        setTweetThread(false)
+        setTweetTrace(false)
       }
       wasOpenRef.current = true
       isFirstRenderRef.current = false
@@ -548,6 +554,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     }
     // Capture all submission data before any state changes
     const captureNote = note.trim()
+    const tweetMode = tweetTrace ? 'trace' : tweetThread ? 'thread' : 'post'
     const submissions = toSubmit.map(it => {
       if (it.kind === 'file') {
         return { type: 'file', locator: it.uploadLocator, quality: 'best', extraExtensions: {}, note: captureNote }
@@ -555,13 +562,14 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
       if (it.kind === 'text') {
         return { type: 'text', title: it.title.trim(), body: it.body, mime: it.mime, note: captureNote }
       }
-      const locator = it.locator.trim()
+      const rawLocator = it.locator.trim()
+      const locator = applyTweetMode(rawLocator, tweetMode)
       // Cookies are host-scoped; localStorage is scoped to the exact origin.
-      const sessionPayload = browserSession?.appliesTo(locator)
+      const sessionPayload = browserSession?.appliesTo(rawLocator)
         ? buildBrowserSessionPayload({
             pageUrl: browserSession.pageUrl,
             useCookies: effectiveUseCookies,
-            includeStorage: effectiveIncludeStorage && !!browserSession.storageAppliesTo?.(locator),
+            includeStorage: effectiveIncludeStorage && !!browserSession.storageAppliesTo?.(rawLocator),
             cookieRows: browserData.cookieRows,
             storageRows: browserData.storageRows,
           })
@@ -598,6 +606,8 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     isSubmittingRef.current = true
     setItems([makeItem()])
     setNote('')
+    setTweetThread(false)
+    setTweetTrace(false)
     dialogRef.current?.close()
     // Submit each in background
     submissions.forEach(submission =>
@@ -847,6 +857,16 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
     )
   )
 
+  const tweetCount = items.filter(
+    it => it.kind !== 'file' && it.kind !== 'text' && tweetStatusId(it.locator)
+  ).length
+  useEffect(() => {
+    if (tweetCount === 0) {
+      setTweetThread(false)
+      setTweetTrace(false)
+    }
+  }, [tweetCount])
+
   // ── Browser session computed values ─────────────────────────────────────────
   const browserApplicable = !!browserSession && items.some(
     it => it.kind !== 'text' && it.kind !== 'file' && it.locator.trim() && browserSession.appliesTo(it.locator.trim())
@@ -927,6 +947,42 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
             )
           ))}
         </div>
+
+        {tweetCount > 0 && (
+          <div className="capture-tweet-modes">
+            <label className="capture-browser-session-row capture-tweet-mode-row">
+              <input
+                type="checkbox"
+                checked={tweetThread || tweetTrace}
+                disabled={tweetTrace}
+                onChange={e => setTweetThread(e.target.checked)}
+              />
+              <span className="capture-tweet-mode-text">
+                <span className="capture-browser-session-label">Thread</span>
+                <span className="capture-tweet-mode-hint">the reply chain this post belongs to</span>
+              </span>
+            </label>
+            <label className="capture-browser-session-row capture-tweet-mode-row">
+              <input
+                type="checkbox"
+                checked={tweetTrace}
+                onChange={e => setTweetTrace(e.target.checked)}
+              />
+              <span className="capture-tweet-mode-text">
+                <span className="capture-browser-session-label">Trace</span>
+                <span className="capture-tweet-mode-hint">everything this author linked to it by replies and quotes, plus quoted authors</span>
+              </span>
+            </label>
+            {tweetTrace && (
+              <div className="capture-tweet-mode-note">
+                A post where the author later quotes one of their own posts is found only when a reply also connects it.
+              </div>
+            )}
+            {tweetCount > 1 && (
+              <div className="capture-tweet-mode-count">Applies to {tweetCount} posts</div>
+            )}
+          </div>
+        )}
 
         {/* Hidden file input */}
         {allowFileUpload && <input

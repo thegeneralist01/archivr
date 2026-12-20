@@ -230,13 +230,13 @@ export const generateThreadTitle = defineTool({
   name: "generate_thread_title",
   title: "Generate thread title",
   description:
-    "Name an X (Twitter) thread entry with a cheap LLM from a server-configured provider and SAVE the result as the entry title " +
+    "Name an X (Twitter) thread or trace entry with a cheap LLM from a server-configured provider and SAVE the result as the entry title " +
     "(overwrites the current title). Synchronous; may take up to a minute. A 400 names the missing server environment variable; " +
-    "non-thread entries are rejected.",
+    "entries other than tweet_thread and tweet_trace are rejected.",
   toolset: "capture",
   minRole: "user",
   annotations: openWorld(WRITE),
-  input: { ...archiveInput, entry_uid: z.string().min(1).describe("Thread entry uid"), provider: providerInput },
+  input: { ...archiveInput, entry_uid: z.string().min(1).describe("Thread or trace entry uid"), provider: providerInput },
   async handler(args, ctx) {
     const archive = await ctx.archive(args);
     const result = await ctx.client.request(
