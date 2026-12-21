@@ -69,6 +69,12 @@ enum Command {
         /// Skip linked files larger than this many MiB (0 = no limit)
         #[arg(long, value_name = "N", default_value_t = 0, requires = "crawl")]
         crawl_max_file_mib: u32,
+        /// Outside links: off or preapprove-all (interactive review uses the web UI or MCP)
+        #[arg(long, default_value = "off", value_name = "MODE", requires = "crawl", value_parser = parse_external_links)]
+        external_links: crawl::ExternalMode,
+        /// Maximum pages per outside host (0 = only the global page limit)
+        #[arg(long, default_value_t = crawl::DEFAULT_MAX_PAGES_PER_EXTERNAL_HOST, value_name = "N", requires = "crawl", value_parser = clap::value_parser!(u32).range(0..=1000))]
+        crawl_max_pages_per_external_host: u32,
     },
     Init {
         /// Path to initialize the archive in
@@ -185,6 +191,8 @@ fn main() -> Result<()> {
             ignore_robots,
             crawl_no_files,
             crawl_max_file_mib,
+            external_links,
+            crawl_max_pages_per_external_host,
         } => {
             // Validated before capturing so a typo fails fast instead of after the download.
             let title_kinds = auto_title_kinds(auto_title_providers.as_deref())?;
@@ -207,6 +215,9 @@ fn main() -> Result<()> {
                     respect_robots: !ignore_robots,
                     include_files: !crawl_no_files,
                     max_file_mib: crawl_max_file_mib,
+                    external_mode: external_links,
+                    max_pages_per_external_host: crawl_max_pages_per_external_host,
+                    classify_external: false,
                 })
             } else {
                 None
@@ -221,6 +232,7 @@ fn main() -> Result<()> {
                 ..CaptureConfig::default()
             };
             let reader = blob_reader(&archive_paths)?;
+            // Crawls run as durable slices until terminal (core `crawl::perform_crawl`).
             let result = archivr_core::capture::perform_capture(
                 &archive_paths,
                 reader.as_ref(),
@@ -305,6 +317,18 @@ fn main() -> Result<()> {
             YtDlpCmd::Update { version } => yt_dlp_update(version.as_deref()),
             YtDlpCmd::Status => yt_dlp_status(),
         },
+    }
+}
+
+fn parse_external_links(raw: &str) -> std::result::Result<crawl::ExternalMode, String> {
+    match raw {
+        "off" => Ok(crawl::ExternalMode::Off),
+        "preapprove-all" => Ok(crawl::ExternalMode::PreapproveAll),
+        "prompt" => Err(
+            "prompt mode requires the web UI or MCP; the local CLI supports off or preapprove-all"
+                .into(),
+        ),
+        _ => Err("external links must be off or preapprove-all".into()),
     }
 }
 
@@ -458,11 +482,12 @@ fn yt_dlp_update(requested_version: Option<&str>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate_row, format_status_row};
+    use super::{Args, Command, candidate_row, crawl, format_status_row};
     use archivr_core::downloader::ytdlp::{
         YT_DLP_FORCE_ENV, forced_yt_dlp, probe_version, resolve_yt_dlp_uncached,
     };
     use archivr_core::downloader::ytdlp_tools::ToolCandidate;
+    use clap::Parser;
     use std::path::Path;
 
     /// Writes an executable script to `path` (callers must use a fresh path each time), then
@@ -543,6 +568,61 @@ mod tests {
             ),
             "force (ARCHIVR_JS_RUNTIME)\tpython\tinvalid: unknown runtime python \
              (expected deno, node, bun or quickjs)\t"
+        );
+    }
+
+    #[test]
+    fn external_crawl_flags_require_crawl_and_prompt_points_to_remote_review() {
+        for flags in [
+            vec!["--external-links", "preapprove-all"],
+            vec!["--crawl-max-pages-per-external-host", "30"],
+        ] {
+            let mut args = vec!["archivr", "archive", "https://example.com/"];
+            args.extend(flags);
+            assert!(Args::try_parse_from(args).is_err());
+        }
+        let error = Args::try_parse_from([
+            "archivr",
+            "archive",
+            "https://example.com/",
+            "--crawl",
+            "--external-links",
+            "prompt",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("web UI or MCP"), "{error}");
+        let args = Args::try_parse_from([
+            "archivr",
+            "archive",
+            "https://example.com/",
+            "--crawl",
+            "--external-links",
+            "preapprove-all",
+            "--crawl-max-pages-per-external-host",
+            "0",
+        ])
+        .unwrap();
+        let Command::Archive {
+            external_links,
+            crawl_max_pages_per_external_host,
+            ..
+        } = args.command
+        else {
+            panic!("expected archive command")
+        };
+        assert_eq!(external_links, crawl::ExternalMode::PreapproveAll);
+        assert_eq!(crawl_max_pages_per_external_host, 0);
+        assert!(
+            Args::try_parse_from([
+                "archivr",
+                "archive",
+                "https://example.com/",
+                "--crawl",
+                "--crawl-max-pages-per-external-host",
+                "1001",
+            ])
+            .is_err()
         );
     }
 

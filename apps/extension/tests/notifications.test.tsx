@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Notifications } from "../src/notifications";
+import {
+  crawlWaitingNotice,
+  Notifications,
+  useCaptureNotifications,
+  type NoticeInput,
+} from "../src/notifications";
 
 test("renders nothing when there are no notices", () => {
   expect(
@@ -78,6 +83,61 @@ test("renders per-type TTLs, persistent info filament, short locator, and collap
   expect(markup).toContain('aria-label="Dismiss notification"');
   expect(markup).toContain(">Open in Archivr</button>");
   expect(markup).not.toContain(">×<");
+});
+
+test("a crawl waiting for review raises one dismissible notice per waiting period with an Open action", () => {
+  const raised: NoticeInput[] = [];
+  let feedback!: ReturnType<typeof useCaptureNotifications>;
+  function Harness() {
+    feedback = useCaptureNotifications((input) => raised.push(input), () => {});
+    return null;
+  }
+  renderToStaticMarkup(<Harness />);
+  feedback.onJobStarted({ id: "bg", jobUid: "job-1", locator: "https://docs.example/guide/" });
+  expect(raised.at(-1)?.message).toBe("Capturing… You can close this tab.");
+
+  // Polls repeat progress; only the first waiting poll raises a notice.
+  feedback.onJobProgress("bg", { state: "crawling", pending_review: 0 });
+  feedback.onJobProgress("bg", { state: "awaiting_review", pending_review: 12 });
+  feedback.onJobProgress("bg", { state: "awaiting_review", pending_review: 12 });
+  feedback.onJobProgress("bg", { state: "awaiting_review", pending_review: 11 });
+  expect(raised).toHaveLength(2);
+  expect(raised[1]).toMatchObject({
+    id: "job-1",
+    jobUid: "job-1",
+    type: "info",
+    locator: "https://docs.example/guide/",
+    message: "Crawl waiting for review · 12 links",
+  });
+
+  // Approving in Archivr resumes the crawl; the slot returns to its progress notice.
+  feedback.onJobProgress("bg", { state: "crawling" });
+  expect(raised).toHaveLength(3);
+  expect(raised[2].message).toBe("Capturing… You can close this tab.");
+  // Unknown jobs are ignored.
+  feedback.onJobProgress("other", { state: "awaiting_review", pending_review: 1 });
+  expect(raised).toHaveLength(3);
+
+  const markup = renderToStaticMarkup(
+    <Notifications notices={[{ ...raised[1], id: "job-1" }]} onDismiss={() => {}} />,
+  );
+  expect(markup).toContain('class="toast toast--info"');
+  expect(markup).toContain('data-paused="false"');
+  expect(markup).toContain("Crawl waiting for review · 12 links");
+  expect(markup).toContain('class="toast-chevron"');
+  expect(markup).toContain(">Open in Archivr</button>");
+  expect(markup).not.toContain("Add to Collection");
+});
+
+test("waiting notice text covers singular, unknown counts, paused crawls and non-waiting states", () => {
+  expect(crawlWaitingNotice("j", { state: "awaiting_review", pending_review: 1 })?.message).toBe(
+    "Crawl waiting for review · 1 link",
+  );
+  expect(crawlWaitingNotice("j", { state: "awaiting_review" })?.message).toBe("Crawl waiting for review");
+  expect(crawlWaitingNotice("j", { state: "paused_restart", pending_review: 3 })?.message).toBe("Crawl paused");
+  for (const state of ["submitted", "crawling", "cooling_down", "completed", undefined])
+    expect(crawlWaitingNotice("j", { state })).toBeNull();
+  expect(crawlWaitingNotice("j", null)).toBeNull();
 });
 
 test("collection action is available only for completed capture feedback", () => {

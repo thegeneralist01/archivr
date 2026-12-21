@@ -41,7 +41,9 @@ and secret references.
 | `ARCHIVR_STATE_DIR` | platform state dir | Where `archivr yt-dlp update` and Settings › Instance › yt-dlp install yt-dlp and Deno. Docker sets `/data/archivr-state` |
 | `ARCHIVR_SINGLE_FILE` | `single-file` | single-file-cli binary for web page archiving |
 | `ARCHIVR_CHROME` | `chromium` | Chromium executable passed to single-file |
-| `ARCHIVR_CHROME_ARGS` | — | Extra space-separated Chromium flags (Docker sets `--no-sandbox`) |
+| `ARCHIVR_CHROME_ARGS` | — | Extra space-separated Chromium flags (Docker sets `--no-sandbox`). Proxy flags are ignored for crawl pages, which always go through archivr's network guard |
+| `ARCHIVR_SINGLE_FILE_GUARD` | — | Guarded SingleFile runner used for crawl pages (blocks navigation to unapproved sites); the Nix wrappers and Docker image set it |
+| `ARCHIVR_CRAWL_ALLOW_PRIVATE` | — | Server-admin allowlist of comma-separated CIDRs and hostnames for private or local crawl destinations (LAN, Tailnet), including private starting URLs. Capture requests cannot bypass it |
 | `ARCHIVR_TWITTER_CREDENTIALS_FILE` | — | Cookies file for tweet/thread/trace scraping — required for `tweet:ID`, `x:thread:ID`, and `x:trace:ID` inputs (when no cookie rules match) |
 | `ARCHIVR_TWEET_SCRAPER` | `vendor/twitter/scrape_user_tweet_contents.py` | Tweet scraper script path |
 | `ARCHIVR_TWEET_PYTHON` | `python3` | Python executable for the tweet scraper |
@@ -49,8 +51,8 @@ and secret references.
 | `ARCHIVR_TWEET_TRACE_MAX_HOPS` | — | Optional maximum cross-author quote depth for an X tweet trace (unlimited when unset) |
 | `ARCHIVR_TWEET_TRACE_MAX_REQUESTS` | `600` | Maximum `TweetDetail` worker requests per X tweet trace |
 
-The Nix wrapper and Docker image set `ARCHIVR_STATIC_DIR`, `ARCHIVR_SINGLE_FILE`, `ARCHIVR_CHROME`, `ARCHIVR_DENO`, and
-`ARCHIVR_FFMPEG` automatically.
+The Nix wrapper and Docker image set `ARCHIVR_STATIC_DIR`, `ARCHIVR_SINGLE_FILE`, `ARCHIVR_SINGLE_FILE_GUARD`,
+`ARCHIVR_CHROME`, `ARCHIVR_DENO`, and `ARCHIVR_FFMPEG` automatically.
 
 ### LLM providers
 
@@ -124,6 +126,17 @@ that instance setting (blank = unset) > the env var below > the built-in default
 | `ARCHIVR_OPENAI_TITLE_MODEL` | `gpt-4o-mini` | Model used only for thread-title generation |
 | `ARCHIVR_CLAUDE_TITLE_MODEL` | `haiku` | Model used only for thread-title generation |
 | `ARCHIVR_CODEX_TITLE_MODEL` | `gpt-6-luna` | Model used only for thread-title generation; set this if your Codex account lacks that model |
+
+Crawl link suggestions (**Suggest which links to keep**) are off until an admin picks a provider in
+**Settings › Instance › Crawling**, or sets `ARCHIVR_CLASSIFIER_PROVIDER`. They use the same provider credentials as
+summaries. Precedence: instance setting > env var > default.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ARCHIVR_CLASSIFIER_PROVIDER` | — | Provider for crawl link suggestions: `anthropic_http`, `openai_compatible`, `claude_cli` or `codex_cli` |
+| `ARCHIVR_CLASSIFIER_MODEL` | provider's title model | Model used for link suggestions |
+| `ARCHIVR_CLASSIFIER_MAX_TOKENS` | — | Output token limit, where the provider supports one |
+| `ARCHIVR_CLASSIFIER_TIMEOUT_SECS` | `30` | Time limit per suggestion request |
 
 When `ARCHIVR_CLAUDE_CLI` / `ARCHIVR_CODEX_CLI` is unset the binary is auto-discovered, in this order: the well-known
 absolute paths, then `$HOME/.local/bin/<name>`, then the bare name resolved through `PATH`. Note that `PATH` is

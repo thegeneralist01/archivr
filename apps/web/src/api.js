@@ -1,7 +1,9 @@
 async function getJson(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
-    throw new Error(`${response.status} ${response.statusText}`);
+    const err = new Error(`${response.status} ${response.statusText}`);
+    err.status = response.status;
+    throw err;
   }
   return response.json();
 }
@@ -338,6 +340,10 @@ export async function submitCapture(archiveId, locator, quality = null, extensio
     for (const key of ['crawl_respect_robots', 'crawl_include_files']) {
       if (typeof extensions[key] === 'boolean') payload[key] = extensions[key]
     }
+    if (['off', 'prompt', 'preapprove_all'].includes(extensions.crawl_external_mode)) payload.crawl_external_mode = extensions.crawl_external_mode
+    const perHost = extensions.crawl_max_pages_per_external_host
+    if (Number.isInteger(perHost) && perHost >= 0 && perHost <= 1000) payload.crawl_max_pages_per_external_host = perHost
+    if (typeof extensions.crawl_classify_external === 'boolean') payload.crawl_classify_external = extensions.crawl_classify_external
   }
   const res = await fetch(`/api/archives/${archiveId}/captures`, {
     method: "POST",
@@ -348,6 +354,8 @@ export async function submitCapture(archiveId, locator, quality = null, extensio
     const body = await res.json().catch(() => ({}));
     const err = new Error(body.error || `HTTP ${res.status}`);
     err.status = res.status;
+    // e.g. too_many_waiting_crawls: the creator sees the server's message.
+    if (typeof body.code === 'string') err.code = body.code;
     throw err;
   }
   return res.json(); // { job_uid, status: "pending" }
@@ -427,6 +435,87 @@ export async function cancelCaptureJob(archiveId, jobUid) {
 
 export async function listActiveCaptureJobs(archiveId) {
   return getJson(`/api/archives/${archiveId}/capture_jobs?status=active`);
+}
+
+// ── Crawl review (docs/design/2026-12-20-external-crawl.md) ─────────────────
+// Crawl reads answer with revision ETags. A conditional GET that comes back 304
+// returns the cached body itself, so an unchanged view keeps its identity and
+// React skips the re-render.
+const ETAG_CACHE_MAX = 200;
+const etagCache = new Map(); // url → { etag, body }, oldest first
+
+export async function getJsonCached(url, { signal } = {}) {
+  const cached = etagCache.get(url);
+  const res = await fetch(url, { signal, headers: cached ? { 'If-None-Match': cached.etag } : undefined });
+  if (res.status === 304 && cached) {
+    etagCache.delete(url);
+    etagCache.set(url, cached);
+    return cached.body;
+  }
+  if (!res.ok) throw await responseError(res);
+  const body = await res.json();
+  const etag = res.headers?.get?.('ETag');
+  etagCache.delete(url);
+  if (etag) {
+    etagCache.set(url, { etag, body });
+    if (etagCache.size > ETAG_CACHE_MAX) etagCache.delete(etagCache.keys().next().value);
+  }
+  return body;
+}
+
+const crawlUrl = (archiveId, jobUid, path = '') =>
+  `/api/archives/${encodeURIComponent(archiveId)}/capture_jobs/${encodeURIComponent(jobUid)}${path}`;
+
+function crawlQuery(params) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  }
+  const qs = query.toString();
+  return qs ? `?${qs}` : '';
+}
+
+// Job detail with its `crawl` view, conditional on the revision ETag.
+export function getCaptureJob(archiveId, jobUid, { signal } = {}) {
+  return getJsonCached(crawlUrl(archiveId, jobUid), { signal });
+}
+
+// { parent, lineage, in_scope, outside_prefix, external, depth_capped, revisions }.
+// params: parent, node_limit, host_limit, node_cursor, host_cursor, host_q.
+export function getCrawlTree(archiveId, jobUid, params = {}, { signal } = {}) {
+  return getJsonCached(crawlUrl(archiveId, jobUid, `/crawl/tree${crawlQuery(params)}`), { signal });
+}
+
+// { total, nodes, next_cursor, revisions }. params: parent, host, review_state,
+// scope_bucket, verdict, q, sort (discovery|depth|host), limit, cursor.
+export function getCrawlNodes(archiveId, jobUid, params = {}, { signal } = {}) {
+  return getJsonCached(crawlUrl(archiveId, jobUid, `/crawl/nodes${crawlQuery(params)}`), { signal });
+}
+
+export function getCrawlNode(archiveId, jobUid, nodeId, { signal } = {}) {
+  return getJsonCached(crawlUrl(archiveId, jobUid, `/crawl/nodes/${encodeURIComponent(nodeId)}`), { signal });
+}
+
+// One idempotent command endpoint. The body carries client_command_id,
+// expected_policy_version and the action; a 409 keeps its `code`.
+export async function postCrawlDecision(archiveId, jobUid, body) {
+  const res = await fetch(crawlUrl(archiveId, jobUid, '/crawl/decisions'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await responseError(res);
+  return res.json();
+}
+
+export async function postCrawlSession(archiveId, jobUid, browserSession) {
+  const res = await fetch(crawlUrl(archiveId, jobUid, '/crawl/session'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ browser_session: browserSession }),
+  });
+  if (!res.ok) throw await responseError(res);
+  return res.status === 202 || res.status === 204 ? null : res.json().catch(() => null);
 }
 
 // ── Auth helpers ─────────────────────────────────────────────────────────────

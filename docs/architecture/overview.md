@@ -240,21 +240,38 @@ API clients such as the MCP server read the stored bytes, with `Range` support, 
 
 ## Crawl Capture
 
-`CaptureConfig::crawl` (`crawl::CrawlOptions`) turns a web URL capture into a breadth-first crawl
-(`crates/archivr-core/src/crawl/mod.rs`, `crawl_with`):
+`crawl::CrawlOptions` controls a durable, scope- and approval-gated graph crawl. Core owns the graph, policies and
+execution; the server dispatches bounded synchronous slices and exposes creator-or-admin review APIs.
 
-- The start page is staged first; only then is a `web`/`site` **container entry** created (no primary media, the
-  start page's favicon, crawl options in `source_metadata_json.crawl`). Each archived page (`web`/`page`) or file
-  (`web`/`file`) is a child, appended in crawl order; each attempted URL gets a run item under the container's item.
-- SingleFile collects the rendered page's `a[href]`/`area[href]` links in the browser (before reader mode or script
-  removal) into a meta tag that `downloader/singlefile.rs` strips before hashing.
-- `crawl/url.rs` owns the dedupe key (`page_key`), the scope rule and link filtering; `crawl/robots.rs` parses
-  `robots.txt` (RFC 9309, product token `archivr`).
-- Progress is merged into `capture_jobs.notes_json.crawl` after every page (`database::merge_capture_job_notes`,
-  SQLite `json_patch`). The cancel endpoint sets `notes_json.crawl.cancel_requested`; the crawl checks it between pages.
-- Archived pages are stored unmodified. Page mode (see [Viewing Archived Pages](#viewing-archived-pages)) rewrites
-  links of site-container children at serve time: links to pages of the same crawl the caller may see point at their
-  artifact URLs (with the view token), every other web link gets `target="_blank"`, and `<base>` is removed.
+- `database/crawl_store.rs` persists sessions, exact request targets, discovery edges, coupled authorization/depth
+  grants, policies, host budgets and idempotent commands. The graph is separate from the archive's two-level entry
+  hierarchy: saved pages/files remain direct children of one `web`/`site` container.
+- External links are off by default. In prompt mode, outside-prefix and external-host targets remain metadata until
+  approved. Page-only approval grants no continuation; site approval follows the same host along that branch.
+  Shared targets can retain independently authorized paths when another branch is denied.
+- `crawl/url.rs` owns scope and URL filtering. Exact request identity keeps scheme, host and port distinct;
+  `page_key` remains an archival alias, never authority to fetch another origin. `crawl/robots.rs` parses
+  RFC 9309 rules and pacing per origin.
+- SingleFile collects URL, anchor, bounded surrounding text and DOM zone before reader mode/script removal.
+  Rust removes the transport meta tag before hashing; discovery/context limits are reported rather than silently
+  presented as a complete graph.
+- `net_guard/` enforces per-hop redirect/credential decisions and destination address restrictions. Guarded
+  Chromium captures use a packaged runner and a loopback egress proxy; Rust postprocessing uses the same policy.
+  Private destinations require an administrator allowlist. Archived page sandboxing remains unchanged.
+- Workers claim a fenced lease and renew it independently of blocking browser/file work. Blobs publish in short
+  ingest transactions before a pure-SQL entry/artifact/graph commit. Idle review, origin cooldown and session-resupply
+  pauses release workers and do not indefinitely block orphan GC.
+- The server's `crawl_dispatch.rs` coalesces job wakeups and limits concurrent execution; `crawl_routes.rs` exposes
+  bounded tree/queue reads and versioned commands. Durable recovery retains review state without persisting browser
+  cookies or localStorage. Progress is mirrored under `capture_jobs.notes_json.crawl`.
+- Optional link classification uses a separate bounded provider wrapper in `crawl/classify.rs`. It reads only
+  discovered metadata, remains advisory, and requires per-crawl opt-in before provider disclosure.
+- The code-split web monitor is addressed by `?archive=…&job=…`; extension notices deep-link there and MCP offers
+  bounded review tools. Saved pages can be previewed while the job is waiting.
+- Archived pages remain unmodified. Page mode (see [Viewing Archived Pages](#viewing-archived-pages)) rewrites links
+  to visible saved children of the same site container; unarchived destinations stay live links.
+
+See [the design record](../design/2026-12-20-external-crawl.md) for limits, commands and security acceptance gates.
 
 ## Read Data Flow
 

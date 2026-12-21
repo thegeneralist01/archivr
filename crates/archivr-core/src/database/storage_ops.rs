@@ -325,7 +325,7 @@ pub fn garbage_collect(conn: &Connection, cutoff: &str) -> Result<GcResult> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     // Capture/subtitle jobs can start between the HTTP guard and this transaction.
     anyhow::ensure!(
-        !super::has_active_capture_jobs(&tx)? && !super::has_pending_subtitle_fetches(&tx)?,
+        !super::has_active_capture_work(&tx)?,
         "captures or subtitle fetches are in progress"
     );
     let mut result = GcResult::default();

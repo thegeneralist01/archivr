@@ -276,7 +276,146 @@ export const CaptureJobItemSchema = looseObject({
   entry_uid: nullableString.optional(),
 });
 
-/** GET .../capture_jobs/:uid (J2 adds `created_by`, `entry_uids`, `items`, `items_truncated`). */
+// ── Crawls (external-link review, design 2026-12-20) ────────────────────────
+
+const optionalCount = z.number().optional();
+
+/** Revision counters of a crawl; `policy` is the `expected_policy_version` for decisions. */
+export const CrawlRevisionsSchema = looseObject({
+  data: z.number(),
+  policy: z.number(),
+  classifier: z.number(),
+});
+
+/** Per-state node counts of a crawl. */
+export const CrawlCountsSchema = looseObject({
+  saved: optionalCount,
+  pending_review: optionalCount,
+  queued: optionalCount,
+  in_progress: optionalCount,
+  denied: optionalCount,
+  depth_capped: optionalCount,
+  failed: optionalCount,
+  skipped: optionalCount,
+  discovered: optionalCount,
+});
+
+/** `crawl` on GET .../capture_jobs/:uid: null for non-crawl jobs and older servers omit it. */
+export const CrawlJobViewSchema = looseObject({
+  state: z.string(),
+  external_mode: z.string().optional(),
+  seed_url: z.string().optional(),
+  scope: z.string().optional(),
+  scope_url: z.string().optional(),
+  max_depth: optionalCount,
+  max_pages: optionalCount,
+  max_pages_per_external_host: optionalCount,
+  respect_robots: z.boolean().optional(),
+  counts: CrawlCountsSchema.optional(),
+  global_slots_used: optionalCount,
+  root_entry_uid: nullableString.optional(),
+  preview_ready: z.boolean().optional(),
+  needs_session_resupply: z.boolean().optional(),
+  discovery_capped: z.boolean().optional(),
+  context_capped: z.boolean().optional(),
+  classifier: looseObject({
+    enabled: z.boolean().optional(),
+    calls_used: optionalCount,
+    calls_cap: optionalCount,
+    auto_candidates_used: optionalCount,
+  }).optional(),
+  revisions: CrawlRevisionsSchema.optional(),
+});
+
+/** `crawl` inside a job's `notes_json` (progress summary written by the crawl engine). */
+export const CrawlNotesSchema = looseObject({
+  state: z.string().optional(),
+  external_mode: z.string().optional(),
+  pending_review: optionalCount,
+  queued: optionalCount,
+  saved: optionalCount,
+  denied: optionalCount,
+  failed: optionalCount,
+  root_entry_uid: nullableString.optional(),
+  preview_ready: z.boolean().optional(),
+  needs_session_resupply: z.boolean().optional(),
+  stop_reason: nullableString.optional(),
+});
+
+/** One node of a crawl graph (shared by tree, nodes and node detail). URLs come from crawled pages. */
+export const CrawlNodeSchema = looseObject({
+  id: z.number(),
+  url: z.string(),
+  label: z.string().optional(),
+  host: z.string().optional(),
+  scope_bucket: z.string().optional(),
+  entity_hint: z.string().optional(),
+  depth: optionalCount,
+  hops_left: optionalCount,
+  acquisition_state: z.string().optional(),
+  review_state: z.string().optional(),
+  skip_reason: nullableString.optional(),
+  child_count: optionalCount,
+  verdict: nullableString.optional(),
+  verdict_source: nullableString.optional(),
+  entry_uid: nullableString.optional(),
+});
+
+const CrawlNodeBucketSchema = looseObject({
+  total: z.number(),
+  nodes: z.array(CrawlNodeSchema),
+  next_cursor: nullableString.optional(),
+});
+
+export const CrawlHostClusterSchema = looseObject({
+  host: z.string(),
+  count: z.number(),
+  recommended: optionalCount,
+  pending: optionalCount,
+  queued: optionalCount,
+  saved: optionalCount,
+  denied: optionalCount,
+});
+
+/** GET .../capture_jobs/:uid/crawl/tree */
+export const CrawlTreeSchema = looseObject({
+  parent: CrawlNodeSchema,
+  lineage: z.array(CrawlNodeSchema).optional(),
+  in_scope: CrawlNodeBucketSchema.optional(),
+  outside_prefix: CrawlNodeBucketSchema.optional(),
+  external: looseObject({
+    total_hosts: z.number(),
+    total_urls: optionalCount,
+    hosts: z.array(CrawlHostClusterSchema),
+    next_cursor: nullableString.optional(),
+  }).optional(),
+  depth_capped: looseObject({ count: z.number() }).optional(),
+  revisions: CrawlRevisionsSchema.optional(),
+});
+
+/** GET .../capture_jobs/:uid/crawl/nodes */
+export const CrawlNodesPageSchema = looseObject({
+  total: z.number(),
+  nodes: z.array(CrawlNodeSchema),
+  next_cursor: nullableString.optional(),
+  revisions: CrawlRevisionsSchema.optional(),
+});
+
+/** 200 from POST .../capture_jobs/:uid/crawl/decisions (replays return the same body). */
+export const CrawlCommandResponseSchema = looseObject({
+  command_id: z.string(),
+  policy_version: z.number(),
+  data_revision: z.number().optional(),
+  queued_count: optionalCount,
+  deferred_by_host_cap_count: optionalCount,
+  deferred_node_ids: z.array(z.number()).optional(),
+  denied_count: optionalCount,
+  reverted_count: optionalCount,
+  already_started_count: optionalCount,
+  undo_available: z.boolean().optional(),
+});
+
+/** GET .../capture_jobs/:uid (J2 adds `created_by`, `entry_uids`, `items`, `items_truncated`; crawls add `crawl`). */
 export const CaptureJobSchema = looseObject({
   job_uid: z.string(),
   archive_id: z.string(),
@@ -291,6 +430,7 @@ export const CaptureJobSchema = looseObject({
   entry_uids: uidList.optional(),
   items: z.array(CaptureJobItemSchema).optional(),
   items_truncated: z.boolean().optional(),
+  crawl: CrawlJobViewSchema.nullable().optional(),
 });
 /** GET .../capture_jobs (J1). Row shape may omit `entry_uids`/`items`. */
 export const CaptureJobListSchema = z.array(CaptureJobSchema);
@@ -339,6 +479,10 @@ export const CaptureOptionsSchema = looseObject({
   via_freedium: z.boolean(),
   download_subtitles: z.boolean(),
   title_providers: z.array(looseObject({ kind: z.string(), label: z.string() })),
+  /** Instance default for `crawl_max_pages_per_external_host` (newer servers). */
+  crawl_max_pages_per_external_host: optionalCount,
+  /** Whether `crawl_classify_external` can be requested (a classifier is configured). */
+  crawl_classifier_available: z.boolean().optional(),
 });
 
 // ── Account ─────────────────────────────────────────────────────────────────
@@ -691,6 +835,9 @@ export type Tag = z.infer<typeof TagSchema>;
 export type CollectionSummary = z.infer<typeof CollectionSummarySchema>;
 export type CollectionDetail = z.infer<typeof CollectionDetailSchema>;
 export type CaptureJob = z.infer<typeof CaptureJobSchema>;
+export type CrawlJobView = z.infer<typeof CrawlJobViewSchema>;
+export type CrawlNotes = z.infer<typeof CrawlNotesSchema>;
+export type CrawlTree = z.infer<typeof CrawlTreeSchema>;
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 export type MeResponse = z.infer<typeof MeSchema>;
 export type ApiTokenRecord = z.infer<typeof ApiTokenRecordSchema>;

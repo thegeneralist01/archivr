@@ -5,6 +5,13 @@ use std::{collections::HashMap, io::Read, time::Duration};
 use reqwest::Url;
 
 use crate::downloader::{cookies::cookies_to_header, http::USER_AGENT};
+use crate::net_guard::{
+    EgressPolicy, Fetched, HopAuthorizer,
+    redirect::{guarded_client, send_guarded},
+};
+
+/// RFC 9309 asks crawlers to follow at least five robots.txt redirects.
+const ROBOTS_MAX_REDIRECTS: usize = 5;
 
 const ROBOTS_MAX_BYTES: u64 = 500 * 1024;
 const ROBOTS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -212,6 +219,46 @@ pub fn fetch(origin: &Url, cookies: &HashMap<String, String>) -> RobotsFetch {
             return RobotsFetch::Unavailable;
         }
     };
+    robots_from_response(response, &robots_url)
+}
+
+/// [`fetch`] under the crawl's redirect and egress rules: hops are decided
+/// by `auth` (cookies re-resolved per hop) and every address passes `egress`.
+/// A redirect the crawl may not follow, or more than five, counts as
+/// "unavailable" in RFC 9309's sense (no rules, [`RobotsFetch::NotFound`]);
+/// the refused target is never requested.
+pub fn fetch_guarded(origin: &Url, auth: &dyn HopAuthorizer, egress: &EgressPolicy) -> RobotsFetch {
+    let Ok(robots_url) = origin.join("/robots.txt") else {
+        return RobotsFetch::Unavailable;
+    };
+    let Ok(client) = guarded_client(egress, Some(ROBOTS_TIMEOUT)) else {
+        return RobotsFetch::Unavailable;
+    };
+    match send_guarded(
+        &client,
+        reqwest::Method::GET,
+        &robots_url,
+        auth,
+        egress,
+        ROBOTS_MAX_REDIRECTS,
+        ROBOTS_TIMEOUT,
+    ) {
+        Ok(Fetched::Done(response)) => robots_from_response(response, &robots_url),
+        Ok(Fetched::RedirectBlocked { target, reason, .. }) => {
+            eprintln!(
+                "info: crawl robots.txt redirect from {robots_url} to {target} not followed ({}); no robots rules apply",
+                reason.as_str()
+            );
+            RobotsFetch::NotFound
+        }
+        Err(e) => {
+            eprintln!("warn: crawl robots.txt fetch failed for {robots_url}: {e:#}");
+            RobotsFetch::Unavailable
+        }
+    }
+}
+
+fn robots_from_response(response: reqwest::blocking::Response, robots_url: &Url) -> RobotsFetch {
     let status = response.status();
     if status.is_client_error() {
         return RobotsFetch::NotFound;
@@ -289,6 +336,42 @@ mod tests {
         let all = Robots::parse("User-agent: *\nDisallow: /\n", "archivr");
         assert!(!allowed(&all, "https://e.com/x"));
         assert!(allowed(&all, "https://e.com/robots.txt"));
+    }
+
+    #[test]
+    fn crawl_robots_fetch_guarded_respects_redirect_rules() {
+        use crate::net_guard::redirect::tests::{fixture, no_auth, ok, redirect_to, test_policy};
+        let target = fixture(|_| ok("text/plain", "User-agent: *\nDisallow: /\n"));
+        let target_url = format!("http://other.test:{}/robots.txt", target.addr.port());
+        let source = fixture(move |line| {
+            if line.contains("/robots.txt") {
+                redirect_to("/moved-robots.txt")
+            } else {
+                redirect_to(&target_url)
+            }
+        });
+        let origin = Url::parse(&format!("http://seed.test:{}/", source.addr.port())).unwrap();
+        // Same-origin hop followed, then the cross-host hop refused: no rules.
+        assert_eq!(
+            fetch_guarded(&origin, &no_auth(), &test_policy("other.test")),
+            RobotsFetch::NotFound
+        );
+        assert_eq!(source.seen.lock().unwrap().len(), 2);
+        assert!(target.seen.lock().unwrap().is_empty());
+
+        let found = fixture(|_| ok("text/plain", "User-agent: *\nDisallow: /private/\n"));
+        let origin = Url::parse(&format!("http://seed.test:{}/", found.addr.port())).unwrap();
+        assert_eq!(
+            fetch_guarded(&origin, &no_auth(), &test_policy("")),
+            RobotsFetch::Found("User-agent: *\nDisallow: /private/\n".to_string())
+        );
+        // A private address that is not the seed is refused before any request.
+        let origin = Url::parse(&format!("http://127.0.0.1:{}/", found.addr.port())).unwrap();
+        assert_eq!(
+            fetch_guarded(&origin, &no_auth(), &test_policy("")),
+            RobotsFetch::Unavailable
+        );
+        assert_eq!(found.seen.lock().unwrap().len(), 1);
     }
 
     #[test]

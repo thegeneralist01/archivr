@@ -174,7 +174,7 @@ archived pages (and linked files), the start page first, in the order they were 
 | Max file size | 0 = no limit | Files larger than this are skipped. |
 
 Admins set the defaults in **Settings → Instance → Crawling**; each capture can override them. Pages are fetched one
-at a time, at most one per second. Logout links, `wp-admin`/`wp-login.php`, `cdn-cgi` and wiki edit/history links are
+at a time, with at least one second between visits to each origin. Logout links, `wp-admin`/`wp-login.php`, `cdn-cgi` and wiki edit/history links are
 never followed, nor are stylesheets, scripts and fonts. Crawls never go through the Freedium mirror, whatever the
 Freedium toggle says.
 
@@ -185,12 +185,72 @@ skipped.
 Opening the site entry previews the start page. Links between archived pages of the same crawl open the archived
 copies inside the preview; every other link opens the live site in a new tab.
 
+#### Links outside the crawl
+
+By default a crawl only follows links inside its scope. **External links** in the crawl options also lets it capture
+pages on other sites, and pages on the same site outside **This section**:
+
+| Setting | What happens to outside links |
+|---|---|
+| Off (default) | They are not followed. |
+| Ask me | They wait for your decision. Nothing is fetched from them until you approve. |
+| Approve all | They are followed automatically, within every limit below. |
+
+With **Ask me**, the crawl keeps archiving the pages it is allowed to and then waits, for as long as needed. Its row
+in the entry list says **Awaiting review** and shows how many links are waiting; **View** opens the crawl monitor.
+Waiting uses no browser or server worker, survives a server restart, and pages already archived can be previewed
+in the meantime.
+
+The monitor shows the crawl as columns, one per link depth: in-scope pages, same-site pages outside the section, and
+other sites grouped by host. Select a page to see where it was linked from and the text around the link.
+
+- **Approve** archives the page and follows its links on the same site, for as many levels as the depth limit
+  leaves. A page found at depth 3 of 5 can go 2 levels further. Links to yet another site wait for review again.
+  Files only have **Approve**.
+- **Page only** archives the page without following its links.
+- **Deny** skips the page. **Deny host** skips every current and future link to that host. Neither is undone by
+  a later bulk approval.
+- On a host, **Approve ★** approves the suggested links and **All** approves every waiting link.
+- **Approve branch** and **Deny branch** apply to everything found below one page. A page that can also be
+  reached through another approved page keeps that approval.
+- **Approve all pending** and **Pre-approve future external** in the ⋯ menu approve in bulk.
+- **Undo** reverts an approval whose pages haven't started downloading.
+- **Queue** lists every waiting link with filters and keyboard shortcuts:
+  `j`/`k` to move, `a` to approve, `p` for page only, `d` to deny, `Space` to preview.
+
+**Finish crawl** ends the crawl, keeps everything archived and skips the links still waiting. **Stop crawl** ends it
+the same way but records it as stopped; a page that is already downloading finishes first.
+
+At most **30 pages per external site** are archived (**Pages per external site**, `0` for no per-site limit). The
+crawl's page limit still applies to the whole crawl. Approving more links of a site than it has room for queues the
+most promising ones, and the rest keep waiting with a note.
+
+If the server has an AI provider configured for link suggestions, **Suggest which links to keep** marks waiting links
+as recommended (★), maybe, or likely skip. This sends link addresses and the text around them to that provider. The
+suggestions never approve anything. Navigation, footer, share and login links are always marked as likely skips
+locally, without a provider.
+
+Archived pages on other sites open inside the preview like any other page of the crawl.
+
+**What the server fetches.** Before you approve a link, the server does not visit it, check it, or follow a redirect
+to it. Pages you approved still load their own images, styles, scripts and frames. Your browser session and
+cookies captured with the start page are only sent to that site. Cookie rules are only sent to other sites when their
+URL pattern matches. Private and local network destinations, including private starting URLs, require an
+administrator's explicit `ARCHIVR_CRAWL_ALLOW_PRIVATE` allowlist
+(see [Configuration](configuration.md)).
+
 - **API:** `"crawl": true` in the `POST /api/archives/:id/captures` body, with optional `crawl_max_depth`,
   `crawl_max_pages`, `crawl_scope` (`prefix` | `host`), `crawl_respect_robots`, `crawl_include_files` and
-  `crawl_max_file_mib`. Progress is in the job's `notes_json.crawl`;
+  `crawl_max_file_mib`, plus `crawl_external_mode` (`off` | `prompt` | `preapprove_all`),
+  `crawl_max_pages_per_external_host` and `crawl_classify_external`. Progress is in the job's `notes_json.crawl`
+  and its `crawl` field; review goes through `/api/archives/:id/capture_jobs/:job_uid/crawl/…`;
   `POST /api/archives/:id/capture_jobs/:job_uid/cancel` stops it.
 - **CLI:** `archivr archive --crawl [--crawl-depth N] [--crawl-max-pages N] [--crawl-scope prefix|host]
-  [--ignore-robots] [--crawl-no-files] [--crawl-max-file-mib N] <url>`.
+  [--ignore-robots] [--crawl-no-files] [--crawl-max-file-mib N] [--external-links off|preapprove-all]
+  [--crawl-max-pages-per-external-host N] <url>`. The CLI can't wait for review; use the web UI or MCP for
+  **Ask me**.
+- **MCP:** `capture_url` takes the same crawl options; `get_crawl_tree`, `list_crawl_nodes`,
+  `decide_crawl_links` and `classify_crawl_links` review a waiting crawl.
 
 ### What an archived page keeps
 

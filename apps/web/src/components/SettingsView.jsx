@@ -2,6 +2,10 @@ import { useState, useEffect, useContext, useCallback, useRef } from 'react'
 import { AuthContext } from '../App.jsx'
 import AutoThreadTitleSettings from './AutoThreadTitleSettings.jsx'
 import StorageSettings from './StorageSettings.jsx'
+import CrawlClassifierSettings, {
+  buildCrawlSettingsPayload,
+  crawlSettingsFromResponse,
+} from './CrawlClassifierSettings.jsx'
 import {
   updateProfile, changePassword, patchMe,
   listTokens, createToken, deleteToken,
@@ -408,6 +412,12 @@ function SessionsTab() {
   )
 }
 
+export async function saveCrawlDefaults(settings) {
+  await updateInstanceSettings(buildCrawlSettingsPayload(settings))
+  const refreshed = await getInstanceSettings().catch(() => null)
+  return refreshed ? crawlSettingsFromResponse(refreshed) : null
+}
+
 function CrawlDefaultsSection() {
   const [settings, setSettings] = useState(null)
   const [error, setError] = useState(null)
@@ -416,13 +426,7 @@ function CrawlDefaultsSection() {
   useEffect(() => {
     let cancelled = false
     getInstanceSettings().then(value => {
-      if (!cancelled) setSettings({
-        crawl_max_depth: value.crawl_max_depth ?? 3,
-        crawl_max_pages: value.crawl_max_pages ?? 100,
-        crawl_respect_robots: value.crawl_respect_robots ?? true,
-        crawl_include_files: value.crawl_include_files ?? true,
-        crawl_max_file_mib: value.crawl_max_file_mib ?? 0,
-      })
+      if (!cancelled) setSettings(crawlSettingsFromResponse(value))
     }).catch(err => { if (!cancelled) setError(err.message) })
     return () => { cancelled = true }
   }, [])
@@ -431,7 +435,8 @@ function CrawlDefaultsSection() {
     event.preventDefault()
     setSaving(true); setSaveMsg(null)
     try {
-      await updateInstanceSettings(settings)
+      const refreshed = await saveCrawlDefaults(settings)
+      if (refreshed) setSettings(refreshed)
       setSaveMsg({ ok: true, text: 'Saved.' })
     } catch (err) {
       setSaveMsg({ ok: false, text: err.message })
@@ -470,6 +475,10 @@ function CrawlDefaultsSection() {
               {label}
             </label>
           ))}
+          <CrawlClassifierSettings
+            settings={settings}
+            onChange={patch => setSettings(prev => ({ ...prev, ...patch }))}
+          />
           <button type="submit" className="btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
           {saveMsg && <div className={`form-msg ${saveMsg.ok ? 'form-msg--ok' : 'form-msg--err'}`} role="status">{saveMsg.text}</div>}
         </form>
@@ -570,6 +579,11 @@ function InstanceTab({ isOwner, setCurrentUser }) {
         crawl_respect_robots: _crawlRobots,
         crawl_include_files: _crawlFiles,
         crawl_max_file_mib: _crawlFileMib,
+        crawl_classifier: _crawlClassifier,
+        crawl_classifier_provider: _crawlClassifierProvider,
+        crawl_classifier_model: _crawlClassifierModel,
+        crawl_classifier_max_tokens: _crawlClassifierMaxTokens,
+        crawl_classifier_timeout_secs: _crawlClassifierTimeoutSecs,
         title_models: _models,
         openai_api_key_set: _ks,
         ublock_ext_available: _ub,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { isCrawlableLocator, isWholeTweetUrl, isVideoSource, isPlaylistSource, crawlScopeLabels, crawlProgressText, crawlSummary } from './crawl.js'
+import { isCrawlableLocator, isWholeTweetUrl, isVideoSource, isPlaylistSource, crawlScopeLabels, crawlProgressText, crawlSummary, createPoller } from './crawl.js'
 
 describe('crawl locators', () => {
   test('allows ordinary HTTP pages only', () => {
@@ -51,5 +51,46 @@ describe('crawl progress and summary', () => {
     const result = crawlSummary({ pages_archived: 1, robots: 'unavailable' })
     expect(result.type).toBe('warning')
     expect(result.text).toBe('robots.txt was unreachable, so only the starting page was archived. Turn off "Respect robots.txt" to crawl anyway.')
+  })
+})
+
+describe('crawl review polling', () => {
+  function manualTimers() {
+    const queue = []
+    return {
+      queue,
+      setTimeout: (fn, ms) => { queue.push({ fn, ms }); return queue.length },
+      clearTimeout: () => {},
+      async next() { const t = queue.shift(); await t.fn(); return t.ms },
+    }
+  }
+
+  test('network failures back off by 1.5x up to 15 s and recover to the base delay', async () => {
+    const timers = manualTimers()
+    const seen = []
+    let fail = 12
+    createPoller({
+      baseMs: 2000, timers,
+      tick: async () => { if (fail-- > 0) throw new Error('offline') },
+      onError: (_err, { delay }) => seen.push(delay),
+      onRecover: () => seen.push('recovered'),
+    })
+    for (let i = 0; i < 13; i++) await timers.next()
+    expect(seen.slice(0, 4)).toEqual([3000, 4500, 6750, 10125])
+    expect(seen[11]).toBe(15000)
+    expect(seen.at(-1)).toBe('recovered')
+    expect(timers.queue.at(-1).ms).toBe(2000)
+  })
+
+  test('401, 403 and 404 stop polling at once', async () => {
+    for (const status of [401, 403, 404]) {
+      const timers = manualTimers()
+      const errors = []
+      const poller = createPoller({ baseMs: 2000, timers, tick: async () => { throw Object.assign(new Error('x'), { status }) }, onError: (_e, info) => errors.push(info.fatal) })
+      await timers.next()
+      expect(errors).toEqual([true])
+      expect(poller.stopped).toBe(true)
+      expect(timers.queue).toHaveLength(0)
+    }
   })
 })

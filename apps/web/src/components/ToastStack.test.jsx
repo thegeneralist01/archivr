@@ -62,3 +62,14 @@ test('renders per-type TTLs, short locator, and accessible controls', () => {
   expect(markup).toContain('aria-label="Dismiss"')
   expect(markup).toContain('data-paused="false"')
 })
+
+test('an info notice with an action renders as a status with its action button', () => {
+  const markup = renderToStaticMarkup(
+    <ToastStack toasts={[{ id: 9, type: 'info', headline: 'Waiting for review — open the monitor', text: '3 links wait for your decision.', locator: 'https://docs.example/', action: { label: 'Open', run: () => {} } }]} onDismiss={() => {}} />,
+  )
+  expect(markup).toContain('toast--info')
+  expect(markup).toContain('role="status"')
+  expect(markup).not.toContain('Capture failed')
+  expect(markup).toContain('>Open</button>')
+  expect(markup).toContain('--toast-ttl:6000ms')
+})

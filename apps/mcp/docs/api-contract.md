@@ -63,6 +63,28 @@ Blob cleanup keeps its legacy fields while adding grace and queued/pending remot
 shapes remain accepted. `structured_root_relpath` may be empty for new entries.
 Backend CRUD, secrets and encryption initialization are intentionally not MCP tools; use Settings → Storage.
 
+## External-link crawls (design 2026-12-20)
+
+Authoritative: [External links in crawls](../../../docs/design/2026-12-20-external-crawl.md). `POST …/captures` adds
+`crawl_external_mode` (`off`|`prompt`|`preapprove_all`), `crawl_max_pages_per_external_host` (0–1000) and
+`crawl_classify_external` (bool; 400 without a configured classifier; 409 `too_many_waiting_crawls` at 10 waiting
+external crawls per user). `GET …/capture_jobs/:uid` adds `crawl` (state, mode, limits, counts, root entry, preview and
+session flags, classifier usage, `revisions {data, policy, classifier}`) and `notes_json.crawl` adds `state`,
+`external_mode`, `pending_review`, `queued`, `saved`, `denied`, `root_entry_uid`, `preview_ready`,
+`needs_session_resupply`. A waiting crawl keeps `status: "running"` with `crawl.state` `awaiting_review` or
+`paused_restart`.
+
+Under `…/capture_jobs/:uid/crawl/` (creator or admin, else 404): `GET tree` (`parent`, `node_limit`, `host_limit`,
+`node_cursor`, `host_cursor`, `host_q`), `GET nodes` (`parent`, `host`, `review_state`, `scope_bucket`, `verdict`, `q`,
+`sort`, `limit`, `cursor`), `GET nodes/:id`, `POST decisions` and `POST session`. Decisions take
+`{client_command_id, expected_policy_version, expected_classifier_revision?, action, ...params}` and return
+`{command_id, policy_version, data_revision, queued_count, deferred_by_host_cap_count, deferred_node_ids, denied_count,
+reverted_count, already_started_count, undo_available}`; a replay of the same id and payload returns the same body.
+Errors carry `{"error", "code"}`; 409 codes `stale_policy_version`, `stale_classifier_revision`,
+`host_budget_reached`, `command_conflict`, `crawl_finished`, 400 `invalid_command`. The MCP keeps `code` on
+`ArchivrApiError` and appends it to error text. `nodes/:id` and `session` have no MCP tool: node sources and context
+snippets stay in the web UI, and a browser session cannot come from an agent.
+
 ## Entry exports (Archivr PR #42)
 
 `GET /api/archives/:id/export` accepts comma-separated `entries` (1–100 entry UIDs), `format=html|markdown`, `layout=together|separate` (default `together`), and `credit=true|false` (default `true`). It requires an authenticated user and works with a read-scope token. The response is always `application/zip`, including a single Markdown entry: the ZIP holds the document and accompanying assets. The MCP tool calls the `together` layout `combined` and saves the response locally, so its MCP annotation is `write` even though its HTTP request is GET.

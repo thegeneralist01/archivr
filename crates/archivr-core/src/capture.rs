@@ -120,11 +120,11 @@ pub struct CaptureConfig {
     /// Contains the user's cookies and localStorage for the captured page.
     /// Never persisted or logged.
     pub browser_session: Option<crate::browser_session::BrowserSession>,
-    /// Crawl the web page and its in-scope links instead of capturing one page.
-    pub crawl: Option<crate::crawl::CrawlOptions>,
     /// Optional user note explaining why the entry was captured or what matters.
     /// Applied to the top-level entry produced by the capture.
     pub note: Option<String>,
+    /// Crawl options for synchronous callers; server workers submit durable crawls directly.
+    pub crawl: Option<crate::crawl::CrawlOptions>,
 }
 
 impl Default for CaptureConfig {
@@ -141,8 +141,8 @@ impl Default for CaptureConfig {
             download_subtitles: true,
             job_uid: None,
             browser_session: None,
-            crawl: None,
             note: None,
+            crawl: None,
         }
     }
 }
@@ -944,9 +944,10 @@ pub(crate) struct WebPageFetch<'a> {
     pub storage_seed: Option<downloader::singlefile::LocalStorageSeed<'a>>,
     pub collect_links: bool,
     pub timeout: Option<Duration>,
+    pub guard: Option<crate::net_guard::BrowserGuard<'a>>,
 }
 
-/// A SingleFile snapshot staged under `temp/<timestamp>/`, ready for [`record_web_page`].
+/// A SingleFile snapshot staged under `temp/<timestamp>/`, ready for [`publish_web_page`].
 pub(crate) struct StagedWebPage {
     pub timestamp: String,
     pub temp_html: PathBuf,
@@ -1002,6 +1003,7 @@ fn stage_web_page_inner(
         fetch.storage_seed,
         fetch.collect_links,
         fetch.timeout,
+        fetch.guard,
     )?;
     let temp_html = crate::spool::spool_path(store_path)
         .join(timestamp)
@@ -1041,6 +1043,7 @@ fn stage_web_page_inner(
             aid,
             timestamp,
             fetch.cookies,
+            fetch.guard,
         )
     } else {
         downloader::page_media::restore_live_page_media(&temp_html).map(|()| vec![])
@@ -1103,80 +1106,159 @@ pub(crate) fn record_web_page(
     parent_entry_id: Option<i64>,
     source_metadata_json: String,
 ) -> Result<(database::ArchivedEntry, Option<(String, i64)>)> {
+    let page = publish_web_page(conn, store_path, staged, &mut || Ok(()))?;
+    let favicon = page.favicon.clone();
+    let entry = commit_web_page_db(
+        conn,
+        user_id,
+        run,
+        item,
+        requested_locator,
+        canonical_locator,
+        page,
+        parent_entry_id,
+        source_metadata_json,
+    )?;
+    Ok((entry, favicon))
+}
+
+/// A staged page whose HTML and favicon blobs are published in `raw/`, ready for
+/// [`commit_web_page_db`].
+pub(crate) struct PublishedWebPage {
+    pub html_hash: String,
+    pub byte_size: i64,
+    pub title: Option<String>,
+    pub fonts: Vec<downloader::font_extractor::ExtractedFont>,
+    pub media: Vec<downloader::page_media::ArchivedMedia>,
+    /// `(relpath, blob_id)` of the favicon, when one was stored.
+    pub favicon: Option<(String, i64)>,
+}
+
+/// Publishes the staged HTML and favicon into `raw/`, each in its own short ingest
+/// transaction preceded by `before_publish` (a crawl's lease check). Always removes
+/// the staging directory.
+pub(crate) fn publish_web_page(
+    conn: &rusqlite::Connection,
+    store_path: &Path,
+    staged: StagedWebPage,
+    before_publish: &mut dyn FnMut() -> Result<()>,
+) -> Result<PublishedWebPage> {
     let temp_dir = crate::spool::spool_path(store_path).join(&staged.timestamp);
     let moved = (|| -> Result<Option<(String, i64)>> {
+        before_publish()?;
         crate::ingest::ingest_file(conn, store_path, &staged.temp_html, Some("text/html"))?;
-        // 2. Process favicon while the temp dir still exists.
-        //    Errors here are silenced — favicon is supplementary.
-        Ok((|| -> Option<(String, i64)> {
-            let (_, fav_ext) = staged.favicon.as_ref()?;
-            let fav_temp = temp_dir.join(format!("{}.favicon{fav_ext}", staged.timestamp));
-            if !fav_temp.exists() {
-                return None;
-            }
-            let blob = crate::ingest::ingest_file(conn, store_path, &fav_temp, None).ok()?;
-            Some((blob.raw_relpath, blob.blob_id))
-        })())
+        // The favicon is supplementary: only a failed lease check is an error.
+        let Some((_, fav_ext)) = staged.favicon.as_ref() else {
+            return Ok(None);
+        };
+        let fav_temp = temp_dir.join(format!("{}.favicon{fav_ext}", staged.timestamp));
+        if !fav_temp.exists() {
+            return Ok(None);
+        }
+        before_publish()?;
+        Ok(
+            crate::ingest::ingest_file(conn, store_path, &fav_temp, None)
+                .ok()
+                .map(|blob| (blob.raw_relpath, blob.blob_id)),
+        )
     })();
-    // 3. Remove the temp directory.
     let _ = fs::remove_dir_all(&temp_dir);
-    let favicon_info = moved?;
+    Ok(PublishedWebPage {
+        favicon: moved?,
+        html_hash: staged.html_hash,
+        byte_size: staged.byte_size,
+        title: staged.title,
+        fonts: staged.fonts,
+        media: staged.media,
+    })
+}
 
-    // 4. Create the entry + primary_media artifact.
+/// Runs `insert` inside a savepoint and swallows its error, so an optional artifact
+/// row can never leave a failed statement inside the caller's transaction.
+fn optional_artifact(conn: &rusqlite::Connection, insert: impl FnOnce() -> Result<()>) {
+    if conn.execute_batch("SAVEPOINT optional_artifact").is_err() {
+        return;
+    }
+    let ok = insert().is_ok();
+    let _ = conn.execute_batch(if ok {
+        "RELEASE optional_artifact"
+    } else {
+        "ROLLBACK TO optional_artifact; RELEASE optional_artifact"
+    });
+}
+
+/// Records a published page's entry, artifacts and run item. Pure SQL: safe inside a
+/// caller's transaction (blobs must already be published).
+pub(crate) fn commit_web_page_db(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+    run: &database::ArchiveRun,
+    item: &database::ArchiveRunItem,
+    requested_locator: &str,
+    canonical_locator: &str,
+    page: PublishedWebPage,
+    parent_entry_id: Option<i64>,
+    source_metadata_json: String,
+) -> Result<database::ArchivedEntry> {
     let entry = record_media_entry_with_metadata(
         conn,
-        store_path,
+        Path::new(""),
         user_id,
         run,
         item,
         canonical_locator,
         Source::WebPage,
-        &staged.html_hash,
+        &page.html_hash,
         ".html",
-        staged.byte_size,
-        staged.title,
+        page.byte_size,
+        page.title,
         parent_entry_id,
         parent_entry_id,
         source_metadata_json,
     )
     .with_context(|| format!("failed to record web page {requested_locator}"))?;
 
-    // 5. Add favicon artifact if we captured one.
-    if let Some((fav_relpath, fav_blob_id)) = &favicon_info {
-        let _ = database::add_entry_artifact(
-            conn,
-            &database::NewArtifact {
-                entry_id: entry.id,
-                artifact_role: "favicon".to_string(),
-                storage_area: "raw".to_string(),
-                relpath: fav_relpath.clone(),
-                blob_id: Some(*fav_blob_id),
-                logical_path: None,
-                metadata_json: None,
-            },
-        );
-    }
-
-    // 6. Register each extracted font as a deduplicated blob + artifact.
-    for font in staged.fonts {
-        if let Some((blob_id, blob)) = database::blob_by_relpath(conn, &font.raw_relpath)? {
-            let _ = database::add_entry_artifact(
+    if let Some((fav_relpath, fav_blob_id)) = &page.favicon {
+        optional_artifact(conn, || {
+            database::add_entry_artifact(
                 conn,
                 &database::NewArtifact {
                     entry_id: entry.id,
-                    artifact_role: "font".to_string(),
+                    artifact_role: "favicon".to_string(),
                     storage_area: "raw".to_string(),
-                    relpath: blob.raw_relpath,
-                    blob_id: Some(blob_id),
+                    relpath: fav_relpath.clone(),
+                    blob_id: Some(*fav_blob_id),
                     logical_path: None,
                     metadata_json: None,
                 },
-            );
+            )
+            .map(drop)
+        });
+    }
+
+    // Register each extracted font as a deduplicated blob + artifact.
+    for font in page.fonts {
+        if let Some((blob_id, blob)) = database::blob_by_relpath(conn, &font.raw_relpath)? {
+            optional_artifact(conn, || {
+                database::add_entry_artifact(
+                    conn,
+                    &database::NewArtifact {
+                        entry_id: entry.id,
+                        artifact_role: "font".to_string(),
+                        storage_area: "raw".to_string(),
+                        relpath: blob.raw_relpath,
+                        blob_id: Some(blob_id),
+                        logical_path: None,
+                        metadata_json: None,
+                    },
+                )
+                .map(drop)
+            });
         }
     }
 
-    // 7. Register archived page media so blob access follows entry visibility.
-    for media in staged.media {
+    // Register archived page media so blob access follows entry visibility.
+    for media in page.media {
         let (blob_id, blob) = database::blob_by_relpath(conn, &media.raw_relpath)?
             .context("page media was not ingested")?;
         database::add_entry_artifact(
@@ -1193,9 +1275,9 @@ pub(crate) fn record_web_page(
         )?;
     }
 
-    // 8. Store how many bytes this entry gets "for free" from earlier entries.
+    // Store how many bytes this entry gets "for free" from earlier entries.
     database::refresh_entry_cached_bytes(conn, entry.id)?;
-    Ok((entry, favicon_info))
+    Ok(entry)
 }
 
 /// Creates a playlist/channel container entry with no blob and no primary-media artifact.
@@ -1629,6 +1711,16 @@ fn perform_capture_inner(
     quality: Option<&str>,
     config: &CaptureConfig,
 ) -> Result<CaptureResult> {
+    if let Some(options) = &config.crawl {
+        return crate::crawl::perform_crawl(
+            archive_paths,
+            reader,
+            locator,
+            archive_id,
+            config,
+            options,
+        );
+    }
     let timestamp = new_capture_timestamp();
     let store_path = &archive_paths.store_path;
     let _cleanup = crate::spool::CleanupDir(crate::spool::spool_path(store_path).join(&timestamp));
@@ -1655,22 +1747,6 @@ fn perform_capture_inner(
     // probe failures — is visible in /runs with a proper status and error.
     let run = database::create_archive_run(&conn, user_id, 1)?;
     link_job_to_run(&conn, config.job_uid.as_deref(), &run.run_uid);
-
-    if let Some(options) = config.crawl.as_ref() {
-        return crate::crawl::perform_crawl(
-            &conn,
-            archive_paths,
-            archive_id,
-            user_id,
-            &run,
-            locator,
-            source,
-            &cookies,
-            session,
-            config,
-            options,
-        );
-    }
 
     // For generic http/https URLs, probe Content-Type to decide whether to
     // treat the URL as a raw file download or an HTML page for SingleFile.
@@ -2150,6 +2226,7 @@ fn perform_capture_inner(
                 storage_seed,
                 collect_links: false,
                 timeout: None,
+                guard: None,
             },
             config,
         ) {

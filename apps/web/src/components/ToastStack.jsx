@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 const TOAST_TTLS = {
   success: 3200,
+  info: 6000,
   warning: 6000,
   error: 6000,
 }
@@ -52,11 +53,11 @@ function ChevronDown() {
 }
 
 function Toast({ toast, onDismiss, onIgnoreUblock }) {
-  const type = toast.type === 'success' || toast.type === 'warning' || toast.type === 'error'
+  const type = toast.type === 'success' || toast.type === 'warning' || toast.type === 'error' || toast.type === 'info'
     ? toast.type
     : 'error'
   const ttl = TOAST_TTLS[type]
-  const hasDetail = (type === 'warning' || type === 'error') && Boolean(toast.text)
+  const hasDetail = (type === 'warning' || type === 'error' || type === 'info') && Boolean(toast.text)
 
   const [expanded, setExpanded] = useState(false)
   const [pressSeq, setPressSeq] = useState(0)
@@ -112,7 +113,7 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
   const headline = toast.headline || (
     type === 'success' ? 'Archived'
       : type === 'warning' ? 'Archived with warnings'
-        : 'Capture failed'
+        : type === 'info' ? 'Capture update' : 'Capture failed'
   )
 
   return (
@@ -126,7 +127,7 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
     >
       <div
         className={`toast toast--${type}`}
-        role="alert"
+        role={type === 'error' || type === 'warning' ? 'alert' : 'status'}
         aria-atomic="true"
         data-paused={paused || leaving ? 'true' : 'false'}
         data-expandable={hasDetail ? 'true' : undefined}
@@ -152,6 +153,21 @@ function Toast({ toast, onDismiss, onIgnoreUblock }) {
             {short && <span className="toast-locator" title={toast.locator}>{short}</span>}
           </div>
           <div className="toast-btns">
+            {toast.action && (
+              <button
+                type="button"
+                className="toast-view-btn"
+                disabled={leaving}
+                onClick={e => {
+                  e.stopPropagation()
+                  if (leaving) return
+                  toast.action.run()
+                  finishDismiss()
+                }}
+              >
+                {toast.action.label}
+              </button>
+            )}
             {type === 'warning' && toast.locator && (
               <button
                 type="button"

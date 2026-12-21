@@ -125,6 +125,7 @@ pub(crate) struct CaptureJobDetail {
     entry_uids: Vec<String>,
     items: Vec<capture_jobs::JobItem>,
     items_truncated: bool,
+    crawl: Option<archivr_core::crawl::review::CrawlJobView>,
 }
 
 /// Loads a job for `GET .../capture_jobs/:job_uid`. A caller who neither created the job
@@ -145,7 +146,9 @@ pub(crate) fn get_job_detail(
             items_truncated: false,
         },
     };
+    let crawl = archivr_core::crawl::review::crawl_job_view(&conn, job_uid)?;
     Ok(CaptureJobDetail {
+        crawl,
         job,
         entry_uids: items.entry_uids,
         items: items.items,
@@ -155,7 +158,7 @@ pub(crate) fn get_job_detail(
 
 /// Loads a job the caller may see: they created it or hold ADMIN. Anything else is a 404,
 /// so the job's existence is not disclosed.
-fn load_visible_job(
+pub(crate) fn load_visible_job(
     state: &AppState,
     auth: &AuthUser,
     conn: &rusqlite::Connection,
@@ -186,7 +189,11 @@ async fn cancel_capture_job_handler(
     if job.status != "pending" && job.status != "running" {
         return Err(ApiError::conflict("capture job has already finished"));
     }
-    let is_crawl = job
+    let is_crawl = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM crawl_sessions WHERE job_uid = ?1)",
+        [&job_uid],
+        |row| row.get::<_, bool>(0),
+    )? || job
         .notes_json
         .as_deref()
         .and_then(|n| serde_json::from_str::<serde_json::Value>(n).ok())
@@ -199,6 +206,7 @@ async fn cancel_capture_job_handler(
         &job_uid,
         &serde_json::json!({"crawl": {"cancel_requested": true}}),
     )?;
+    crate::crawl_dispatch::enqueue(&state, &archive_id, &job_uid);
     Ok((
         StatusCode::ACCEPTED,
         Json(serde_json::json!({

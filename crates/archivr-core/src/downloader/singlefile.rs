@@ -14,6 +14,9 @@ use std::{
 
 use crate::downloader::cookies::{domain_from_url, write_json_cookie_file};
 use crate::hash::hash_file;
+use crate::net_guard::{
+    BrowserGuard, EgressPolicy, EgressProxy, Fetched, NavigationBlocked, ResourceAuthorizer,
+};
 
 /// Combined reader-mode script: Readability.js (Apache 2.0) bundled with the
 /// archivr wrapper in a single IIFE.  single-file-cli concatenates all
@@ -288,15 +291,75 @@ pub struct CollectedLinks {
     /// `location.href` after client-side redirects.
     #[serde(rename = "url")]
     pub page_url: String,
-    pub links: Vec<String>,
+    pub links: Vec<CollectedLink>,
+}
+
+/// One collected link with the text around it, for review and relevance hints.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct CollectedLink {
+    #[serde(rename = "href")]
+    pub url: String,
+    /// Anchor text, at most [`LINK_TEXT_MAX_BYTES`].
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Text of the enclosing block, at most [`LINK_CONTEXT_MAX_BYTES`].
+    #[serde(default)]
+    pub context: Option<String>,
+    /// `main` | `article` | `nav` | `footer` | `aside` | `unknown`.
+    #[serde(default)]
+    pub zone: String,
+}
+
+pub const LINK_TEXT_MAX_BYTES: usize = 160;
+pub const LINK_CONTEXT_MAX_BYTES: usize = 240;
+const LINK_ZONES: [&str; 6] = ["main", "article", "nav", "footer", "aside", "unknown"];
+
+/// Cuts `s` to at most `max` bytes on a char boundary.
+pub fn truncate_utf8(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
+}
+
+impl CollectedLink {
+    /// Enforces the byte caps, drops empty texts and maps unknown zones to `unknown`.
+    fn normalize(mut self) -> Self {
+        let clean = |value: Option<String>, max: usize| {
+            value
+                .map(|v| truncate_utf8(v.trim(), max).to_string())
+                .filter(|v| !v.is_empty())
+        };
+        self.text = clean(self.text, LINK_TEXT_MAX_BYTES);
+        self.context = clean(self.context, LINK_CONTEXT_MAX_BYTES);
+        if !LINK_ZONES.contains(&self.zone.as_str()) {
+            self.zone = "unknown".to_string();
+        }
+        self
+    }
 }
 
 /// Browser-side link collector; runs first in the before-capture hook so it
-/// sees navigation that reader mode would drop. The result is stored in a
-/// meta tag that [`take_crawl_links`] removes from the saved file.
+/// sees navigation that reader mode would drop. Each link carries its anchor
+/// text, the text of its enclosing block and the nearest landmark (`zone`). The
+/// result is stored in a meta tag that [`take_crawl_links`] removes from the
+/// saved file.
 const CRAWL_LINK_COLLECTOR: &str = "if(window.top===window){try{var _al=[],_as={};\
+var _az=function(a){for(var e=a;e&&e!==document.body;e=e.parentElement){\
+var t=(e.tagName||'').toLowerCase(),r=(e.getAttribute&&e.getAttribute('role'))||'';\
+if(t==='nav'||r==='navigation')return'nav';if(t==='footer'||r==='contentinfo')return'footer';\
+if(t==='aside'||r==='complementary')return'aside';if(t==='article')return'article';\
+if(t==='main'||r==='main')return'main'}return'unknown'};\
+var _at=function(s,n){s=String(s||'').replace(/\\s+/g,' ').trim();return s.length>n?s.slice(0,n):s};\
 document.querySelectorAll('a[href],area[href]').forEach(function(a){var h=a.href;\
-if(typeof h==='string'&&/^https?:/i.test(h)&&!_as[h]&&_al.length<5000){_as[h]=1;_al.push(h)}});\
+if(typeof h==='string'&&/^https?:/i.test(h)&&!_as[h]&&_al.length<5000){_as[h]=1;\
+var b=a.closest('p,li,td,dd,dt,blockquote,figcaption,h1,h2,h3,h4,h5,h6')||a.parentElement;\
+_al.push({href:h,text:_at(a.textContent||a.getAttribute('aria-label')||a.getAttribute('title'),160),\
+context:_at(b&&b!==a?b.textContent:'',240),zone:_az(a)})}});\
 var _am=document.createElement('meta');_am.name='archivr-crawl-links';\
 _am.content=btoa(unescape(encodeURIComponent(JSON.stringify({url:location.href,links:_al}))));\
 (document.head||document.documentElement).appendChild(_am)}catch(_){}}";
@@ -335,6 +398,13 @@ fn local_storage_seed_script(seed: &LocalStorageSeed) -> String {
 /// - `ARCHIVR_UBLOCK`: enable uBlock Origin Lite extension (default: `"true"`).
 /// - `ARCHIVR_UBLOCK_EXT`: path to the unpacked uBlock Origin Lite extension directory.
 /// - `ARCHIVR_CHROME_ARGS`: space-separated extra Chrome flags (e.g. `"--no-sandbox"`).
+/// - `ARCHIVR_SINGLE_FILE_GUARD`: the guarded runner (`vendor/singlefile-guard`),
+///   required when `guard` is set.
+///
+/// With `guard`, the capture runs through the guarded runner behind a
+/// loopback [`EgressProxy`]: a main-frame navigation to any origin other than
+/// `guard.allowed_origin` aborts it with [`NavigationBlocked`] (nothing saved),
+/// and every browser connection passes `guard.egress`.
 pub fn save(
     url: &str,
     store_path: &Path,
@@ -348,12 +418,27 @@ pub fn save(
     local_storage: Option<LocalStorageSeed<'_>>,
     collect_links: bool,
     timeout: Option<Duration>,
+    guard: Option<BrowserGuard<'_>>,
 ) -> Result<SaveResult> {
     let single_file = env::var("ARCHIVR_SINGLE_FILE").unwrap_or_else(|_| "single-file".to_string());
     let chrome = env::var("ARCHIVR_CHROME").unwrap_or_else(|_| "chromium".to_string());
     let (ublock_ext, ublock_skipped) = resolve_ublock_config(ublock_enabled_override);
     let (cookie_ext, cookie_ext_skipped) = resolve_cookie_ext_config(cookie_ext_enabled);
     let modal_closer = resolve_modal_closer_config(modal_closer_enabled);
+    let guarded = guard
+        .map(|guard| {
+            let runner = env::var(SINGLE_FILE_GUARD_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .with_context(|| {
+                    format!(
+                        "crawl pages are captured with the guarded SingleFile runner; \
+                         set {SINGLE_FILE_GUARD_ENV} (the Nix wrappers and Docker image do)"
+                    )
+                })?;
+            GuardedRun::start(runner, url, guard)
+        })
+        .transpose()?;
     let mut result = save_with(
         url,
         store_path,
@@ -369,10 +454,68 @@ pub fn save(
         local_storage,
         collect_links,
         timeout,
+        guarded.as_ref(),
     )?;
     result.ublock_skipped = ublock_skipped;
     result.cookie_ext_skipped = cookie_ext_skipped;
     Ok(result)
+}
+
+/// Guarded SingleFile runner (`vendor/singlefile-guard`): same arguments as
+/// `single-file`, plus the origin the main frame may load.
+const SINGLE_FILE_GUARD_ENV: &str = "ARCHIVR_SINGLE_FILE_GUARD";
+
+/// One guarded capture: the runner to invoke and the egress proxy Chromium
+/// goes through, stopped when this is dropped.
+struct GuardedRun {
+    runner: String,
+    allowed_origin: String,
+    egress: EgressPolicy,
+    proxy: EgressProxy,
+}
+
+impl GuardedRun {
+    fn start(runner: String, url: &str, guard: BrowserGuard<'_>) -> Result<Self> {
+        let page = reqwest::Url::parse(url).context("invalid guarded capture URL")?;
+        if page.origin().ascii_serialization() != guard.allowed_origin {
+            return Err(anyhow::Error::new(NavigationBlocked {
+                target: url.to_string(),
+            }));
+        }
+        guard.egress.check_literal(&page)?;
+        Ok(Self {
+            runner,
+            allowed_origin: guard.allowed_origin.to_string(),
+            egress: guard.egress.clone(),
+            proxy: EgressProxy::start(guard.egress.clone(), Some(&page))?,
+        })
+    }
+
+    /// Chromium flags that route all traffic through the proxy: loopback too
+    /// (`<-loopback>` removes Chromium's implicit bypass), no QUIC and no
+    /// non-proxied WebRTC UDP.
+    fn chrome_flags(&self) -> [String; 4] {
+        [
+            format!("--proxy-server={}", self.proxy.proxy_url()),
+            "--proxy-bypass-list=<-loopback>".to_string(),
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+            "--disable-quic".to_string(),
+        ]
+    }
+}
+
+/// `ARCHIVR_CHROME_ARGS` flags that would route a guarded capture around the
+/// egress proxy (or let it resolve names itself).
+fn conflicts_with_guard(flag: &str) -> bool {
+    let name = flag.split('=').next().unwrap_or(flag);
+    name.starts_with("--proxy-")
+        || name.starts_with("--host-resolver-rules")
+        || name.starts_with("--host-rules")
+        || name.ends_with("webrtc-ip-handling-policy")
+        || matches!(
+            name,
+            "--no-proxy-server" | "--enable-quic" | "--origin-to-force-quic-on"
+        )
 }
 
 /// Resolves uBlock configuration from env vars, optionally overridden by the caller.
@@ -503,7 +646,10 @@ fn save_with(
     local_storage: Option<LocalStorageSeed<'_>>,
     collect_links: bool,
     timeout: Option<Duration>,
+    guard: Option<&GuardedRun>,
 ) -> Result<SaveResult> {
+    // A guarded capture runs the guarded runner in place of `single-file`.
+    let single_file = guard.map_or(single_file, |g| g.runner.as_str());
     let temp_dir = crate::spool::spool_path(store_path).join(timestamp);
     std::fs::create_dir_all(&temp_dir).context("failed to create temp dir")?;
 
@@ -743,7 +889,18 @@ fn save_with(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
-    chrome_flags.extend(extra_chrome_args);
+    match guard {
+        Some(guard) => {
+            for flag in extra_chrome_args {
+                if conflicts_with_guard(&flag) {
+                    bail!("ARCHIVR_CHROME_ARGS flag {flag} conflicts with guarded crawl egress");
+                }
+                chrome_flags.push(flag);
+            }
+            chrome_flags.extend(guard.chrome_flags());
+        }
+        None => chrome_flags.extend(extra_chrome_args),
+    }
 
     // single-file expects browser-args as a JSON array of strings.
     let quoted: Vec<String> = chrome_flags
@@ -760,6 +917,11 @@ fn save_with(
         .as_ref()
         .filter(|seed| !seed.items.is_empty())
         .map(|_| temp_dir.join("sf-local-storage.js"));
+    // The guarded runner writes the refused URL here when it aborts a navigation.
+    let blocked_file = guard.map(|_| temp_dir.join("navigation-blocked.txt"));
+    if let Some(stale) = &blocked_file {
+        let _ = std::fs::remove_file(stale);
+    }
     let sf_result = (|| -> Result<(String, String)> {
         if let Some(cf) = &cookie_file {
             let domain = domain_from_url(url);
@@ -803,6 +965,11 @@ fn save_with(
             &scripts,
             cookie_file.as_deref(),
         );
+        if let (Some(guard), Some(blocked)) = (guard, &blocked_file) {
+            cmd.arg(format!("--archivr-allowed-origin={}", guard.allowed_origin))
+                .arg(format!("--archivr-blocked-file={}", blocked.display()));
+        }
+        let timeout = timeout.or_else(|| guard.map(|_| Duration::from_secs(180)));
         match timeout {
             None => {
                 let output = cmd
@@ -837,7 +1004,26 @@ fn save_with(
     {
         let _ = std::fs::remove_file(path);
     }
-    let (stdout, stderr) = sf_result?;
+    // Checked before the exit status: a blocked navigation is a definite
+    // outcome, whatever the runner's exit path, and nothing may be saved.
+    if let Some(target) = blocked_file
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    {
+        let _ = std::fs::remove_file(&out_file);
+        return Err(anyhow::Error::new(NavigationBlocked {
+            target: target.trim().to_string(),
+        }));
+    }
+    let (stdout, stderr) = match sf_result {
+        Ok(output) => output,
+        Err(error) => {
+            if guard.is_some() {
+                let _ = std::fs::remove_file(&out_file);
+            }
+            return Err(error);
+        }
+    };
 
     if !out_file.exists() {
         // Collect diagnostics: stdout, stderr, and what's actually in the temp dir.
@@ -869,7 +1055,7 @@ fn save_with(
     // Post-process: fetch and inline images that SingleFile couldn't inline from the
     // page resource cache (resources introduced via DOM manipulation at before-capture
     // time are not tracked). Browser script stamped data-archivr-src on those images.
-    inline_archivr_img_srcs(&out_file, url, cookies);
+    inline_archivr_img_srcs(&out_file, url, cookies, guard.map(|g| &g.egress));
     if let Err(e) = restore_frame_sandboxes_in_file(&out_file) {
         eprintln!("warn: restoring iframe sandbox attributes failed for {url}: {e:#}");
     }
@@ -943,7 +1129,15 @@ fn take_crawl_links(path: &Path) -> Result<Option<CollectedLinks>> {
         .decode(html_attr_decode(encoded.trim()))
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|json| serde_json::from_str::<CollectedLinks>(&json).ok());
+        .and_then(|json| serde_json::from_str::<CollectedLinks>(&json).ok())
+        .map(|links| CollectedLinks {
+            page_url: links.page_url,
+            links: links
+                .links
+                .into_iter()
+                .map(CollectedLink::normalize)
+                .collect(),
+        });
     Ok(decoded)
 }
 
@@ -1419,7 +1613,14 @@ fn same_origin_cookie_header(
 /// `Content-Type: image/*` required, 20 MiB body cap (enforced via `Content-Length`
 /// and a bounded read).  Cookies are forwarded only when the image host matches the
 /// captured page's domain; Freedium fetches pass empty cookies so this is a no-op.
-fn inline_archivr_img_srcs(path: &Path, capture_url: &str, cookies: &HashMap<String, String>) {
+/// With `egress` (guarded captures), every image address and redirect passes
+/// the crawl's egress policy and no environment proxy is used.
+fn inline_archivr_img_srcs(
+    path: &Path,
+    capture_url: &str,
+    cookies: &HashMap<String, String>,
+    egress: Option<&EgressPolicy>,
+) {
     const MAX_BYTES: usize = 20 * 1024 * 1024;
 
     let html = match std::fs::read_to_string(path) {
@@ -1430,12 +1631,18 @@ fn inline_archivr_img_srcs(path: &Path, capture_url: &str, cookies: &HashMap<Str
         return;
     }
 
-    let client = match reqwest::blocking::Client::builder()
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36")
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-    {
+    let client = match egress {
+        Some(egress) => {
+            crate::net_guard::redirect::guarded_client(egress, Some(Duration::from_secs(10)))
+        }
+        None => reqwest::blocking::Client::builder()
+            .user_agent(super::http::USER_AGENT)
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .context("failed to build image client"),
+    };
+    let client = match client {
         Ok(c) => c,
         Err(_) => return,
     };
@@ -1469,9 +1676,41 @@ fn inline_archivr_img_srcs(path: &Path, capture_url: &str, cookies: &HashMap<Str
             continue;
         }
 
-        let cookie_header = same_origin_cookie_header(capture_url, &img_url, cookies);
+        let fetched = (|| -> Result<String> {
+            if let Some(egress) = egress {
+                let origin = reqwest::Url::parse(capture_url)?
+                    .origin()
+                    .ascii_serialization();
+                let auth = ResourceAuthorizer {
+                    origin: &origin,
+                    cookies,
+                };
+                let response = crate::net_guard::redirect::send_guarded(
+                    &client,
+                    reqwest::Method::GET,
+                    &reqwest::Url::parse(&img_url)?,
+                    &auth,
+                    egress,
+                    5,
+                    Duration::from_secs(10),
+                )?;
+                match response {
+                    Fetched::Done(response) => image_response_as_data_uri(response, MAX_BYTES),
+                    Fetched::RedirectBlocked { target, reason, .. } => {
+                        bail!("image redirect to {target} blocked ({})", reason.as_str())
+                    }
+                }
+            } else {
+                fetch_image_as_data_uri(
+                    &client,
+                    &img_url,
+                    MAX_BYTES,
+                    same_origin_cookie_header(capture_url, &img_url, cookies),
+                )
+            }
+        })();
 
-        let data_uri = match fetch_image_as_data_uri(&client, &img_url, MAX_BYTES, cookie_header) {
+        let data_uri = match fetched {
             Ok(u) => u,
             Err(e) => {
                 eprintln!("warn: reader image inline ({img_url}): {e}");
@@ -1515,6 +1754,13 @@ fn fetch_image_as_data_uri(
         req = req.header(reqwest::header::COOKIE, cookie);
     }
     let resp = req.send().context("request failed")?;
+    image_response_as_data_uri(resp, max_bytes)
+}
+
+fn image_response_as_data_uri(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+) -> Result<String> {
     if !resp.status().is_success() {
         bail!("HTTP {}", resp.status());
     }
@@ -1556,6 +1802,141 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
+
+    /// Runtime gate G3/G4 through archivr's own egress proxy and the packaged
+    /// guarded runner. Needs `ARCHIVR_TEST_CHROME` and
+    /// `ARCHIVR_TEST_GUARD_RUNNER` (e.g. `nix build .#single-file-guard`);
+    /// without them it reports that it did not run.
+    #[test]
+    fn guarded_capture_runtime_blocks_cross_origin_navigation_through_egress_proxy() {
+        use crate::net_guard::redirect::tests::{fixture, ok, redirect_to};
+        let (Ok(chrome), Ok(runner)) = (
+            env::var("ARCHIVR_TEST_CHROME"),
+            env::var("ARCHIVR_TEST_GUARD_RUNNER"),
+        ) else {
+            eprintln!(
+                "info: guarded capture runtime test not run (set ARCHIVR_TEST_CHROME and ARCHIVR_TEST_GUARD_RUNNER)"
+            );
+            return;
+        };
+        let destination = fixture(|_| ok("text/html", "<h1>DESTINATION</h1>"));
+        let destination_url = format!("http://127.0.0.1:{}/x", destination.addr.port());
+        let target = destination_url.clone();
+        let source = fixture(move |line| {
+            if line.contains("/cross") {
+                redirect_to(&target)
+            } else {
+                ok(
+                    "text/html",
+                    "<html><head><title>Guarded</title></head><body><h1>AUTHORIZED</h1></body></html>",
+                )
+            }
+        });
+        let origin = format!("http://127.0.0.1:{}", source.addr.port());
+        let tmp = tempfile::tempdir().unwrap();
+        let capture = |path: &str, egress: &EgressPolicy, timestamp: &str| {
+            let url = format!("{origin}{path}");
+            let guard = BrowserGuard {
+                allowed_origin: &origin,
+                egress,
+            };
+            let run = GuardedRun::start(runner.clone(), &url, guard)?;
+            save_with(
+                &url,
+                tmp.path(),
+                timestamp,
+                "unused",
+                &chrome,
+                &HashMap::new(),
+                None,
+                None,
+                false,
+                false,
+                false,
+                None,
+                true,
+                Some(Duration::from_secs(120)),
+                Some(&run),
+            )
+        };
+
+        // Loopback is reachable only because the admin allowlisted it.
+        let allowed =
+            EgressPolicy::new(&reqwest::Url::parse(&origin).unwrap(), "127.0.0.1").unwrap();
+        let saved = capture("/page", &allowed, "benign").unwrap();
+        assert_eq!(saved.title.as_deref(), Some("Guarded"));
+
+        let error = capture("/cross", &allowed, "cross").unwrap_err();
+        let blocked = error
+            .downcast_ref::<NavigationBlocked>()
+            .expect("navigation not blocked");
+        assert_eq!(blocked.target, destination_url);
+        assert!(!tmp.path().join("temp/cross/cross.html").exists());
+        assert!(
+            destination.seen.lock().unwrap().is_empty(),
+            "unapproved origin contacted"
+        );
+
+        // Without the allowlist the private seed itself is refused up front.
+        let requests = source.seen.lock().unwrap().len();
+        let denied = EgressPolicy::new(&reqwest::Url::parse(&origin).unwrap(), "").unwrap();
+        let error = capture("/page", &denied, "private").unwrap_err();
+        assert!(
+            crate::net_guard::find_egress_blocked(error.root_cause()).is_some(),
+            "{error:#}"
+        );
+        assert_eq!(source.seen.lock().unwrap().len(), requests);
+    }
+
+    #[test]
+    fn guarded_reader_images_rescope_redirect_cookies_and_block_private_addresses() {
+        use crate::net_guard::redirect::tests::{fixture, ok, redirect_to, test_policy};
+        let outside = fixture(|_| ok("image/png", "image bytes"));
+        let target = format!("http://outside.test:{}/image.png", outside.addr.port());
+        let source = fixture(move |_| redirect_to(&target));
+        let capture_url = format!("http://seed.test:{}/page", source.addr.port());
+        let image_url = format!("http://seed.test:{}/image", source.addr.port());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("page.html");
+        std::fs::write(
+            &path,
+            format!("<img src=\"small\" data-archivr-src=\"{image_url}\">"),
+        )
+        .unwrap();
+        let cookies = HashMap::from([("session".into(), "seed-secret".into())]);
+        inline_archivr_img_srcs(
+            &path,
+            &capture_url,
+            &cookies,
+            Some(&test_policy("outside.test")),
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(&B64.encode("image bytes"))
+        );
+        assert!(
+            source.seen.lock().unwrap()[0]
+                .1
+                .iter()
+                .any(|h| h.contains("seed-secret"))
+        );
+        assert!(
+            outside.seen.lock().unwrap()[0]
+                .1
+                .iter()
+                .all(|h| !h.to_ascii_lowercase().starts_with("cookie:"))
+        );
+
+        let private = fixture(|_| ok("image/png", "secret"));
+        let url = format!("http://{}/private.png", private.addr);
+        let policy = EgressPolicy::new(&reqwest::Url::parse(&url).unwrap(), "").unwrap();
+        let html = format!("<img src=\"small\" data-archivr-src=\"{url}\">");
+        std::fs::write(&path, &html).unwrap();
+        inline_archivr_img_srcs(&path, &url, &cookies, Some(&policy));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), html);
+        assert!(private.seen.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn favicon_skips_malformed_data_hrefs_and_finds_valid_one() {
@@ -1697,6 +2078,7 @@ mod tests {
             None,  // no localStorage seed
             false,
             None,
+            None,
         );
         let err = result.unwrap_err();
         let msg = format!("{err:#}");
@@ -1733,6 +2115,7 @@ mod tests {
             false, // freedium cleanup off
             Some(seed),
             false,
+            None,
             None,
         );
         assert!(result.is_err(), "expected error from missing binary");
@@ -1776,6 +2159,7 @@ mod tests {
                 items: &items,
             }),
             false,
+            None,
             None,
         );
         assert!(
@@ -1942,7 +2326,10 @@ mod tests {
     fn crawl_take_links_reads_and_strips_meta() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("page.html");
-        let payload = B64.encode(r#"{"url":"https://e.com/a/","links":["https://e.com/a/b"]}"#);
+        let long_text = "é".repeat(200);
+        let payload = B64.encode(format!(
+            r#"{{"url":"https://e.com/a/","links":[{{"href":"https://e.com/a/b","text":" Next ","context":"","zone":"main"}},{{"href":"https://o.org/","text":"{long_text}","zone":"sidebar"}}]}}"#
+        ));
         std::fs::write(
             &path,
             format!(
@@ -1952,7 +2339,22 @@ mod tests {
         .unwrap();
         let links = take_crawl_links(&path).unwrap().unwrap();
         assert_eq!(links.page_url, "https://e.com/a/");
-        assert_eq!(links.links, vec!["https://e.com/a/b".to_string()]);
+        assert_eq!(
+            links.links[0],
+            CollectedLink {
+                url: "https://e.com/a/b".to_string(),
+                text: Some("Next".to_string()),
+                context: None,
+                zone: "main".to_string(),
+            }
+        );
+        // Byte caps cut on a char boundary; unknown zones are normalized.
+        let other = &links.links[1];
+        assert_eq!(
+            other.text.as_deref().map(str::len),
+            Some(LINK_TEXT_MAX_BYTES)
+        );
+        assert_eq!(other.zone, "unknown");
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(!saved.contains("archivr-crawl-links"), "{saved}");
         assert!(saved.contains("<title>T</title>"));

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo, createContext } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, createContext, lazy, Suspense } from 'react'
 import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob, logout as apiLogout } from './api'
 import { NAV_VIEWS, SEQUENCE_TIMEOUT_MS, cycle, isEditableTarget, resolveShortcut, stepIndex } from './keyboard'
 import { entryPrefetch, prefetchEntry, neighborOffsets } from './entryPrefetch'
@@ -32,6 +32,7 @@ import { parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLink
 
 export const AuthContext = createContext(null);
 
+const CrawlMonitor = lazy(() => import('./components/crawl/CrawlMonitor.jsx'))
 const VIEWS = ['archive','tags','collections','runs','admin','settings']
 const SETTINGS_TABS = ['profile','tokens','sessions','instance','cookies','extensions','storage']
 
@@ -70,7 +71,8 @@ function parseLocation() {
   // ?archive=<id> pins a specific archive for public-collection sharing in multi-archive
   // setups; without it the bootstrap tries archives[0] which may be the wrong one.
   const archive = params.get('archive') ?? null
-  return { view, settingsTab, q, tag, entry, collection, archive }
+  const job = view === 'archive' ? params.get('job') : null
+  return { view, settingsTab, q, tag, entry, collection, archive, job }
 }
 
 function locationPath(view, settingsTab) {
@@ -156,7 +158,9 @@ export default function App() {
         if (!overlayClosersRef.current[overlay]?.()) history.back()
         return
       }
-      const { view, settingsTab, q, tag, entry, collection } = parseLocation()
+      const { view, settingsTab, q, tag, entry, collection, archive, job } = parseLocation()
+      setCrawlJobUid(job)
+      if (archive) setArchiveId(archive)
       setPendingCaptureLink(parseCaptureLink(window.location.search))
       setView(view)
       setSettingsTab(settingsTab)
@@ -174,6 +178,26 @@ export default function App() {
   const [archives, setArchives] = useState([])
   const [archivesLoaded, setArchivesLoaded] = useState(false)
   const [archiveId, setArchiveId] = useState(null)
+  const [crawlJobUid, setCrawlJobUid] = useState(() => parseLocation().job)
+  const handleOpenCrawl = useCallback(({ archiveId: aid, jobUid }) => {
+    const params = new URLSearchParams()
+    params.set('archive', aid)
+    params.set('job', jobUid)
+    history.pushState({ archivrCrawl: true }, '', `/?${params}`)
+    setArchiveId(aid)
+    setView('archive')
+    setCrawlJobUid(jobUid)
+    setCaptureDialogOpen(false)
+  }, [])
+  const handleCloseCrawl = useCallback(() => {
+    if (history.state?.archivrCrawl) history.back()
+    else {
+      const params = new URLSearchParams(window.location.search)
+      params.delete('job')
+      history.replaceState(null, '', `/${params.size ? `?${params}` : ''}`)
+      setCrawlJobUid(null)
+    }
+  }, [])
   const [selectedCollectionUid, setSelectedCollectionUid] = useState(() => parseLocation().collection)
   const [collections, setCollections] = useState([])
   const [entries, setEntries] = useState([])
@@ -426,6 +450,7 @@ export default function App() {
   }, [tagFilter, archiveId, selectedCollectionUid])
 
   const handleArchiveChange = useCallback((id) => {
+    setCrawlJobUid(null)
     setArchiveId(id)
     setSelectedCollectionUid(null)
     // Update URL so refresh/share reopens the correct archive.
@@ -464,6 +489,7 @@ export default function App() {
   }, [archiveId, searchQuery, tagFilter, currentUser, collections, loadEntries])
 
   const handleViewChange = useCallback((name) => {
+    setCrawlJobUid(null)
     setView(name)
     if (name === 'tags' && archiveId) {
       fetchTags(archiveId).then(setTagNodes)
@@ -889,6 +915,10 @@ export default function App() {
     const existingParams = new URLSearchParams(window.location.search)
     const existingArchive = existingParams.get('archive')
     const params = new URLSearchParams()
+    if (crawlJobUid && view === 'archive') {
+      params.set('job', crawlJobUid)
+      if (archiveId || existingArchive) params.set('archive', archiveId || existingArchive)
+    }
     // Keep a pending capture intact through login and archive bootstrap.
     if (existingParams.has('capture')) {
       params.set('capture', existingParams.get('capture'))
@@ -910,7 +940,7 @@ export default function App() {
     if (current !== url) history.replaceState(history.state, '', url)
     // sheetOpen: opening and closing the detail sheet moves between history
     // entries, and the one arrived at needs the current params too.
-  }, [searchQuery, tagFilter, selectedEntryUid, selectedCollectionUid, archiveId, view, sheetOpen])
+  }, [searchQuery, tagFilter, selectedEntryUid, selectedCollectionUid, archiveId, view, sheetOpen, crawlJobUid])
 
   // After switching to archive view via ⌘K, focus the search input once rendered.
   useEffect(() => {
@@ -941,12 +971,12 @@ export default function App() {
   }, [archiveId, searchQuery, tagFilter, selectedCollectionUid, loadEntries])
   useEffect(() => { handleCapturedRef.current = handleCaptured }, [handleCaptured])
 
-  const handleToast = useCallback((text, locator, type = 'error', headline = null) => {
+  const handleToast = useCallback((text, locator, type = 'error', headline = null, options = {}) => {
     // Only suppress per-item ublock/cookie warnings (those carry a locator).
     // Batch summary warnings (locator = null) must always show.
     if (type === 'warning' && ublockWarningIgnored && locator) return
     const id = ++toastIdRef.current
-    setToasts(prev => [...prev, { id, text, locator, type, headline }])
+    setToasts(prev => [...prev, { id, text, locator, type, headline, action: options.action }])
   }, [ublockWarningIgnored])
 
   useEffect(() => {
@@ -1300,7 +1330,7 @@ export default function App() {
   }
 
   function handleShortcutKey(e) {
-    if (PREVIEW_ROUTE || authState !== 'authenticated') return
+    if (PREVIEW_ROUTE || crawlJobUid || authState !== 'authenticated') return
     // Dialogs without a keyboard scope (Capture, Export, tag picker) own the keyboard.
     const modals = document.querySelectorAll('dialog[open], [aria-modal="true"]')
     const modal = modals[modals.length - 1]
@@ -1442,6 +1472,7 @@ export default function App() {
                 pendingCaptures={pendingCaptures}
                 foreignCaptures={foreignCaptures}
                 onStopCapture={handleStopCapture}
+                onViewCapture={handleOpenCrawl}
                 deletedUids={deletedUids}
                 renamedTitles={renamedTitles}
                 isPublicSession={!currentUser}
@@ -1578,6 +1609,8 @@ export default function App() {
           activeJobs={pendingCaptures}
           onJobStarted={handleJobStarted}
           onJobProgress={handleJobProgress}
+          onJobReconnecting={(id, reconnecting) => setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, reconnecting } : cap))}
+          onOpenCrawl={handleOpenCrawl}
           onJobSettled={handleJobSettled}
         />
         {captureRequest && <CaptureDialog
@@ -1591,8 +1624,11 @@ export default function App() {
           onToast={handleToast}
           onJobStarted={handleJobStarted}
           onJobProgress={handleJobProgress}
+          onJobReconnecting={(id, reconnecting) => setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, reconnecting } : cap))}
+          onOpenCrawl={handleOpenCrawl}
           onJobSettled={handleJobSettled}
         />}
+        {crawlJobUid && archiveId && <Suspense fallback={<div role="status">Loading crawl monitor…</div>}><CrawlMonitor archiveId={archiveId} jobUid={crawlJobUid} onBack={handleCloseCrawl} /></Suspense>}
         {helpOpen && <ShortcutHelp signedIn={!!currentUser} onClose={() => setHelpOpen(false)} />}
         <ToastStack toasts={toasts} onDismiss={handleDismissToast} onIgnoreUblock={handleIgnoreUblock} />
       </HighlightTermsContext.Provider>

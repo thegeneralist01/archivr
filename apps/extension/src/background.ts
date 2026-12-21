@@ -4,12 +4,15 @@ import {
   validateLocator,
   validateText,
   menuTarget,
-  jobArchive,
+  ownedJob,
+  archivrUrl,
   recoverPairing,
   selectionItem,
   authorizeMessage,
   updateJob,
   isPending,
+  isWaiting,
+  jobPollMinutes,
   validateBrowserSession,
   captureRequestOptions,
   type Job,
@@ -301,8 +304,20 @@ async function recordJob(config: Config, data: any, tabId?: number) {
       tabId,
     },
   ]);
-  await chrome.alarms.create("capture-jobs", { periodInMinutes: 0.5 });
+  await scheduleJobPolling();
   await badge();
+}
+/** Polls quickly while captures run, slowly while crawls only wait for review. */
+async function scheduleJobPolling() {
+  const { jobs = [] } = await state();
+  const period = jobPollMinutes(jobs);
+  if (period === null) {
+    await chrome.alarms.clear("capture-jobs");
+    return;
+  }
+  const alarm = await chrome.alarms.get("capture-jobs");
+  if (alarm?.periodInMinutes !== period)
+    await chrome.alarms.create("capture-jobs", { periodInMinutes: period });
 }
 async function badge() {
   const { jobs = [] } = await state();
@@ -330,6 +345,10 @@ async function pollJobs() {
         `/api/archives/${encodeURIComponent(job.archiveId)}/capture_jobs/${encodeURIComponent(job.job_uid)}`,
       );
       const updated = updateJob(job, data);
+      // One notice per crawl when it first parks for review; the in-page
+      // dialog shares the job's notice slot, so a duplicate is ignored there.
+      const notifyReview = isWaiting(updated) && !updated.reviewNotified;
+      if (notifyReview) updated.reviewNotified = true;
       await editJobs((all) =>
         all.map((item) =>
           item.job_uid === job.job_uid && item.origin === job.origin
@@ -345,6 +364,18 @@ async function pollJobs() {
               job_uid: updated.job_uid,
               status: updated.status,
               error: updated.error,
+            },
+          })
+          .catch(() => {});
+      else if (notifyReview && job.tabId != null)
+        chrome.tabs
+          .sendMessage(job.tabId, {
+            type: "JOB_STATUS",
+            job: {
+              job_uid: updated.job_uid,
+              status: updated.status,
+              crawl_state: updated.crawlState,
+              pending_review: updated.pendingReview,
             },
           })
           .catch(() => {});
@@ -370,8 +401,7 @@ async function pollJobs() {
     }
   }
   await badge();
-  const { jobs: current = [] } = await state();
-  if (!current.some(isPending)) await chrome.alarms.clear("capture-jobs");
+  await scheduleJobPolling();
 }
 async function invoke(
   method: string,
@@ -473,17 +503,15 @@ async function invoke(
       fail("Unsupported operation.");
   }
 }
-async function openArchivr(locator?: string, archiveId?: string) {
+async function openArchivr(locator?: string, archiveId?: string, jobUid?: string) {
   const config = await connected();
-  const url = new URL("/", config.origin);
-  url.searchParams.set(
-    "archive",
-    archiveId && config.archives.some((archive) => archive.id === archiveId)
-      ? archiveId
-      : config.archiveId!,
-  );
-  if (locator) url.searchParams.set("capture", locator);
-  return chrome.tabs.create({ url: url.href });
+  return chrome.tabs.create({
+    url: archivrUrl(config.origin, config.archives, config.archiveId!, {
+      archiveId,
+      locator,
+      jobUid,
+    }),
+  });
 }
 async function fallback(items: any[], notice?: string, container?: string) {
   const key = crypto.randomUUID();
@@ -645,10 +673,10 @@ async function handle(message: any, sender: chrome.runtime.MessageSender) {
     case "OPEN_ARCHIVR": {
       const config = await connected();
       const fromContent = /^https?:\/\//.test(sender.url || "");
-      let archiveId: string | undefined;
+      let job: Job | undefined;
       if (message.jobUid) {
         const { jobs = [] } = await state();
-        archiveId = jobArchive(
+        job = ownedJob(
           jobs,
           message.jobUid,
           config.origin,
@@ -659,7 +687,8 @@ async function handle(message: any, sender: chrome.runtime.MessageSender) {
         !fromContent && typeof message.locator === "string"
           ? validateLocator(message.locator)
           : undefined;
-      await openArchivr(locator, archiveId);
+      // Crawls open their monitor; other captures open the archive.
+      await openArchivr(locator, job?.archiveId, job?.crawl ? job.job_uid : undefined);
       return null;
     }
     case "OPEN_SETTINGS":
@@ -816,7 +845,5 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 ready.then(async () => {
   await pageMenuVisibility.refresh().catch(() => {});
   await badge();
-  const { jobs = [] } = await state();
-  if (jobs.some(isPending))
-    await chrome.alarms.create("capture-jobs", { periodInMinutes: 0.5 });
+  await scheduleJobPolling();
 });

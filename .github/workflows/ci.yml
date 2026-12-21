@@ -80,6 +80,7 @@ jobs:
               - flake.lock
               - deploy/nixos/**
               - vendor/twitter/**
+              - vendor/singlefile-guard/**
               - *rust_inputs
               # flake.nix builds the web UI from apps/web.
               - apps/web/**
@@ -253,6 +254,18 @@ jobs:
         run: nix flake check --no-build -L
       - name: Build all packages
         run: nix build .#archivr-all -L --no-link
+      # Security gate G3: the packaged guarded runner against real Chromium on Linux.
+      - name: Guarded SingleFile runner fixtures
+        env:
+          # GitHub's Ubuntu images restrict the unprivileged user namespaces Chromium's sandbox needs.
+          ARCHIVR_TEST_CHROME_NO_SANDBOX: "1"
+        run: |
+          guard=$(nix build .#single-file-guard --no-link --print-out-paths)
+          chromium=$(nix build --inputs-from . nixpkgs#chromium --no-link --print-out-paths)
+          ARCHIVR_TEST_GUARD_RUNNER="$guard/bin/archivr-singlefile-guard" \
+          ARCHIVR_TEST_CHROME="$chromium/bin/chromium" \
+            nix shell --inputs-from . nixpkgs#nodejs_22 -c \
+            node --test --test-concurrency=1 vendor/singlefile-guard/runner.test.mjs
 
   docker:
     name: Docker image

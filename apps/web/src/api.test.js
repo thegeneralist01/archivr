@@ -198,3 +198,48 @@ describe('storage API', () => {
     expect(err).toMatchObject({ status: 409, code: 'storage_backend_offline', backend_label: 'Home PC SSD', retry_after_seconds: 10 })
   })
 })
+
+describe('crawl review API', () => {
+  test('a 304 crawl read returns the cached body with the same identity', async () => {
+    const seen = []
+    let first = true
+    globalThis.fetch = async (url, options = {}) => {
+      seen.push(options.headers?.['If-None-Match'] ?? null)
+      if (first) {
+        first = false
+        return new Response(JSON.stringify({ state: 'awaiting_review' }), { status: 200, headers: { ETag: '"d1-p1-c0-x"' } })
+      }
+      return new Response(null, { status: 304 })
+    }
+    const a = await api.getCaptureJob('a', 'job_etag')
+    const b = await api.getCaptureJob('a', 'job_etag')
+    expect(b).toBe(a)
+    expect(seen).toEqual([null, '"d1-p1-c0-x"'])
+  })
+
+  test('decision conflicts keep the server error code', async () => {
+    mockFetch(new Response(JSON.stringify({ error: 'github.com reached its cap', code: 'host_budget_reached' }), { status: 409 }))
+    const err = await api.postCrawlDecision('a', 'j', { action: 'approve' }).catch(e => e)
+    expect(err.status).toBe(409)
+    expect(err.code).toBe('host_budget_reached')
+    expect(err.message).toBe('github.com reached its cap')
+  })
+
+  test('submitCapture forwards external-link options and surfaces the waiting-crawl limit', async () => {
+    const calls = mockFetch(new Response(JSON.stringify({ error: 'You already have 10 crawls waiting for review.', code: 'too_many_waiting_crawls' }), { status: 409 }))
+    const err = await api.submitCapture('a', 'https://docs.example/guide/', null, {
+      crawl: true, crawl_external_mode: 'prompt', crawl_max_pages_per_external_host: 0, crawl_classify_external: true,
+    }).catch(e => e)
+    expect(JSON.parse(calls[0].body)).toMatchObject({ crawl: true, crawl_external_mode: 'prompt', crawl_max_pages_per_external_host: 0, crawl_classify_external: true })
+    expect(err.code).toBe('too_many_waiting_crawls')
+    expect(err.message).toContain('10 crawls waiting')
+  })
+
+  test('submitCapture drops invalid external-link values', async () => {
+    const calls = mockFetch(new Response('{"job_uid":"j"}', { status: 200 }))
+    await api.submitCapture('a', 'https://docs.example/', null, { crawl: true, crawl_external_mode: 'everything', crawl_max_pages_per_external_host: 1001 })
+    const body = JSON.parse(calls[0].body)
+    expect(body.crawl_external_mode).toBeUndefined()
+    expect(body.crawl_max_pages_per_external_host).toBeUndefined()
+  })
+})

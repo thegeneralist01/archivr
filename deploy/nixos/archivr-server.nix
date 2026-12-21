@@ -145,6 +145,7 @@ in
       default = { };
       example = lib.literalExpression ''
         {
+          ARCHIVR_CRAWL_ALLOW_PRIVATE = "wiki.lan,100.100.10.5";
           ARCHIVR_TRANSCRIBE_ENGINES = "whisper";
           ARCHIVR_WHISPER_CLI = "''${pkgs.whisper-cpp}/bin/whisper-cli";
           ARCHIVR_WHISPER_MODEL = "/var/lib/archivr-server/models/ggml-large-v3-turbo.bin";
@@ -155,6 +156,12 @@ in
         ARCHIVR_PHONON2_CLI, LLM provider settings). Merged over defaults that
         point HOME, XDG_CACHE_HOME and HF_HOME into the state directory, so
         Python transcription engines can cache downloaded weights.
+        Crawls block private, loopback, link-local/metadata and Tailnet addresses,
+        including client-chosen seed URLs. To archive an intranet site, explicitly
+        set ARCHIVR_CRAWL_ALLOW_PRIVATE to a comma-separated list of exact
+        hostnames, IPs or CIDRs (default empty). This also permits embedded
+        resources at those destinations; keep it narrow. Guarded browser captures
+        reject proxy, DNS and QUIC overrides in ARCHIVR_CHROME_ARGS.
         Non-secret ARCHIVR_STORAGE_* overrides may be set here. Storage policy
         and backends live in each archive's .archivr/storage.toml, not the
         generated server registry. Never put storage credentials or recovery

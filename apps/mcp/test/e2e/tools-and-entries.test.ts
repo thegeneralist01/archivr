@@ -7,10 +7,10 @@ import { assertNoLeaks } from "./leaks";
 // Every tool, by the lowest role that sees it (credentials toolset included).
 const USER_TOOLS = [
   "add_to_collection", "cancel_capture_job", "capture_file", "capture_options", "capture_text", "capture_url", "change_password",
-  "create_api_token", "create_collection", "create_tag", "delete_collection", "delete_entry", "delete_tag",
+  "classify_crawl_links", "create_api_token", "create_collection", "create_tag", "decide_crawl_links", "delete_collection", "delete_entry", "delete_tag",
   "download_artifact", "entry_storage", "export_entries", "generate_text_title", "generate_thread_title", "get_artifact", "get_capture_job",
-  "get_collection", "get_entry", "get_summary", "get_transcription", "list_archives", "list_capture_jobs", "list_collections",
-  "list_entries", "list_entry_children", "list_my_credentials", "list_runs", "list_tags",
+  "get_collection", "get_crawl_tree", "get_entry", "get_summary", "get_transcription", "list_archives", "list_capture_jobs", "list_collections",
+  "list_crawl_nodes", "list_entries", "list_entry_children", "list_my_credentials", "list_runs", "list_tags",
   "list_transcription_engines", "probe_playlist", "probe_url", "rearchive_entry", "remove_from_collection",
   "rename_entry", "reorder_children", "revoke_other_sessions", "revoke_session", "revoke_token",
   "search_entries", "set_entry_note", "set_entry_visibility", "summarize_entry", "tag_entry", "transcribe_entry", "untag_entry", "update_collection",

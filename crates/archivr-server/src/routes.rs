@@ -479,6 +479,7 @@ pub fn app_with_state(state: AppState) -> Router {
         .merge(crate::admin_users::routes())
         .merge(crate::credentials::routes())
         .merge(crate::jobs::routes())
+        .merge(crate::crawl_routes::routes())
         .merge(crate::exports::routes())
         .merge(crate::effective_config::routes())
         .merge(crate::storage_routes::routes())
@@ -510,20 +511,29 @@ pub fn app(registry: ServerRegistry, auth_db_path: std::path::PathBuf) -> Router
     app_with_hub(registry, auth_db_path, hub)
 }
 
+#[cfg(test)]
 pub fn app_with_hub(
     registry: ServerRegistry,
     auth_db_path: std::path::PathBuf,
     storage: Arc<crate::storage_hub::StorageHub>,
 ) -> Router {
-    let state = AppState {
+    app_with_state(app_state(registry, auth_db_path, storage))
+}
+
+/// Shared server state; production keeps it to start the crawl dispatcher's recovery loop.
+pub fn app_state(
+    registry: ServerRegistry,
+    auth_db_path: std::path::PathBuf,
+    storage: Arc<crate::storage_hub::StorageHub>,
+) -> AppState {
+    AppState {
         storage,
         registry: Arc::new(registry),
         auth_db_path: Arc::new(auth_db_path),
         login_attempts: Arc::new(Mutex::new(HashMap::new())),
         media_tokens: Arc::new(Mutex::new(HashMap::new())),
         view_tokens: Arc::new(Mutex::new(HashMap::new())),
-    };
-    app_with_state(state)
+    }
 }
 
 fn static_dir() -> PathBuf {
@@ -2094,7 +2104,22 @@ async fn delete_entry_handler(
     let mut conn = database::open_or_initialize(&mounted.archive_path)?;
     ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
     // Transaction: if any step fails (cascade update, FK null, or delete), nothing is committed.
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let entry_id: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM archived_entries WHERE entry_uid = ?1",
+            [&entry_uid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(entry_id) = entry_id {
+        if database::crawl_root_is_active(&tx, entry_id)? {
+            return Err(ApiError::conflict(
+                "a running crawl root cannot be deleted; stop or finish the crawl first",
+            ));
+        }
+        database::delete_finished_crawl_for_root(&tx, entry_id)?;
+    }
     let found = database::delete_entry(&tx, &entry_uid)?;
     tx.commit()?;
     if found {
@@ -2157,14 +2182,7 @@ async fn capture_options_handler(
     ]
     .into_iter()
     .filter(|(kind, _)| {
-        summarizer::provider_from_env(kind).is_ok_and(|config| match config {
-            summarizer::ProviderConfig::AnthropicHttp(_)
-            | summarizer::ProviderConfig::OpenAiCompatible(_) => true,
-            summarizer::ProviderConfig::ClaudeCli(config)
-            | summarizer::ProviderConfig::CodexCli(config) => {
-                cli_executable_available(&config.executable, std::env::var_os("PATH").as_deref())
-            }
-        })
+        summarizer::provider_from_env(kind).is_ok_and(|config| provider_config_usable(&config))
     })
     .map(|(kind, label)| serde_json::json!({"kind": kind, "label": label}))
     .collect();
@@ -2185,7 +2203,55 @@ async fn capture_options_handler(
         "crawl_max_file_mib": settings.crawl_max_file_mib,
         "crawl_max_depth_cap": crawl::CRAWL_MAX_DEPTH_CAP,
         "crawl_max_pages_cap": crawl::CRAWL_MAX_PAGES_CAP,
+        "crawl_classifier_available": classifier_config(&settings).is_some(),
+        "crawl_max_pages_per_external_host": crawl::DEFAULT_MAX_PAGES_PER_EXTERNAL_HOST,
     })))
+}
+
+/// Credentials are configured and, for CLI providers, the binary can be found.
+fn provider_config_usable(config: &summarizer::ProviderConfig) -> bool {
+    match config {
+        summarizer::ProviderConfig::AnthropicHttp(_)
+        | summarizer::ProviderConfig::OpenAiCompatible(_) => true,
+        summarizer::ProviderConfig::ClaudeCli(config)
+        | summarizer::ProviderConfig::CodexCli(config) => {
+            cli_executable_available(&config.executable, std::env::var_os("PATH").as_deref())
+        }
+    }
+}
+
+/// The crawl link classifier as configured (instance > `ARCHIVR_CLASSIFIER_*` > defaults),
+/// or `None` when it is off or its provider is unusable (logged). `purpose` is left empty.
+pub(crate) fn classifier_config(
+    settings: &database::InstanceSettings,
+) -> Option<crawl::classify::ClassifierConfig> {
+    match crawl::classify::config_from_settings(settings) {
+        Ok(Some(config)) if provider_config_usable(&config.provider) => Some(config),
+        Ok(Some(config)) => {
+            eprintln!(
+                "warn: crawl classifier provider {} is not available (CLI binary not found)",
+                config.kind()
+            );
+            None
+        }
+        Ok(None) => None,
+        Err(error) => {
+            eprintln!("warn: crawl classifier is not usable: {error:#}");
+            None
+        }
+    }
+}
+
+/// Provider kinds an admin can pick for the crawl classifier (configured and runnable).
+fn available_classifier_providers(settings: &database::InstanceSettings) -> Vec<&'static str> {
+    let overrides = settings.openai_compatible_overrides();
+    summarizer::PROVIDER_KINDS
+        .into_iter()
+        .filter(|kind| {
+            summarizer::provider_from_env_with_openai_overrides(kind, Some(&overrides))
+                .is_ok_and(|config| provider_config_usable(&config))
+        })
+        .collect()
 }
 
 /// Instance crawl defaults as capture options (scope always starts as `prefix`).
@@ -2197,6 +2263,9 @@ fn crawl_defaults(settings: &database::InstanceSettings) -> crawl::CrawlOptions 
         respect_robots: settings.crawl_respect_robots,
         include_files: settings.crawl_include_files,
         max_file_mib: settings.crawl_max_file_mib,
+        external_mode: crawl::ExternalMode::Off,
+        max_pages_per_external_host: crawl::DEFAULT_MAX_PAGES_PER_EXTERNAL_HOST,
+        classify_external: false,
     }
 }
 
@@ -2413,6 +2482,9 @@ struct CaptureBody {
     crawl_include_files: Option<bool>,
     /// 0 = no limit.
     crawl_max_file_mib: Option<u32>,
+    crawl_external_mode: Option<String>,
+    crawl_max_pages_per_external_host: Option<u32>,
+    crawl_classify_external: Option<bool>,
     /// Optional user note stored on the top-level archived entry.
     note: Option<String>,
 }
@@ -2510,7 +2582,7 @@ async fn capture_handler(
     auth_user: AuthUser,
     Path(archive_id): Path<String>,
     Json(body): Json<CaptureBody>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<Response, ApiError> {
     auth_user.require_role(ROLE_USER)?;
     if body.locator.trim().is_empty() {
         return Err(ApiError::bad_request("locator must not be empty"));
@@ -2562,6 +2634,29 @@ async fn capture_handler(
         }
     }
     let crawl_requested = body.crawl == Some(true);
+    let external_mode = match body.crawl_external_mode.as_deref() {
+        None => crawl::ExternalMode::Off,
+        Some(raw) => crawl::ExternalMode::parse(raw).ok_or_else(|| {
+            ApiError::bad_request("crawl_external_mode must be off, prompt, or preapprove_all")
+        })?,
+    };
+    if body
+        .crawl_max_pages_per_external_host
+        .is_some_and(|cap| cap > crawl::MAX_PAGES_PER_EXTERNAL_HOST_CAP)
+    {
+        return Err(ApiError::bad_request(
+            "crawl_max_pages_per_external_host must be between 0 and 1000",
+        ));
+    }
+    if !crawl_requested
+        && (body.crawl_external_mode.is_some()
+            || body.crawl_max_pages_per_external_host.is_some()
+            || body.crawl_classify_external == Some(true))
+    {
+        return Err(ApiError::bad_request(
+            "external crawl options require crawl=true",
+        ));
+    }
     let crawl_scope = if crawl_requested {
         if !capture::locator_supports_crawl(body.locator.trim()) {
             return Err(ApiError::bad_request(
@@ -2674,19 +2769,64 @@ async fn capture_handler(
             .crawl_include_files
             .unwrap_or(global_crawl.include_files),
         max_file_mib: body.crawl_max_file_mib.unwrap_or(global_crawl.max_file_mib),
+        external_mode,
+        max_pages_per_external_host: body
+            .crawl_max_pages_per_external_host
+            .unwrap_or(global_crawl.max_pages_per_external_host),
+        classify_external: body.crawl_classify_external.unwrap_or(false),
     });
+
+    if let Some(options) = crawl_options {
+        let options = &options;
+        let auth_conn = database::open_auth_db(&state.auth_db_path)?;
+        let settings = database::get_instance_settings(&auth_conn)?;
+        if options.classify_external && classifier_config(&settings).is_none() {
+            return Err(ApiError::bad_request("no crawl classifier is configured"));
+        }
+        // Validate storage before admission: a rejected submission must leave no durable job.
+        state.storage.manager(&archive_id)?;
+        let recipe = crawl::CaptureRecipe {
+            ublock_enabled: Some(body.ublock_enabled.unwrap_or(global_ublock)),
+            cookie_ext_enabled: Some(body.cookie_ext_enabled.unwrap_or(global_cookie_ext)),
+            modal_closer_enabled: Some(body.modal_closer_enabled.unwrap_or(global_modal_closer)),
+            reader_mode: body.reader_mode.unwrap_or(false),
+            note: note.clone(),
+        };
+        let created_by = jobs::caller_user_uid(&state, &auth_user)?;
+        let Some(job_uid) = crate::crawl_dispatch::submit(
+            &state,
+            &archive_id,
+            created_by.as_deref(),
+            &locator,
+            options,
+            &recipe,
+            body.browser_session.is_some(),
+        )?
+        else {
+            return Ok(crate::crawl_routes::coded_error(
+                StatusCode::CONFLICT,
+                "too_many_waiting_crawls",
+                "you already have 10 active external crawls; finish or stop one first",
+            ));
+        };
+        if let Some(session) = body.browser_session {
+            crate::crawl_dispatch::supply_session(&state, &archive_id, &job_uid, session);
+        }
+        crate::crawl_dispatch::enqueue(&state, &archive_id, &job_uid);
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "job_uid": job_uid, "status": "pending",
+            })),
+        )
+            .into_response());
+    }
 
     // Create job record in the archive DB.
     let conn = database::open_or_initialize(&mounted.archive_path)?;
     let created_by = jobs::caller_user_uid(&state, &auth_user)?;
     let job_uid = database::create_capture_job_as(&conn, &archive_id, created_by.as_deref())?;
-    let initial_notes = match &crawl_options {
-        Some(options) => serde_json::json!({
-            "locator": locator,
-            "crawl": crawl::CrawlProgress::initial(options),
-        }),
-        None => serde_json::json!({"locator": locator}),
-    };
+    let initial_notes = serde_json::json!({"locator": locator});
     database::update_capture_job_notes(&conn, &job_uid, &initial_notes.to_string()).ok();
     drop(conn);
     // Per-capture body overrides global; if body doesn't specify, use the global setting.
@@ -2706,7 +2846,8 @@ async fn capture_handler(
         sync: body.sync,
         job_uid: Some(job_uid.clone()),
         browser_session: body.browser_session.clone(),
-        crawl: crawl_options,
+        // Crawls were submitted to the durable engine above.
+        crawl: None,
         note,
     };
 
@@ -2820,7 +2961,8 @@ async fn capture_handler(
     Ok((
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "job_uid": job_uid, "status": "pending" })),
-    ))
+    )
+        .into_response())
 }
 
 async fn capture_text_handler(
@@ -3126,10 +3268,19 @@ async fn get_capture_job_handler(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path((archive_id, job_uid)): Path<(String, String)>,
-) -> Result<Json<jobs::CaptureJobDetail>, ApiError> {
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
     auth_user.require_role(ROLE_USER)?;
     let mounted = mounted_archive(&state, &archive_id)?;
-    jobs::get_job_detail(&state, &auth_user, &mounted.archive_path, &job_uid).map(Json)
+    let detail = jobs::get_job_detail(&state, &auth_user, &mounted.archive_path, &job_uid)?;
+    crate::crawl_routes::conditional_json(
+        &state,
+        &auth_user,
+        &uri.to_string(),
+        &headers,
+        serde_json::to_value(detail)?,
+    )
 }
 
 /// POST /api/archives/:archive_id/entries/:entry_uid/rearchive
@@ -3629,6 +3780,19 @@ async fn get_instance_settings_handler(
             "title_models".into(),
             serde_json::Value::Object(title_models),
         );
+        let mut classifier =
+            serde_json::to_value(crawl::classify::describe_settings(&settings)).unwrap_or_default();
+        if let Some(classifier) = classifier.as_object_mut() {
+            classifier.insert(
+                "available_providers".into(),
+                serde_json::json!(available_classifier_providers(&settings)),
+            );
+            classifier.insert(
+                "active".into(),
+                serde_json::Value::Bool(classifier_config(&settings).is_some()),
+            );
+        }
+        obj.insert("crawl_classifier".into(), classifier);
     }
     Ok(Json(val))
 }
@@ -3759,6 +3923,35 @@ async fn update_instance_settings_handler(
         settings.crawl_max_file_mib,
     )
     .map_err(|e| ApiError::bad_request(&e))?;
+    if let Some(raw) = body.crawl_classifier_provider {
+        let kind = raw.trim();
+        if !kind.is_empty() && !summarizer::PROVIDER_KINDS.contains(&kind) {
+            return Err(ApiError::bad_request(&format!(
+                "crawl_classifier_provider must be empty or one of {}",
+                summarizer::PROVIDER_KINDS.join(", ")
+            )));
+        }
+        settings.crawl_classifier_provider = (!kind.is_empty()).then(|| kind.to_string());
+    }
+    if let Some(raw) = body.crawl_classifier_model {
+        settings.crawl_classifier_model = validate_model_name("crawl_classifier_model", &raw)?;
+    }
+    if let Some(n) = body.crawl_classifier_max_tokens {
+        if n != 0 && !(MIN_CLASSIFIER_MAX_TOKENS..=MAX_CLASSIFIER_MAX_TOKENS).contains(&n) {
+            return Err(ApiError::bad_request(&format!(
+                "crawl_classifier_max_tokens must be 0 (default) or {MIN_CLASSIFIER_MAX_TOKENS}–{MAX_CLASSIFIER_MAX_TOKENS}"
+            )));
+        }
+        settings.crawl_classifier_max_tokens = (n != 0).then_some(n);
+    }
+    if let Some(secs) = body.crawl_classifier_timeout_secs {
+        if secs > MAX_CLASSIFIER_TIMEOUT_SECS {
+            return Err(ApiError::bad_request(&format!(
+                "crawl_classifier_timeout_secs must be 0 (default) to {MAX_CLASSIFIER_TIMEOUT_SECS}"
+            )));
+        }
+        settings.crawl_classifier_timeout_secs = (secs != 0).then_some(secs);
+    }
     if let Some(raw) = body.openai_model {
         let trimmed = raw.trim();
         settings.openai_model = if trimmed.is_empty() {
@@ -3870,22 +4063,30 @@ fn auto_thread_title_providers(
 }
 
 const MAX_TITLE_MODEL_CHARS: usize = 100;
+const MIN_CLASSIFIER_MAX_TOKENS: u32 = 64;
+const MAX_CLASSIFIER_MAX_TOKENS: u32 = 32_768;
+const MAX_CLASSIFIER_TIMEOUT_SECS: u32 = 600;
 
 /// Trims an admin-supplied title model; empty clears it (`None`). Rejects
 /// overlong values and any whitespace/control characters inside.
 fn validate_title_model(kind: &str, raw: &str) -> Result<Option<String>, ApiError> {
+    validate_model_name(&format!("title_model_{kind}"), raw)
+}
+
+/// Trims an admin-supplied model name for `field`; empty clears it (`None`).
+fn validate_model_name(field: &str, raw: &str) -> Result<Option<String>, ApiError> {
     let model = raw.trim();
     if model.is_empty() {
         return Ok(None);
     }
     if model.chars().count() > MAX_TITLE_MODEL_CHARS {
         return Err(ApiError::bad_request(&format!(
-            "title_model_{kind} must be at most {MAX_TITLE_MODEL_CHARS} characters"
+            "{field} must be at most {MAX_TITLE_MODEL_CHARS} characters"
         )));
     }
     if model.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(ApiError::bad_request(&format!(
-            "title_model_{kind} must not contain spaces or control characters"
+            "{field} must not contain spaces or control characters"
         )));
     }
     Ok(Some(model.to_string()))
@@ -4143,7 +4344,7 @@ fn cleanup_cutoff(query: &BlobCleanupQuery) -> Result<(u64, String), ApiError> {
 }
 
 fn ensure_cleanup_idle(conn: &rusqlite::Connection) -> Result<(), ApiError> {
-    if database::has_active_capture_jobs(conn)? || database::has_pending_subtitle_fetches(conn)? {
+    if crawl::has_active_capture_work(conn)? || database::has_pending_subtitle_fetches(conn)? {
         return Err(ApiError::conflict(
             "captures or subtitle fetches are in progress; wait for them to finish",
         ));
@@ -4202,7 +4403,7 @@ async fn blob_cleanup_delete_handler(
     ensure_cleanup_idle(&conn)?;
     let (grace_seconds, cutoff) = cleanup_cutoff(&query)?;
     let gc = database::storage_ops::garbage_collect(&conn, &cutoff).map_err(|error| {
-        if database::has_active_capture_jobs(&conn).unwrap_or(false)
+        if crawl::has_active_capture_work(&conn).unwrap_or(false)
             || database::has_pending_subtitle_fetches(&conn).unwrap_or(false)
         {
             ApiError::conflict("captures or subtitle fetches are in progress")
@@ -4363,6 +4564,14 @@ struct UpdateInstanceSettingsBody {
     crawl_respect_robots: Option<bool>,
     crawl_include_files: Option<bool>,
     crawl_max_file_mib: Option<u32>,
+    /// Provider kind; empty = unset (env fallback).
+    crawl_classifier_provider: Option<String>,
+    /// Empty = unset.
+    crawl_classifier_model: Option<String>,
+    /// 0 = unset.
+    crawl_classifier_max_tokens: Option<u32>,
+    /// 0 = unset.
+    crawl_classifier_timeout_secs: Option<u32>,
 }
 
 async fn admin_list_users(
@@ -5216,6 +5425,8 @@ mod tests {
                 "crawl_max_file_mib",
                 "crawl_max_depth_cap",
                 "crawl_max_pages_cap",
+                "crawl_classifier_available",
+                "crawl_max_pages_per_external_host",
             ];
             assert_eq!(payload.as_object().unwrap().len(), expected.len());
             for key in expected {
@@ -10767,6 +10978,10 @@ mod tests {
             crawl_respect_robots: true,
             crawl_include_files: true,
             crawl_max_file_mib: 0,
+            crawl_classifier_provider: None,
+            crawl_classifier_model: None,
+            crawl_classifier_max_tokens: None,
+            crawl_classifier_timeout_secs: None,
         };
         assert!(
             auto_thread_title_providers(&settings).is_none(),
@@ -13385,9 +13600,14 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         );
         let conn = database::open_or_initialize(&f.archive_path).unwrap();
         let job = database::get_capture_job(&conn, &job_uid).unwrap().unwrap();
-        assert_eq!(
-            job.error_text.as_deref(),
-            Some("Crawl start page returned HTTP 404.")
+        // Loopback is never reachable without the admin allowlist (ARCHIVR_CRAWL_ALLOW_PRIVATE),
+        // even as the seed, so the start page fails before any request.
+        assert!(
+            job.error_text
+                .as_deref()
+                .is_some_and(|error| error.starts_with("Crawl destination blocked:")),
+            "{:?}",
+            job.error_text
         );
         let notes: serde_json::Value = serde_json::from_str(&job.notes_json.unwrap()).unwrap();
         assert_eq!(notes["locator"], format!("http://{addr}/docs/"));
@@ -13398,7 +13618,9 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
         assert_eq!(crawl["respect_robots"], true);
         assert_eq!(crawl["include_files"], false);
         assert_eq!(crawl["max_file_mib"], 0);
-        assert_eq!(crawl["finished"], false);
+        // The durable engine marks every terminal crawl finished, failed ones included.
+        assert_eq!(crawl["finished"], true);
+        assert_eq!(crawl["external_mode"], "off");
     }
 
     #[tokio::test]

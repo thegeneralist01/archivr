@@ -1,6 +1,11 @@
 # Changelog
 
-No public release has been published yet. Version 0.1.7 is the current unpacked development build.
+No public release has been published yet. Version 0.1.8 is the current unpacked development build.
+
+## 0.1.8 — development build
+
+- Crawl captures forward the **External links** mode (off, ask me, approve all), **Pages per external site** and **Suggest which links to keep** options from the shared Capture dialog.
+- A crawl waiting for you to review outside links (or paused after a server restart) shows one **Crawl waiting for review · N links** notice in its tab and in the popup's recent captures. **Open in Archivr** opens that crawl's monitor. While crawls only wait, background polling slows to every two minutes.
 
 ## 0.1.7 — development build
 

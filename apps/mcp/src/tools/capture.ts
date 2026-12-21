@@ -14,12 +14,7 @@ import { openMultipartFile } from "../lib/multipart";
 import { entryNoteInput } from "../lib/note";
 import { jsonResult } from "../lib/output";
 import type { ToolContext } from "./context";
-import {
-  CAPTURE_WAIT_S,
-  jobOutcomeResult,
-  waitForJob,
-  waitInput,
-} from "./jobs";
+import { CAPTURE_WAIT_S, waitForJobResult, waitInput } from "./jobs";
 import { archiveInput, confirmInput, defineTool, DESTRUCTIVE, openWorld, READ, WRITE, type ToolModule } from "./registry";
 
 // ── Shared pieces ───────────────────────────────────────────────────────────
@@ -57,6 +52,28 @@ const urlOptionInputs = {
   crawl_respect_robots: z.boolean().optional().describe("Respect robots.txt; defaults to the server instance setting."),
   crawl_include_files: z.boolean().optional().describe("Archive linked files; defaults to the server instance setting."),
   crawl_max_file_mib: z.number().int().min(0).max(1048576).optional().describe("Maximum linked file size in MiB (0 = no limit); defaults to the server instance setting."),
+  crawl_external_mode: z
+    .enum(["off", "prompt", "preapprove_all"])
+    .optional()
+    .describe(
+      "Links outside the crawl's scope (other hosts, and same-host pages outside the crawled section): off (default) = not followed; " +
+        "prompt = they wait for review and the wait returns early with status 'awaiting_review' (decide with decide_crawl_links); " +
+        "preapprove_all = followed automatically within every limit. Depth never resets on another host.",
+    ),
+  crawl_max_pages_per_external_host: z
+    .number()
+    .int()
+    .min(0)
+    .max(1000)
+    .optional()
+    .describe("Pages per outside host (0 = only the global page limit); defaults to the server setting (30)."),
+  crawl_classify_external: z
+    .boolean()
+    .optional()
+    .describe(
+      "Let the server's configured AI classifier suggest which outside links to keep (advisory; sends link URLs and nearby text to " +
+        "that provider). Refused (400) when no classifier is configured.",
+    ),
   via_freedium: z.boolean().optional().describe("Route web pages through the Freedium mirror (server default: on)"),
   download_subtitles: z.boolean().optional().describe("Download YouTube subtitles (server default: on)"),
   per_item_quality: z
@@ -89,6 +106,9 @@ const BODY_KEYS = [
   "crawl_respect_robots",
   "crawl_include_files",
   "crawl_max_file_mib",
+  "crawl_external_mode",
+  "crawl_max_pages_per_external_host",
+  "crawl_classify_external",
 ] as const;
 
 /** Copy the defined capture options into a request body. */
@@ -125,12 +145,7 @@ async function finishCapture(
       hint: "Capture accepted. Call get_capture_job with this job_uid (wait=true to wait) to get the result.",
     });
   }
-  const outcome = await waitForJob(ctx, archive, accepted.job_uid, args.wait_timeout_s);
-  return jobOutcomeResult(outcome, accepted.job_uid, {
-    waitedS: args.wait_timeout_s,
-    failedAsError: true,
-    extra,
-  });
+  return waitForJobResult(ctx, archive, accepted.job_uid, args.wait_timeout_s, { failedAsError: true, extra });
 }
 
 function checkTextBody(body: string, field = "body"): void {
@@ -153,6 +168,8 @@ export const captureUrl = defineTool({
   description:
     "Archive a URL (web page, tweet, YouTube video/playlist/channel, Reddit, Instagram, TikTok, ...) into an archive. " +
     "Playlists archive each video as a child entry; a playlist where some videos fail ends 'completed' with partial=true. " +
+    "With crawl=true and crawl_external_mode=prompt, the wait returns early (not an error) with status 'awaiting_review' when outside " +
+    "links need a decision; the job keeps running (see get_crawl_tree, list_crawl_nodes, decide_crawl_links). " +
     "`file:` locators are rejected here: use capture_file for local files. " +
     WAIT_NOTE,
   toolset: "capture",

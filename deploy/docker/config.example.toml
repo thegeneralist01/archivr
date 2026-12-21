@@ -9,6 +9,14 @@
 # set ARCHIVR_BIND=0.0.0.0:8080 in the environment (docker-compose.yml does
 # this already) — the env var takes precedence over the value below.
 
+# Crawls reject private, loopback, link-local/metadata and Tailnet addresses,
+# including the seed URL. To archive an intranet site, the administrator must
+# explicitly set ARCHIVR_CRAWL_ALLOW_PRIVATE in the container environment:
+#   ARCHIVR_CRAWL_ALLOW_PRIVATE=wiki.lan,100.100.10.5,192.168.10.0/24
+# Exact hostnames, IPs and CIDRs are accepted; the default is empty.
+# Keep this allowlist narrow: it applies to embedded page resources too.
+# Guarded captures reject proxy/DNS/QUIC overrides in ARCHIVR_CHROME_ARGS.
+
 # bind = "0.0.0.0:8080"
 
 # Path to the server-level authentication database.

@@ -1,5 +1,7 @@
 mod admin_users;
 mod auth;
+mod crawl_dispatch;
+mod crawl_routes;
 mod credentials;
 mod effective_config;
 #[cfg(test)]
@@ -164,9 +166,7 @@ async fn main() -> Result<()> {
 
     let storage =
         storage_hub::StorageHub::new(&registry, std::sync::Arc::new(auth_db_path.clone()));
-    let app = routes::app_with_hub(registry.clone(), auth_db_path.clone(), storage.clone());
-
-    // On startup, mark any jobs that were 'running' when the server last stopped as 'failed'.
+    // Recover durable crawls before any worker, storage GC, or request can run.
     for archive in &registry.archives {
         if let Ok(conn) = archivr_core::database::open_or_initialize(&archive.archive_path) {
             archivr_core::database::placement::fail_running_storage_jobs(&conn)
@@ -174,6 +174,8 @@ async fn main() -> Result<()> {
             archivr_core::database::storage_ops::recover_storage(&conn).with_context(|| {
                 format!("failed to recover storage leases for '{}'", archive.id)
             })?;
+            archivr_core::crawl::recover_after_restart(&conn)
+                .with_context(|| format!("failed to recover crawls for '{}'", archive.id))?;
             match archivr_core::database::fail_stalled_capture_jobs(&conn) {
                 Ok(n) if n > 0 => eprintln!(
                     "info: marked {n} stalled capture job(s) as failed in '{}'",
@@ -292,6 +294,10 @@ async fn main() -> Result<()> {
             tokio::time::sleep(tokio::time::Duration::from_secs(24 * 60 * 60)).await;
         }
     });
+
+    let state = routes::app_state(registry.clone(), auth_db_path.clone(), storage.clone());
+    crawl_dispatch::start_recovery(state.clone());
+    let app = routes::app_with_state(state);
 
     let bind_str = std::env::var("ARCHIVR_BIND")
         .ok()

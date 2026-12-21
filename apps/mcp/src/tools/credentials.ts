@@ -25,7 +25,7 @@ async function scrubbingCookies<T>(cookies: Record<string, string> | undefined, 
     return await run();
   } catch (error) {
     if (error instanceof ArchivrApiError && cookies !== undefined) {
-      throw new ArchivrApiError(error.status, redactString(error.serverMessage, Object.values(cookies)), error.endpoint);
+      throw new ArchivrApiError(error.status, redactString(error.serverMessage, Object.values(cookies)), error.endpoint, error.code);
     }
     throw error;
   }
