@@ -28,6 +28,7 @@ import { entryMenuItems, entryLink } from './entryMenu'
 import ToastStack from './components/ToastStack'
 import { HighlightTermsContext } from './components/Highlight'
 import { searchTerms } from './highlight'
+import { watchForeignCaptures } from './capturePolling'
 import { parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLinkRequest } from './captureRequests'
 
 export const AuthContext = createContext(null);
@@ -113,7 +114,8 @@ export default function App() {
             ? (archiveList.find(a => a.id === archiveParam)?.id ?? archiveList[0]?.id)
             : archiveList[0]?.id;
           if (aid) {
-            await fetchEntries(aid, collection); // 401 if collection requires auth
+            const initialEntries = await fetchEntries(aid, collection); // 401 if collection requires auth
+            initialEntriesRef.current = { aid, collection, entries: initialEntries };
             setArchives(archiveList);
             setArchivesLoaded(true);
             setArchiveId(aid);
@@ -201,6 +203,8 @@ export default function App() {
   const [selectedCollectionUid, setSelectedCollectionUid] = useState(() => parseLocation().collection)
   const [collections, setCollections] = useState([])
   const [entries, setEntries] = useState([])
+  const initialEntriesRef = useRef(null)
+  const entriesRequestRef = useRef(0)
   const [deletedUids, setDeletedUids] = useState(() => new Set())
   // Renames made in this session, keyed by entry_uid. Child rows live in each
   // EntryRow's private state (not `entries`), so they read titles through this.
@@ -216,6 +220,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState(() => parseLocation().settingsTab)
   const [searchQuery, setSearchQuery] = useState(() => parseLocation().q)
   const highlightTerms = useMemo(() => searchTerms(searchQuery), [searchQuery])
+  const lastSearchQueryRef = useRef(searchQuery)
   const [resultCount, setResultCount] = useState('')
   const [searchBusy, setSearchBusy] = useState(false)
   const [runs, setRuns] = useState([])
@@ -249,38 +254,16 @@ export default function App() {
   const handleCapturedRef = useRef(null)
 
   useEffect(() => {
-    if (!archiveId || !currentUser) {
-      setForeignCaptures([])
-      return
-    }
-    // Track which foreign job UIDs were active on the last successful poll so we can
-    // detect when they settle (disappear from the active list) and refresh entries.
-    let prevForeignUids = new Set()
-
-    const poll = async () => {
-      try {
-        const activeJobs = await listActiveCaptureJobs(archiveId)
-        // Exclude jobs the current session is already tracking locally.
-        const ownJobUids = new Set(pendingCapturesRef.current.map(c => c.jobUid))
-        const foreign = activeJobs
-          .filter(job => !ownJobUids.has(job.job_uid))
-          .map(job => {
-            let notes = {}
-            try { notes = JSON.parse(job.notes_json || '{}') } catch {}
-            return { id: job.job_uid, jobUid: job.job_uid, locator: notes.locator || '', archiveId: job.archive_id, crawl: notes.crawl ?? null }
-          })
-        setForeignCaptures(foreign)
-        // If any previously-active foreign job no longer appears → it settled; refresh.
-        const newUids = new Set(foreign.map(j => j.jobUid))
-        const hadSettled = [...prevForeignUids].some(uid => !newUids.has(uid))
-        if (hadSettled) handleCapturedRef.current?.()
-        prevForeignUids = newUids
-      } catch {}
-    }
-
-    poll()
-    const timer = setInterval(poll, 3000)
-    return () => { clearInterval(timer); setForeignCaptures([]) }
+    const clearCaptures = () => setForeignCaptures(prev => prev.length ? [] : prev)
+    clearCaptures()
+    if (!archiveId || !currentUser) return
+    return watchForeignCaptures({
+      archiveId,
+      fetchJobs: listActiveCaptureJobs,
+      getOwnJobs: () => pendingCapturesRef.current,
+      updateCaptures: setForeignCaptures,
+      onSettled: () => handleCapturedRef.current?.(),
+    })
   }, [archiveId, !currentUser])
 
   const [ublockWarningIgnored, setUblockWarningIgnored] = useState(
@@ -358,14 +341,20 @@ export default function App() {
 
   const loadEntries = useCallback(async (aid, q, tag, collUid) => {
     if (!aid) return
+    const request = ++entriesRequestRef.current
     setSearchBusy(true)
     try {
       let results
-      if (q || tag) {
+      const initial = initialEntriesRef.current
+      initialEntriesRef.current = null
+      if (initial?.aid === aid && initial.collection === collUid && !q && !tag) {
+        results = initial.entries
+      } else if (q || tag) {
         results = await searchEntries(aid, q, tag, collUid)
       } else {
         results = await fetchEntries(aid, collUid)
       }
+      if (request !== entriesRequestRef.current) return
       // A reload follows captures and child deletes; drop warmed rows with it.
       entryPrefetch.invalidate(aid)
       setEntries(results)
@@ -379,10 +368,11 @@ export default function App() {
       })
       setResultCount(results.length === 0 ? 'No results' : `${results.length} result${results.length === 1 ? '' : 's'}`)
     } catch {
+      if (request !== entriesRequestRef.current) return
       setEntries([])
       setResultCount('Search failed. Try again.')
     } finally {
-      setSearchBusy(false)
+      if (request === entriesRequestRef.current) setSearchBusy(false)
     }
   }, [])
 
@@ -411,8 +401,8 @@ export default function App() {
     })
   }, [authState, archiveId])
 
-  // Archive change: parallel load entries + runs + tags
-  // Archive change: load entries + runs/tags (runs/tags skipped for public guests).
+  // Archive change: reset selection and load runs/tags for signed-in users.
+  // Entry fetching is owned solely by the filter effect below.
   useEffect(() => {
     if (!archiveId) return
     const isGuest = !currentUser
@@ -431,7 +421,7 @@ export default function App() {
     setSelectedEntryUid(null)
     setSelectedUids(new Set())
     setSelectedCollectionUid(null)
-    const tasks = [loadEntries(archiveId, '', null, null)]
+    const tasks = []
     if (!isGuest) {
       tasks.push(fetchRuns(archiveId).then(setRuns))
       tasks.push(fetchTags(archiveId).then(setTagNodes))
@@ -439,23 +429,25 @@ export default function App() {
     Promise.all(tasks)
   }, [archiveId, !currentUser]) // distinguishes guest vs authenticated without firing on preference changes
 
-  // Debounced search — scoped to active collection
+  // One fetch path for boot, archive/collection switches and debounced search.
+  // Only typing is debounced; archive/collection/tag switches load immediately.
   useEffect(() => {
-    if (archiveId === null) return
+    if (authState !== 'authenticated' || archiveId === null) return
+    const searchChanged = lastSearchQueryRef.current !== searchQuery
+    lastSearchQueryRef.current = searchQuery
     const timer = setTimeout(() => {
       loadEntries(archiveId, searchQuery, tagFilter, selectedCollectionUid)
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [searchQuery, archiveId, selectedCollectionUid])
+    }, searchChanged ? 300 : 0)
+    return () => {
+      clearTimeout(timer)
+      // Invalidate a request whose filters are no longer current.
+      entriesRequestRef.current++
+    }
+  }, [authState, searchQuery, tagFilter, archiveId, selectedCollectionUid, loadEntries])
 
-  // Tag filter applied: switch to archive view and reload.
-  // Only reset view when tagFilter is non-null; archive change alone (tagFilter=null)
-  // must not stomp the URL-initialised view on first load.
   useEffect(() => {
-    if (archiveId === null) return
     if (tagFilter !== null) setView('archive')
-    loadEntries(archiveId, searchQuery, tagFilter, selectedCollectionUid)
-  }, [tagFilter, archiveId, selectedCollectionUid])
+  }, [tagFilter])
 
   const handleArchiveChange = useCallback((id) => {
     setCrawlJobUid(null)
@@ -488,13 +480,12 @@ export default function App() {
     setSelectedEntry(null)
     setSelectedEntryUid(null)
     setSelectedUids(new Set())
-    loadEntries(archiveId, searchQuery, tagFilter, uid)
     const params = new URLSearchParams(window.location.search)
     if (uid) { params.set('collection', uid); params.set('archive', archiveId) }
     else { params.delete('collection'); if (archiveId) params.set('archive', archiveId) }
     const qs = params.toString()
     history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''))
-  }, [archiveId, searchQuery, tagFilter, currentUser, collections, loadEntries])
+  }, [archiveId, currentUser, collections])
 
   const handleViewChange = useCallback((name) => {
     setCrawlJobUid(null)

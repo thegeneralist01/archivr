@@ -46,7 +46,10 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 use tower::ServiceExt;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::{
+    compression::CompressionLayer,
+    services::{ServeDir, ServeFile},
+};
 
 use crate::auth;
 pub use crate::auth::{AuthUser, ROLE_ADMIN, ROLE_GUEST, ROLE_OWNER, ROLE_USER};
@@ -87,6 +90,7 @@ pub(crate) struct ViewToken {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) databases: Arc<crate::db_pool::DatabasePools>,
     pub(crate) registry: Arc<ServerRegistry>,
     pub auth_db_path: Arc<std::path::PathBuf>,
     pub login_attempts: Arc<Mutex<HashMap<IpAddr, VecDeque<Instant>>>>,
@@ -117,8 +121,15 @@ async fn setup_guard(State(state): State<AppState>, req: Request, next: Next) ->
         || path.starts_with("/icons/")
         || path == "/health";
     if !exempt
-        && let Ok(conn) = database::open_auth_db(&state.auth_db_path)
-        && matches!(database::ensure_owner_exists(&conn), Ok(false))
+        && matches!(
+            state
+                .databases
+                .auth(state.auth_db_path.as_ref().clone(), |conn| {
+                    Ok(database::ensure_owner_exists(conn)?)
+                })
+                .await,
+            Ok(false)
+        )
     {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -484,10 +495,7 @@ pub fn app_with_state(state: AppState) -> Router {
         .merge(crate::effective_config::routes())
         .merge(crate::storage_routes::routes())
         .merge(crate::store_transfer::routes())
-        .fallback_service(
-            ServeDir::new(&static_dir)
-                .not_found_service(ServeFile::new(static_dir.join("index.html"))),
-        )
+        .fallback_service(static_files(static_dir))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::token_scope::enforce_read_scope,
@@ -528,6 +536,7 @@ pub fn app_state(
     storage: Arc<crate::storage_hub::StorageHub>,
 ) -> AppState {
     AppState {
+        databases: Arc::new(crate::db_pool::DatabasePools::default()),
         storage,
         registry: Arc::new(registry),
         auth_db_path: Arc::new(auth_db_path),
@@ -535,6 +544,32 @@ pub fn app_state(
         media_tokens: Arc::new(Mutex::new(HashMap::new())),
         view_tokens: Arc::new(Mutex::new(HashMap::new())),
     }
+}
+
+fn static_files(dir: PathBuf) -> Router {
+    // Vite's assets directory contains content-addressed bundles. Missing assets
+    // must be a real 404, never an immutable copy of the SPA fallback.
+    let assets = Router::new()
+        .fallback_service(ServeDir::new(dir.join("assets")))
+        .layer(axum::middleware::from_fn(
+            |req: Request, next: Next| async move {
+                let mut response = next.run(req).await;
+                if response.status().is_success() {
+                    response.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    );
+                }
+                response
+            },
+        ));
+    Router::new()
+        .nest_service("/assets", assets)
+        .fallback_service(
+            ServeDir::new(&dir).not_found_service(ServeFile::new(dir.join("index.html"))),
+        )
+        // Only this static-file service is compressed, never APIs or ZIP exports.
+        .layer(CompressionLayer::new())
 }
 
 fn static_dir() -> PathBuf {
@@ -584,23 +619,26 @@ async fn list_entries(
     Query(filter): Query<EntriesFilter>,
 ) -> Result<Json<Vec<archive::EntrySummary>>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    // "main" is a URL-friendly alias for the default collection; no param also resolves to it.
-    let coll = match filter.collection.as_deref() {
-        None | Some("main") => database::get_collection_by_slug(&conn, "_default_")?
-            .ok_or(ApiError::not_found("default collection missing"))?,
-        Some(uid) => database::get_collection_by_uid(&conn, uid)?
-            .ok_or(ApiError::not_found("collection not found"))?,
-    };
-    if coll.requires_auth {
-        auth.require_auth()?;
-    }
-    let caller_bits = auth_to_caller_bits(&auth);
-    Ok(Json(archive::list_entries_for_collection(
-        &conn,
-        coll.id,
-        caller_bits,
-    )?))
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            // "main" is a URL-friendly alias for the default collection.
+            let coll = match filter.collection.as_deref() {
+                None | Some("main") => database::get_collection_by_slug(conn, "_default_")?
+                    .ok_or(ApiError::not_found("default collection missing"))?,
+                Some(uid) => database::get_collection_by_uid(conn, uid)?
+                    .ok_or(ApiError::not_found("collection not found"))?,
+            };
+            if coll.requires_auth {
+                auth.require_auth()?;
+            }
+            Ok(Json(archive::list_entries_for_collection(
+                conn,
+                coll.id,
+                auth_to_caller_bits(&auth),
+            )?))
+        })
+        .await
 }
 
 async fn list_entry_children(
@@ -609,22 +647,24 @@ async fn list_entry_children(
     Path((archive_id, entry_uid)): Path<(String, String)>,
 ) -> Result<Json<Vec<archive::EntrySummary>>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    if matches!(auth, AuthUser::Guest) {
-        // list_child_entries checks visibility_bits but not collections.requires_auth;
-        // gate on the parent being publicly accessible before opening the endpoint.
-        if !database::is_entry_publicly_accessible(&conn, &entry_uid)? {
-            return Err(ApiError::unauthorized("login required"));
-        }
-    } else {
-        auth.require_auth()?;
-    }
-    let caller_bits = auth_to_caller_bits(&auth);
-    Ok(Json(archive::list_child_entries(
-        &conn,
-        &entry_uid,
-        caller_bits,
-    )?))
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            if matches!(auth, AuthUser::Guest) {
+                // Children must also respect the parent collection's auth requirement.
+                if !database::is_entry_publicly_accessible(conn, &entry_uid)? {
+                    return Err(ApiError::unauthorized("login required"));
+                }
+            } else {
+                auth.require_auth()?;
+            }
+            Ok(Json(archive::list_child_entries(
+                conn,
+                &entry_uid,
+                auth_to_caller_bits(&auth),
+            )?))
+        })
+        .await
 }
 
 async fn search_entries_handler(
@@ -634,30 +674,35 @@ async fn search_entries_handler(
     Query(params): Query<EntrySearchParams>,
 ) -> Result<Json<Vec<archivr_core::search_index::SearchHit>>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    let coll = match params.collection.as_deref() {
-        None | Some("main") => database::get_collection_by_slug(&conn, "_default_")?
-            .ok_or(ApiError::not_found("default collection missing"))?,
-        Some(uid) => database::get_collection_by_uid(&conn, uid)?
-            .ok_or(ApiError::not_found("collection not found"))?,
-    };
-    if coll.requires_auth {
-        auth.require_auth()?;
-    }
-    let raw = params.q.as_deref().unwrap_or("");
-    let mut search_query = archive::parse_search_query(raw)
-        .map_err(|prefix| ApiError::bad_request(&format!("unknown search prefix: {prefix}")))?;
-    if let Some(tag) = params.tag {
-        search_query.tag = Some(tag);
-    }
-    search_query.caller_bits = auth_to_caller_bits(&auth);
-    search_query.collection_id = Some(coll.id);
-    let entries = archive::search_entries(&conn, &search_query)?;
-    Ok(Json(archivr_core::search_index::with_matches(
-        &conn,
-        entries,
-        search_query.q.as_deref(),
-    )?))
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            let coll = match params.collection.as_deref() {
+                None | Some("main") => database::get_collection_by_slug(conn, "_default_")?
+                    .ok_or(ApiError::not_found("default collection missing"))?,
+                Some(uid) => database::get_collection_by_uid(conn, uid)?
+                    .ok_or(ApiError::not_found("collection not found"))?,
+            };
+            if coll.requires_auth {
+                auth.require_auth()?;
+            }
+            let raw = params.q.as_deref().unwrap_or("");
+            let mut search_query = archive::parse_search_query(raw).map_err(|prefix| {
+                ApiError::bad_request(&format!("unknown search prefix: {prefix}"))
+            })?;
+            if let Some(tag) = params.tag {
+                search_query.tag = Some(tag);
+            }
+            search_query.caller_bits = auth_to_caller_bits(&auth);
+            search_query.collection_id = Some(coll.id);
+            let entries = archive::search_entries(conn, &search_query)?;
+            Ok(Json(archivr_core::search_index::with_matches(
+                conn,
+                entries,
+                search_query.q.as_deref(),
+            )?))
+        })
+        .await
 }
 
 async fn entry_detail(
@@ -666,25 +711,29 @@ async fn entry_detail(
     Path((archive_id, entry_uid)): Path<(String, String)>,
 ) -> Result<Json<archive::EntryDetail>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    if matches!(auth_user, AuthUser::Guest)
-        && !database::is_entry_publicly_accessible(&conn, &entry_uid)?
-    {
-        return Err(ApiError::unauthorized("login required"));
-    }
-    ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
-    let mut detail = archive::get_entry_detail(&conn, &entry_uid)?
-        .ok_or(ApiError::not_found("entry not found"))?;
-    if matches!(auth_user, AuthUser::Guest) {
-        let entry_id = database::entry_id_for_uid(&conn, &entry_uid)?
-            .ok_or(ApiError::not_found("entry not found"))?;
-        detail.latest_summary = database::latest_completed_entry_summary(&conn, entry_id)?;
-        detail.summary_attempt = None;
-        detail.latest_transcription = None;
-        detail.transcription_attempt = None;
-        detail.transcribable = false;
-    }
-    Ok(Json(detail))
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            if matches!(auth_user, AuthUser::Guest)
+                && !database::is_entry_publicly_accessible(conn, &entry_uid)?
+            {
+                return Err(ApiError::unauthorized("login required"));
+            }
+            ensure_entry_visible(conn, &auth_user, &entry_uid)?;
+            let mut detail = archive::get_entry_detail(conn, &entry_uid)?
+                .ok_or(ApiError::not_found("entry not found"))?;
+            if matches!(auth_user, AuthUser::Guest) {
+                let entry_id = database::entry_id_for_uid(conn, &entry_uid)?
+                    .ok_or(ApiError::not_found("entry not found"))?;
+                detail.latest_summary = database::latest_completed_entry_summary(conn, entry_id)?;
+                detail.summary_attempt = None;
+                detail.latest_transcription = None;
+                detail.transcription_attempt = None;
+                detail.transcribable = false;
+            }
+            Ok(Json(detail))
+        })
+        .await
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1402,23 +1451,31 @@ async fn list_runs(
     Path(archive_id): Path<String>,
     Query(page): Query<RunsPageQuery>,
 ) -> Result<Json<Vec<archive::RunSummary>>, ApiError> {
-    let (_, role_bits) = auth_user.require_auth()?;
+    let (user_id, role_bits) = auth_user.require_auth()?;
     let limit = jobs::parse_int_param("limit", page.limit.as_deref())?.map(|n| n.max(0));
     let offset = jobs::parse_int_param("offset", page.offset.as_deref())?
         .unwrap_or(0)
         .max(0);
     let mounted = mounted_archive(&state, &archive_id)?;
-    let caller_uid = jobs::caller_user_uid(&state, &auth_user)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    // Visibility follows access: admins see all runs; others see runs whose capture job
-    // they created or that produced at least one entry they can see.
-    Ok(Json(archive::list_runs_for_caller(
-        &conn,
-        role_bits,
-        caller_uid.as_deref(),
-        limit,
-        offset,
-    )?))
+    let caller_uid = state
+        .databases
+        .auth(state.auth_db_path.as_ref().clone(), move |conn| {
+            Ok(database::get_user_uid(conn, user_id)?)
+        })
+        .await?;
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            // Admins see all runs; others see runs they created or can access.
+            Ok(Json(archive::list_runs_for_caller(
+                conn,
+                role_bits,
+                caller_uid.as_deref(),
+                limit,
+                offset,
+            )?))
+        })
+        .await
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -1927,11 +1984,15 @@ async fn list_tags(
 ) -> Result<Json<Vec<archive::TagNode>>, ApiError> {
     auth_user.require_auth()?;
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    Ok(Json(archive::list_tag_tree(
-        &conn,
-        auth_to_caller_bits(&auth_user),
-    )?))
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            Ok(Json(archive::list_tag_tree(
+                conn,
+                auth_to_caller_bits(&auth_user),
+            )?))
+        })
+        .await
 }
 
 async fn create_tag_handler(
@@ -1957,12 +2018,16 @@ async fn list_entry_tags(
 ) -> Result<Json<Vec<archive::Tag>>, ApiError> {
     auth_user.require_auth()?;
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
-    match archive::get_entry_tags(&conn, &entry_uid)? {
-        Some(tags) => Ok(Json(tags)),
-        None => Err(ApiError::not_found("entry not found")),
-    }
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            ensure_entry_visible(conn, &auth_user, &entry_uid)?;
+            match archive::get_entry_tags(conn, &entry_uid)? {
+                Some(tags) => Ok(Json(tags)),
+                None => Err(ApiError::not_found("entry not found")),
+            }
+        })
+        .await
 }
 
 async fn assign_entry_tag_handler(
@@ -4949,15 +5014,19 @@ async fn list_collections_handler(
     Path(archive_id): Path<String>,
 ) -> Result<Json<Vec<archive::CollectionSummary>>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    let all = archive::list_collections(&conn)?;
-    // Guests only see public collections; authenticated users see all.
-    let visible = if matches!(auth, AuthUser::Guest) {
-        all.into_iter().filter(|c| !c.requires_auth).collect()
-    } else {
-        all
-    };
-    Ok(Json(visible))
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            let all = archive::list_collections(conn)?;
+            // Guests only see public collections; authenticated users see all.
+            let visible = if matches!(auth, AuthUser::Guest) {
+                all.into_iter().filter(|c| !c.requires_auth).collect()
+            } else {
+                all
+            };
+            Ok(Json(visible))
+        })
+        .await
 }
 
 async fn create_collection_handler(
@@ -5005,56 +5074,61 @@ async fn get_collection_handler(
     Path((archive_id, coll_uid)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    let record = database::get_collection_by_uid(&conn, &coll_uid)?
-        .ok_or(ApiError::not_found("collection not found"))?;
-    if record.requires_auth {
-        auth.require_auth()?;
-    }
-    let caller_bits = auth_to_caller_bits(&auth);
-    let entries = archive::list_entries_for_collection(&conn, record.id, caller_bits)?;
-    // Collect per-entry visibility bits from collection_entries
-    let mut vis_map: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT ae.entry_uid, ce.visibility_bits \
-             FROM collection_entries ce \
-             JOIN archived_entries ae ON ae.id = ce.entry_id \
-             WHERE ce.collection_id = ?1",
-        )?;
-        let rows = stmt.query_map([record.id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u32))
-        })?;
-        for (uid, bits) in rows.flatten() {
-            vis_map.insert(uid, bits);
-        }
-    }
-    let entries_json: Vec<serde_json::Value> = entries
-        .iter()
-        .map(|e| {
-            let vis = vis_map
-                .get(&e.entry_uid)
-                .copied()
-                .unwrap_or(record.default_visibility_bits);
-            serde_json::json!({
-                "entry_uid": e.entry_uid,
-                "title": e.title,
-                "source_kind": e.source_kind,
-                "archived_at": e.archived_at,
-                "original_url": e.original_url,
-                "collection_visibility_bits": vis,
-            })
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            let record = database::get_collection_by_uid(conn, &coll_uid)?
+                .ok_or(ApiError::not_found("collection not found"))?;
+            if record.requires_auth {
+                auth.require_auth()?;
+            }
+            let caller_bits = auth_to_caller_bits(&auth);
+            let entries = archive::list_entries_for_collection(conn, record.id, caller_bits)?;
+            // Collect per-entry visibility bits from collection_entries.
+            let mut vis_map: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT ae.entry_uid, ce.visibility_bits \
+                 FROM collection_entries ce \
+                 JOIN archived_entries ae ON ae.id = ce.entry_id \
+                 WHERE ce.collection_id = ?1",
+                )?;
+                let rows = stmt.query_map([record.id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u32))
+                })?;
+                for (uid, bits) in rows.flatten() {
+                    vis_map.insert(uid, bits);
+                }
+            }
+            let entries_json: Vec<serde_json::Value> = entries
+                .iter()
+                .map(|e| {
+                    let vis = vis_map
+                        .get(&e.entry_uid)
+                        .copied()
+                        .unwrap_or(record.default_visibility_bits);
+                    serde_json::json!({
+                        "entry_uid": e.entry_uid,
+                        "title": e.title,
+                        "source_kind": e.source_kind,
+                        "archived_at": e.archived_at,
+                        "original_url": e.original_url,
+                        "collection_visibility_bits": vis,
+                    })
+                })
+                .collect();
+            Ok(Json(serde_json::json!({
+                "collection_uid": record.collection_uid,
+                "name": record.name,
+                "slug": record.slug,
+                "default_visibility_bits": record.default_visibility_bits,
+                "requires_auth": record.requires_auth,
+                "created_at": record.created_at,
+                "entries": entries_json,
+            })))
         })
-        .collect();
-    Ok(Json(serde_json::json!({
-        "collection_uid": record.collection_uid,
-        "name": record.name,
-        "slug": record.slug,
-        "default_visibility_bits": record.default_visibility_bits,
-        "requires_auth": record.requires_auth,
-        "created_at": record.created_at,
-        "entries": entries_json,
-    })))
+        .await
 }
 
 async fn add_entry_to_collection_handler(
@@ -5168,12 +5242,16 @@ async fn list_entry_collections_handler(
 ) -> Result<Json<Vec<archive::EntryCollectionMembership>>, ApiError> {
     auth_user.require_auth()?;
     let mounted = mounted_archive(&state, &archive_id)?;
-    let conn = database::open_or_initialize(&mounted.archive_path)?;
-    ensure_entry_visible(&conn, &auth_user, &entry_uid)?;
-    match archive::get_entry_collections(&conn, &entry_uid)? {
-        Some(memberships) => Ok(Json(memberships)),
-        None => Err(ApiError::not_found("entry not found")),
-    }
+    state
+        .databases
+        .archive(mounted.archive_path.clone(), move |conn| {
+            ensure_entry_visible(conn, &auth_user, &entry_uid)?;
+            match archive::get_entry_collections(conn, &entry_uid)? {
+                Some(memberships) => Ok(Json(memberships)),
+                None => Err(ApiError::not_found("entry not found")),
+            }
+        })
+        .await
 }
 
 async fn patch_collection_handler(
@@ -9015,6 +9093,80 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
     #[tokio::test]
+    async fn static_assets_compress_and_cache_without_caching_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("assets")).unwrap();
+        let script = "console.log('compressible application asset');\n".repeat(200);
+        std::fs::write(dir.path().join("assets/index-12345678.js"), &script).unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html>app shell</html>").unwrap();
+        let files = static_files(dir.path().to_path_buf())
+            .layer(axum::middleware::from_fn(security_headers));
+        for encoding in ["gzip", "br"] {
+            let response = files
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/assets/index-12345678.js")
+                        .header("accept-encoding", encoding)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["content-encoding"], encoding);
+            assert_eq!(
+                response.headers()["cache-control"],
+                "public, max-age=31536000, immutable"
+            );
+            assert!(response.headers().contains_key("content-security-policy"));
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(body.len() < script.len() / 2);
+        }
+        let missing = files
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/missing-12345678.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert!(!missing.headers().contains_key("cache-control"));
+        let shell = files
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(shell.status(), StatusCode::OK);
+        assert!(!shell.headers().contains_key("cache-control"));
+    }
+
+    #[tokio::test]
+    async fn static_compression_does_not_wrap_api_responses() {
+        let (test_app, _dir) = make_test_app();
+        for encoding in ["gzip", "br"] {
+            let response = test_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/archives")
+                        .header("accept-encoding", encoding)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(!response.headers().contains_key("content-encoding"));
+            assert!(!response.headers().contains_key("cache-control"));
+        }
+    }
+
+    #[tokio::test]
     async fn security_headers_present_on_success_response() {
         let (test_app, _dir) = make_test_app();
         let response = test_app
@@ -9075,6 +9227,7 @@ mod tests {
             archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
         }
         let state = AppState {
+            databases: Arc::new(crate::db_pool::DatabasePools::default()),
             storage: crate::storage_hub::StorageHub::new(
                 &ServerRegistry::default(),
                 Arc::new(PathBuf::new()),
@@ -9144,6 +9297,7 @@ mod tests {
             archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
         }
         let state = AppState {
+            databases: Arc::new(crate::db_pool::DatabasePools::default()),
             storage: crate::storage_hub::StorageHub::new(
                 &ServerRegistry::default(),
                 Arc::new(PathBuf::new()),
@@ -11622,6 +11776,7 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             archivr_core::database::create_owner(&conn, "testowner", "dummy").unwrap();
         }
         let state = AppState {
+            databases: Arc::new(crate::db_pool::DatabasePools::default()),
             storage: crate::storage_hub::StorageHub::new(
                 &ServerRegistry::default(),
                 Arc::new(PathBuf::new()),
@@ -12194,6 +12349,7 @@ printf '{"id":"%s","full_text":"1/ Comparing Rust async runtimes.","author":{"sc
             auth_db_path: None,
         };
         let state = AppState {
+            databases: Arc::new(crate::db_pool::DatabasePools::default()),
             storage: crate::storage_hub::StorageHub::new(&registry, Arc::new(auth_path.clone())),
             registry: Arc::new(registry),
             auth_db_path: Arc::new(auth_path),

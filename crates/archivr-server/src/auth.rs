@@ -51,54 +51,55 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, std::convert::Infallible> {
-        let auth_db_path = state.auth_db_path.as_ref();
-
-        // 1. Try session cookie
         let jar = CookieJar::from_headers(&parts.headers);
-        if let Some(cookie) = jar.get("session") {
-            let session_uid = cookie.value().to_string();
-            if let Ok(conn) = database::open_auth_db(auth_db_path)
-                && let Ok(Some(session)) = database::get_session(&conn, &session_uid)
-            {
-                // Conditional touch: only update if >60s since last_seen_at
-                let should_touch = chrono::DateTime::parse_from_rfc3339(&session.last_seen_at)
-                    .map(|last| {
-                        chrono::Utc::now() - last.with_timezone(&chrono::Utc)
-                            > chrono::Duration::seconds(60)
-                    })
-                    .unwrap_or(true);
-                if should_touch {
-                    let _ = database::touch_session(&conn, &session_uid);
+        let session_uid = jar.get("session").map(|cookie| cookie.value().to_owned());
+        let token_hash = parts
+            .headers
+            .get("Authorization")
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.strip_prefix("Bearer "))
+            .map(hash_token);
+        if session_uid.is_none() && token_hash.is_none() {
+            return Ok(AuthUser::Guest);
+        }
+        let user = state
+            .databases
+            .auth(state.auth_db_path.as_ref().clone(), move |conn| {
+                // Preserve session-cookie precedence, falling back to Bearer credentials.
+                if let Some(session_uid) = session_uid
+                    && let Ok(Some(session)) = database::get_session(conn, &session_uid)
+                {
+                    let should_touch = chrono::DateTime::parse_from_rfc3339(&session.last_seen_at)
+                        .map(|last| {
+                            chrono::Utc::now() - last.with_timezone(&chrono::Utc)
+                                > chrono::Duration::seconds(60)
+                        })
+                        .unwrap_or(true);
+                    if should_touch {
+                        let _ = database::touch_session(conn, &session_uid);
+                    }
+                    return Ok(AuthUser::Authenticated {
+                        user_id: session.user_id,
+                        role_bits: session.role_bits,
+                    });
                 }
-                return Ok(AuthUser::Authenticated {
-                    user_id: session.user_id,
-                    role_bits: session.role_bits,
-                });
-            }
-        }
-
-        // 2. Try Bearer token
-        if let Some(auth_header) = parts.headers.get("Authorization")
-            && let Ok(header_str) = auth_header.to_str()
-            && let Some(raw_token) = header_str.strip_prefix("Bearer ")
-        {
-            let token_hash = hash_token(raw_token);
-            if let Ok(conn) = database::open_auth_db(auth_db_path)
-                && let Ok(Some((user_id, token_uid))) =
-                    database::get_user_for_token(&conn, &token_hash)
-                && let Ok(role_bits) = database::compute_role_bits(&conn, user_id)
-            {
-                // Throttled: writes last_used_at at most once per 60s per token.
-                let _ = auth_credentials::touch_token_throttled(
-                    &conn,
-                    &token_uid,
-                    TOKEN_TOUCH_INTERVAL_SECS,
-                );
-                return Ok(AuthUser::Authenticated { user_id, role_bits });
-            }
-        }
-
-        Ok(AuthUser::Guest)
+                if let Some(token_hash) = token_hash
+                    && let Ok(Some((user_id, token_uid))) =
+                        database::get_user_for_token(conn, &token_hash)
+                    && let Ok(role_bits) = database::compute_role_bits(conn, user_id)
+                {
+                    let _ = auth_credentials::touch_token_throttled(
+                        conn,
+                        &token_uid,
+                        TOKEN_TOUCH_INTERVAL_SECS,
+                    );
+                    return Ok(AuthUser::Authenticated { user_id, role_bits });
+                }
+                Ok(AuthUser::Guest)
+            })
+            .await
+            .unwrap_or(AuthUser::Guest);
+        Ok(user)
     }
 }
 
