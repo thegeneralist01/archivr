@@ -65,7 +65,7 @@ The source URL must use `http` or `https`. If the source is behind a reverse pro
 
 ## Storage, deduplication and conflicts
 
-- Blobs are content-addressed. Import verifies each blob's size and SHA3-256 digest before ingesting it. A blob already present in the destination is reused instead of stored twice.
+- Blobs are content-addressed. Import verifies each blob's size and SHA3-256 digest before ingesting it. Archives written before raw-byte hashing used a lossy UTF-8 digest for binary blobs; import recognizes that legacy digest, verifies the staged bytes against it, and re-keys the blob under the canonical raw SHA3-256 digest. A genuinely corrupt blob still aborts the import. A blob already present in the destination is reused instead of stored twice.
 - Imported blobs are written locally first. The destination's storage policy and background workers then sync, evict, or replicate them like captured blobs.
 - Existing destination blobs keep their canonical path and metadata. Blob-backed artifacts use that canonical path; legacy blobless files keep their relative path after traversal checks. An existing legacy file with different content aborts the import.
 - Import writes blobs before metadata and commits all metadata in one SQLite transaction. If metadata import fails, unreferenced blobs are left for normal orphan cleanup; no partial entries are committed.

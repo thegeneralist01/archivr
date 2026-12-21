@@ -345,6 +345,72 @@ fn export_import_round_trip_preserves_store_metadata_and_blobs() {
 }
 
 #[test]
+fn import_normalizes_legacy_lossy_digest_for_binary_blobs() {
+    let tmp = TempDir::new().unwrap();
+    let source = archive_in(&tmp, "source");
+    let seed = seed_source(&source);
+    let binary = b"legacy binary \xff\xfe\xe2\x82 end";
+    let legacy_digest = crate::hash::hash_bytes_legacy_lossy(binary);
+    let raw_digest = crate::hash::hash_bytes(binary);
+    assert_ne!(legacy_digest, raw_digest);
+
+    let conn = database::open_or_initialize(&source.archive_path).unwrap();
+    let (blob_id, old_relpath): (i64, String) = conn
+        .query_row(
+            "SELECT id, raw_relpath FROM blobs WHERE sha256 = ?1",
+            [&seed.blob_sha],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let new_relpath = format!(
+        "raw/{}/{}/{legacy_digest}.bin",
+        &legacy_digest[..1],
+        &legacy_digest[1..2]
+    );
+    fs::create_dir_all(source.store_path.join(&new_relpath).parent().unwrap()).unwrap();
+    fs::rename(
+        source.store_path.join(&old_relpath),
+        source.store_path.join(&new_relpath),
+    )
+    .unwrap();
+    fs::write(source.store_path.join(&new_relpath), binary).unwrap();
+    conn.execute(
+        "UPDATE blobs SET sha256 = ?1, raw_relpath = ?2, byte_size = ?3, extension = 'bin' WHERE id = ?4",
+        params![legacy_digest, new_relpath, binary.len() as i64, blob_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE blob_locations SET object_key = ?1, stored_size = ?2 WHERE blob_id = ?3",
+        params![new_relpath, binary.len() as i64, blob_id],
+    )
+    .unwrap();
+    drop(conn);
+
+    let bundle = export_to_file(&tmp, &source);
+    let dest = archive_in(&tmp, "dest");
+    let report = import_store(&dest, &bundle, &default_options()).unwrap();
+    assert_eq!(report.blobs_imported, 1);
+
+    let dest_conn = database::open_or_initialize(&dest.archive_path).unwrap();
+    let (dest_sha, dest_relpath): (String, String) = dest_conn
+        .query_row(
+            "SELECT b.sha256, ea.relpath
+             FROM entry_artifacts ea
+             JOIN archived_entries e ON e.id = ea.entry_id
+             JOIN blobs b ON b.id = ea.blob_id
+             WHERE e.entry_uid = ?1 AND ea.artifact_role = 'primary_media'",
+            [&seed.root_uid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(dest_sha, raw_digest);
+    assert_eq!(
+        fs::read(dest.store_path.join(&dest_relpath)).unwrap(),
+        binary
+    );
+}
+
+#[test]
 fn date_policy_now_stamps_import_time_and_keeps_publication_date() {
     let tmp = TempDir::new().unwrap();
     let source = archive_in(&tmp, "source");

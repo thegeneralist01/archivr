@@ -23,6 +23,9 @@ pub struct IngestedBlob {
     pub byte_size: i64,
     pub mime: Option<String>,
     pub reused: bool,
+    /// True when `expected_sha256` matched the pre-raw-bytes legacy lossy
+    /// UTF-8 digest; `sha256` is then the canonical raw SHA3-256 digest.
+    pub legacy_digest: bool,
 }
 
 /// Consumes the staged source after durable placement; existing canonical relpaths never change.
@@ -82,6 +85,7 @@ pub fn ingest_file_verified(
 struct PreparedIngest {
     blob: BlobRecord,
     staged: tempfile::TempPath,
+    legacy_digest: bool,
 }
 
 fn prepare_ingest_file(
@@ -100,10 +104,18 @@ fn prepare_ingest_file_with(
     expected_sha256: Option<&str>,
 ) -> Result<PreparedIngest> {
     let sha256 = hash::hash_file(source)?;
+    let mut legacy_digest = false;
     if let Some(expected) = expected_sha256
         && sha256 != expected
     {
-        bail!("blob digest mismatch: expected {expected}, got {sha256}");
+        // Archives written before hash_file switched to raw bytes stored the
+        // digest of String::from_utf8_lossy for binary blobs. Accept that
+        // legacy digest only when it matches the staged bytes exactly.
+        if hash::hash_file_legacy_lossy(source)? == expected {
+            legacy_digest = true;
+        } else {
+            bail!("blob digest mismatch: expected {expected}, got {sha256}");
+        }
     }
     let byte_size =
         i64::try_from(fs::metadata(source)?.len()).context("blob exceeds SQLite size limit")?;
@@ -160,6 +172,7 @@ fn prepare_ingest_file_with(
             raw_relpath,
         },
         staged,
+        legacy_digest,
     })
 }
 
@@ -194,6 +207,7 @@ fn publish_ingest_file(
         byte_size: canonical.byte_size,
         mime: canonical.mime_type,
         reused,
+        legacy_digest: prepared.legacy_digest,
     })
 }
 
@@ -671,6 +685,37 @@ mod tests {
             conn.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn verified_ingest_accepts_legacy_lossy_digest_but_rejects_corruption() {
+        let (temp, paths, conn) = fixture();
+        let bytes = b"binary \xff\xfe payload";
+        let staged = temp.path().join("staged.bin");
+        fs::write(&staged, bytes).unwrap();
+        let wrong = crate::hash::hash_bytes(b"different");
+        let error =
+            ingest_file_verified(&conn, &paths.store_path, &staged, Some("bin"), None, &wrong)
+                .unwrap_err();
+        assert!(error.to_string().contains("blob digest mismatch"));
+        assert!(staged.exists());
+
+        let legacy = crate::hash::hash_bytes_legacy_lossy(bytes);
+        let ingested = ingest_file_verified(
+            &conn,
+            &paths.store_path,
+            &staged,
+            Some("bin"),
+            None,
+            &legacy,
+        )
+        .unwrap();
+        assert!(ingested.legacy_digest);
+        assert_eq!(ingested.sha256, crate::hash::hash_bytes(bytes));
+        assert_eq!(
+            fs::read(paths.store_path.join(&ingested.raw_relpath)).unwrap(),
+            bytes
         );
     }
 }

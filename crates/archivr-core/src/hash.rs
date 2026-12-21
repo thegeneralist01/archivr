@@ -24,6 +24,56 @@ pub fn hash_file(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Hash of `String::from_utf8_lossy(bytes)` — the algorithm used before
+/// [`hash_file`] started hashing raw bytes. Only needed to recognize old
+/// content-addressed blob digests during store transfer.
+pub fn hash_bytes_legacy_lossy(data: &[u8]) -> String {
+    hash_bytes(String::from_utf8_lossy(data).as_bytes())
+}
+
+/// Streaming equivalent of [`hash_bytes_legacy_lossy`] with bounded memory.
+pub fn hash_file_legacy_lossy(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut hasher = Sha3_256::new();
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        pending.extend_from_slice(&buffer[..read]);
+        let mut input = pending.as_slice();
+        loop {
+            match std::str::from_utf8(input) {
+                Ok(valid) => {
+                    hasher.update(valid.as_bytes());
+                    pending.clear();
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    hasher.update(&input[..valid]);
+                    match error.error_len() {
+                        Some(invalid_len) => {
+                            hasher.update("\u{FFFD}".as_bytes());
+                            input = &input[valid + invalid_len..];
+                        }
+                        None => {
+                            pending = input[valid..].to_vec();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        hasher.update("\u{FFFD}".as_bytes());
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Hashes an arbitrary string (used for legacy callers; prefer `hash_bytes`).
 pub fn hash(s: String) -> String {
     hash_bytes(s.as_bytes())
@@ -60,5 +110,22 @@ mod tests {
             hex::encode(h.finalize())
         };
         assert_ne!(direct, via_old_path);
+    }
+
+    #[test]
+    fn legacy_lossy_hash_matches_full_buffer_for_binary_and_chunk_boundaries() {
+        let mut data = vec![0u8; 64 * 1024 - 2];
+        data.extend_from_slice(b"ok\xff\xfe\xe2\x82");
+        data.extend_from_slice(&vec![0x80u8; 64 * 1024 + 7]);
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), &data).unwrap();
+        assert_eq!(
+            hash_file_legacy_lossy(tmp.path()).unwrap(),
+            hash_bytes_legacy_lossy(&data)
+        );
+        assert_ne!(
+            hash_file_legacy_lossy(tmp.path()).unwrap(),
+            hash_file(tmp.path()).unwrap()
+        );
     }
 }
