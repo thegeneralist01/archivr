@@ -19,7 +19,8 @@ workflows (dependency hashes, yt-dlp bumps) never start CI on their own; check i
 | Chrome extension | `apps/extension/`, `apps/web/src/`, `LICENSE` | typecheck, unit and X browser tests, UI and packaged-extension smoke, ZIP (uploaded as an artifact with UI previews) |
 | MCP server | `apps/mcp/`, Rust inputs | typecheck, unit tests, e2e against `archivr-server` and `archivr` built from the same commit |
 | Nix build | `flake.*`, `deploy/nixos/`, `vendor/twitter/`, Rust inputs, `apps/web/` | `nix flake check --no-build`, `nix build .#archivr-all` (x86_64-linux) |
-| Docker image | `Dockerfile`, `.dockerignore`, `vendor/`, Rust inputs, `apps/web/` | `docker build` without push |
+| SingleFile guard | `vendor/singlefile-guard/`, `flake.*` | Guarded SingleFile runner fixtures against Chromium (x86_64-linux) |
+| Docker image | `Dockerfile`, `.dockerignore` (and every push to `master`) | `docker build` without push |
 | Docs links | any `*.md` | offline relative-link and anchor check (lychee) |
 | Workflow lint | `.github/` | actionlint |
 
@@ -31,6 +32,10 @@ files alone reuses them and compiles only archivr's crates. Only pushes to `mast
 flake, Cargo and web lockfiles, and delete the previous one; pull requests restore the latest `master` cache.
 
 The Docker image build reads its layer cache from the GitHub Actions cache; only pushes to `master` export layers.
+Pull requests rebuild the image only when `Dockerfile`, `.dockerignore` or `ci.yml` changes; to check the image for
+another pull request, comment `/docker` on it (owner, member or collaborator) or run the manual **Docker image**
+workflow on its branch (`gh workflow run docker-image.yml --ref <branch>`). Both reuse master's layer cache and export
+nothing; the PR comment workflow replies with the run link.
 
 To reproduce a job locally, run its commands from the module directory; [CONTRIBUTING](../../CONTRIBUTING.md#checks)
 lists them.
@@ -42,4 +47,5 @@ lists them.
 | `release-extension.yml` | tag `extension-vX.Y.Z` | Verifies the tag matches `manifest.json` and `package.json`, runs the full extension suite and drafts a GitHub release with the ZIP. See the [extension release checklist](../../apps/extension/docs/release.md). |
 | `update-frontend-deps-hash.yml` | pull request or push to `master` touching `apps/web/bun.lock` or `apps/web/package.json`; manual | Recomputes the per-system `frontendDepsHash` values in `flake.nix` on native runners, commits changed values to the triggering branch (a same-repository PR branch or `master`) and dispatches `ci.yml` for that commit. |
 | `update-ytdlp.yml` | weekly (Monday 06:00 UTC); manual | Bumps the pinned yt-dlp release in `flake.nix` and opens a PR. |
+| `docker-image.yml` | manual; `/docker` comment on a pull request | Builds the Docker image on demand without pushing, reusing master's layer cache. |
 | `labeler.yml` | pull request from a branch of this repository, opened or updated | Applies `area/*` labels from [`.github/labeler.yml`](../../.github/labeler.yml). |
