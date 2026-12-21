@@ -58,3 +58,9 @@ futures = "0.3"
 object_store = { version = "0.14", features = ["aws"] }
 russh = "0.66"
 russh-sftp = "4"
+
+[profile.release]
+# Ship smaller, faster release binaries for Nix and Docker.
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
