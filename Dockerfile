@@ -7,7 +7,8 @@ FROM oven/bun:1.4.5 AS web
 
 WORKDIR /web
 COPY apps/web/package.json apps/web/bun.lock ./
-RUN bun install --frozen-lockfile
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    bun install --frozen-lockfile
 COPY apps/web/ ./
 RUN bun x vite build --outDir dist
 
@@ -30,25 +31,32 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/archivr-core/Cargo.toml   crates/archivr-core/Cargo.toml
 COPY crates/archivr-server/Cargo.toml crates/archivr-server/Cargo.toml
 COPY crates/archivr-cli/Cargo.toml    crates/archivr-cli/Cargo.toml
+COPY crates/archivr-storage/Cargo.toml crates/archivr-storage/Cargo.toml
 
-RUN mkdir -p \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    mkdir -p \
         crates/archivr-core/src \
         crates/archivr-server/src \
         crates/archivr-cli/src \
-    && touch crates/archivr-core/src/lib.rs \
+        crates/archivr-storage/src \
+    && touch crates/archivr-core/src/lib.rs crates/archivr-storage/src/lib.rs \
     && echo 'fn main() {}' > crates/archivr-server/src/main.rs \
     && echo 'fn main() {}' > crates/archivr-cli/src/main.rs \
-    && cargo build --release -p archivr-server -p archivr-cli || true
+    && cargo build --release --locked -p archivr-server -p archivr-cli
 
 # Build the real binaries; touch source files to force Cargo to relink.
 # archivr-core embeds vendor/readability/Readability.js with include_str!.
 COPY vendor/readability/ vendor/readability/
 COPY crates/ crates/
-RUN touch \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    touch \
     crates/archivr-core/src/lib.rs \
+    crates/archivr-storage/src/lib.rs \
     crates/archivr-server/src/main.rs \
     crates/archivr-cli/src/main.rs \
-    && cargo build --release -p archivr-server -p archivr-cli
+    && cargo build --release --locked -p archivr-server -p archivr-cli
 
 ###############################################################################
 # Stage 3 – Runtime image
@@ -99,8 +107,9 @@ RUN node --version | grep -q '^v22\.' \
 # conflicts with Debian's system Python packages.
 # The [default] extra pulls in yt-dlp-ejs (the EJS challenge-solver library);
 # without it Deno alone cannot solve YouTube challenges.
-RUN python3 -m venv /opt/archivr-venv \
-    && /opt/archivr-venv/bin/pip install --no-cache-dir \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m venv /opt/archivr-venv \
+    && /opt/archivr-venv/bin/pip install \
         "yt-dlp[default]==2026.8.19" \
         "twitter-api-client==0.10.22"
 

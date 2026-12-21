@@ -3,6 +3,7 @@ mod auth;
 mod crawl_dispatch;
 mod crawl_routes;
 mod credentials;
+mod db_pool;
 mod effective_config;
 #[cfg(test)]
 mod entry_access;

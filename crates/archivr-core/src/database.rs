@@ -14,6 +14,62 @@ use uuid::Uuid;
 pub const DATABASE_FILE_NAME: &str = "archivr.sqlite";
 pub const DEFAULT_USERNAME: &str = "local-admin";
 
+// Archive and auth databases are separate files. Bump the relevant version whenever
+// adding a migration; version zero includes all databases predating versioning.
+const ARCHIVE_SCHEMA_VERSION: i64 = 1;
+const AUTH_SCHEMA_VERSION: i64 = 1;
+
+fn migrate_schema(
+    conn: &Connection,
+    version: i64,
+    migrate: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
+    // Foreign keys are connection-local, unlike journal_mode and user_version.
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current > version {
+        bail!("database schema version {current} is newer than supported version {version}");
+    }
+    if current == version {
+        return Ok(());
+    }
+    // Concurrent first opens can both hold a read lock while switching DELETE
+    // to WAL. SQLite returns BUSY for that lock upgrade without invoking its
+    // busy handler; retry only this transition, within the connection's timeout.
+    let timeout_ms: u32 = conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+    let deadline = std::time::Duration::from_millis(u64::from(timeout_ms));
+    let started = std::time::Instant::now();
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && started.elapsed() < deadline =>
+            {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(10)
+                        .min(deadline.saturating_sub(started.elapsed())),
+                );
+            }
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Another process may have migrated while we waited for the write lock.
+    let current: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current > version {
+        bail!("database schema version {current} is newer than supported version {version}");
+    }
+    if current < version {
+        migrate(&tx)?;
+        tx.pragma_update(None, "user_version", version)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) fn test_connection() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -357,10 +413,11 @@ pub fn open_existing(archive_path: &Path) -> Result<Connection> {
 }
 
 pub fn initialize_schema(conn: &Connection) -> Result<()> {
-    // The default-collection backfill below runs on every open; `create_archived_entry`
-    // relies on inserting and enrolling atomically so it never sees an unenrolled entry.
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    migrate_schema(conn, ARCHIVE_SCHEMA_VERSION, migrate_archive_schema)
+}
+
+fn migrate_archive_schema(conn: &Connection) -> Result<()> {
+    // Backfill legacy entries once; create_archived_entry enrolls new entries atomically.
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS users (
@@ -702,32 +759,18 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
         )? > 0)
     };
     if !has_position(conn)? {
-        // IMMEDIATE + re-check under the write lock: two connections opening
-        // the same pre-migration DB at once must not both run the ALTER.
-        conn.execute_batch("BEGIN IMMEDIATE")?;
-        let migrated = (|| -> Result<()> {
-            if !has_position(conn)? {
-                conn.execute_batch(
-                    "ALTER TABLE archived_entries ADD COLUMN position INTEGER;
-                     UPDATE archived_entries
-                     SET position = (
-                         SELECT COUNT(*) FROM archived_entries s
-                         WHERE s.parent_entry_id = archived_entries.parent_entry_id
-                           AND (s.archived_at < archived_entries.archived_at
-                                OR (s.archived_at = archived_entries.archived_at
-                                    AND s.id < archived_entries.id))
-                     )
-                     WHERE parent_entry_id IS NOT NULL;",
-                )?;
-            }
-            Ok(())
-        })();
-        conn.execute_batch(if migrated.is_ok() {
-            "COMMIT"
-        } else {
-            "ROLLBACK"
-        })?;
-        migrated?;
+        conn.execute_batch(
+            "ALTER TABLE archived_entries ADD COLUMN position INTEGER;
+             UPDATE archived_entries
+             SET position = (
+                 SELECT COUNT(*) FROM archived_entries s
+                 WHERE s.parent_entry_id = archived_entries.parent_entry_id
+                   AND (s.archived_at < archived_entries.archived_at
+                        OR (s.archived_at = archived_entries.archived_at
+                            AND s.id < archived_entries.id))
+             )
+             WHERE parent_entry_id IS NOT NULL;",
+        )?;
     }
     // Sibling-order lookups: list_child_entries ORDER BY and the MAX(position)
     // append in create_archived_entry. Created after the migration because the
@@ -754,8 +797,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
         )
     }) {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE entry_summaries_rebuilt (
+            "CREATE TABLE entry_summaries_rebuilt (
                  id INTEGER PRIMARY KEY,
                  summary_uid TEXT NOT NULL UNIQUE,
                  entry_id INTEGER NOT NULL REFERENCES archived_entries(id) ON DELETE CASCADE,
@@ -781,8 +823,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
              CREATE INDEX idx_entry_summaries_entry_updated
                  ON entry_summaries(entry_id, updated_at DESC);
              CREATE INDEX idx_entry_summaries_cache_lookup
-                 ON entry_summaries(entry_id, provider_kind, provider_model, prompt_version, input_sha256, status);
-             COMMIT;",
+                 ON entry_summaries(entry_id, provider_kind, provider_model, prompt_version, input_sha256, status);",
         )?;
     }
 
@@ -851,21 +892,16 @@ fn initialize_storage_schema(conn: &Connection) -> Result<()> {
         )?;
     }
     if !storage_migration_applied(conn, "backfill_local_blob_locations_v1")? {
-        let tx =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-        if !storage_migration_applied(&tx, "backfill_local_blob_locations_v1")? {
-            tx.execute(
-                "UPDATE blobs SET last_ingested_at = created_at WHERE last_ingested_at IS NULL",
-                [],
-            )?;
-            tx.execute(
-                "INSERT OR IGNORE INTO blob_locations(blob_id,backend_id,state,object_key,stored_size,updated_at)
-                 SELECT id,'local','present',raw_relpath,byte_size,?1 FROM blobs",
-                [now_timestamp()],
-            )?;
-            mark_storage_migration(&tx, "backfill_local_blob_locations_v1")?;
-        }
-        tx.commit()?;
+        conn.execute(
+            "UPDATE blobs SET last_ingested_at = created_at WHERE last_ingested_at IS NULL",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO blob_locations(blob_id,backend_id,state,object_key,stored_size,updated_at)
+             SELECT id,'local','present',raw_relpath,byte_size,?1 FROM blobs",
+            [now_timestamp()],
+        )?;
+        mark_storage_migration(conn, "backfill_local_blob_locations_v1")?;
     }
     Ok(())
 }
@@ -1047,8 +1083,10 @@ pub fn storage_secret_is_set(conn: &Connection, secret_id: &str) -> Result<bool>
 }
 
 pub fn initialize_auth_schema(conn: &Connection) -> Result<()> {
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    migrate_schema(conn, AUTH_SCHEMA_VERSION, migrate_auth_schema)
+}
+
+fn migrate_auth_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS roles (
@@ -5225,6 +5263,77 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_legacy_opens_share_one_archive_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        // An existing pre-versioning database starts in DELETE journal mode.
+        Connection::open(database_path(dir.path())).unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let conn = open_or_initialize(dir.path()).unwrap();
+                        archive_uid(&conn).unwrap()
+                    })
+                })
+                .collect();
+            let uids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            assert!(uids.iter().all(|uid| uid == &uids[0]));
+        });
+    }
+
+    #[test]
+    fn current_databases_open_while_another_connection_is_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = open_or_initialize(dir.path()).unwrap();
+        archive.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reader = open_or_initialize(dir.path()).unwrap();
+        assert_eq!(
+            archive_uid(&reader).unwrap(),
+            archive_uid(&archive).unwrap()
+        );
+        archive.execute_batch("ROLLBACK").unwrap();
+
+        let auth_path = dir.path().join("auth.sqlite");
+        let auth = open_auth_db(&auth_path).unwrap();
+        auth.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reader = open_auth_db(&auth_path).unwrap();
+        assert!(!ensure_owner_exists(&reader).unwrap());
+        assert!(
+            reader
+                .pragma_query_value(None, "foreign_keys", |r| r.get::<_, bool>(0))
+                .unwrap()
+        );
+        auth.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn failed_schema_migration_rolls_back_and_can_be_retried() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE archived_entries(id INTEGER PRIMARY KEY);")
+            .unwrap();
+        assert!(initialize_schema(&c).is_err());
+        assert_eq!(
+            c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        // Tables preceding the failure must not survive the failed upgrade.
+        let users_exist: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='users')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!users_exist);
+        c.execute_batch("DROP TABLE archived_entries;").unwrap();
+        initialize_schema(&c).unwrap();
+        ensure_default_user(&c).unwrap();
+    }
+
+    #[test]
     fn auth_schema_is_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
         initialize_auth_schema(&conn).unwrap();
@@ -5672,7 +5781,8 @@ mod tests {
         conn.execute("DELETE FROM role_bit_allocations", [])
             .unwrap();
 
-        // Re-running the schema init backfills the surviving roles, idempotently.
+        conn.pragma_update(None, "user_version", 0).unwrap();
+        // Upgrading the legacy schema backfills the surviving roles, idempotently.
         initialize_auth_schema(&conn).unwrap();
         initialize_auth_schema(&conn).unwrap();
         let recorded: i64 = conn
@@ -6660,8 +6770,7 @@ mod tests {
 
     #[test]
     fn initialize_schema_is_idempotent_for_entry_summaries() {
-        // initialize_schema runs on *every* open_or_initialize, so re-running it
-        // against a populated DB must be a no-op, not an error.
+        // Opening an already-migrated, populated DB must be a no-op.
         let c = conn();
         let entry = create_entry_fixture(&c, "private", None, None);
         upsert_pending_entry_summary(&c, entry.id, "claude_cli", None, "v1", "abc").unwrap();
@@ -7230,7 +7339,8 @@ mod tests {
         )
         .unwrap();
         c.execute_batch(
-            "DROP INDEX idx_archived_entries_parent_position;
+            "PRAGMA user_version = 0;
+             DROP INDEX idx_archived_entries_parent_position;
              ALTER TABLE archived_entries DROP COLUMN position;",
         )
         .unwrap();
