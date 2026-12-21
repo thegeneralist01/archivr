@@ -349,7 +349,9 @@ fn ingest_blobs(
             &blob.sha256,
         )
         .with_context(|| format!("failed to ingest blob {}", blob.sha256))?;
-        if ingested.sha256 != blob.sha256 || ingested.byte_size != blob.byte_size {
+        if (!ingested.legacy_digest && ingested.sha256 != blob.sha256)
+            || ingested.byte_size != blob.byte_size
+        {
             bail!("ingested blob {} metadata mismatch", blob.sha256);
         }
         stats.bytes_imported += blob.byte_size as u64;
