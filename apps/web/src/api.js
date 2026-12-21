@@ -1,3 +1,11 @@
+import {
+  cachedJson,
+  queryKeys,
+  invalidateEntryQueries,
+  invalidateArchiveQueries,
+  ENGINES_TTL_MS,
+} from './queryCache'
+
 async function getJson(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
@@ -27,8 +35,12 @@ export async function searchEntries(archiveId, q, tag, collectionUid = null) {
   return getJson(`/api/archives/${archiveId}/entries/search?${params}`);
 }
 
-export async function fetchEntryDetail(archiveId, entryUid) {
-  return getJson(`/api/archives/${archiveId}/entries/${entryUid}`);
+export async function fetchEntryDetail(archiveId, entryUid, { force = false } = {}) {
+  return cachedJson(
+    queryKeys.entryDetail(archiveId, entryUid),
+    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}`),
+    { force },
+  );
 }
 
 // ── Entry summaries ────────────────────────────────────────────────────────
@@ -42,8 +54,12 @@ export async function fetchEntrySummary(archiveId, entryUid, { signal } = {}) {
 // Local transcription engines that are enabled and configured on this server
 // ([{ kind, label, english_only, languages }]); an empty list means the
 // feature is off. Logged-in users only; callers treat errors as [].
-export async function fetchTranscriptionEngines({ signal } = {}) {
-  return getJson('/api/summary/transcription-engines', { signal });
+export async function fetchTranscriptionEngines({ force = false } = {}) {
+  return cachedJson(
+    queryKeys.transcriptionEngines(),
+    () => getJson('/api/summary/transcription-engines'),
+    { ttlMs: ENGINES_TTL_MS, force },
+  );
 }
 
 export async function fetchEntryTranscription(archiveId, entryUid, { signal } = {}) {
@@ -72,6 +88,7 @@ export async function requestEntryTranscription(archiveId, entryUid, { engine, l
     err.status = resp.status;
     throw err;
   }
+  invalidateEntryQueries(archiveId, entryUid);
   return resp.json();
 }
 
@@ -105,6 +122,7 @@ export async function requestEntrySummary(archiveId, entryUid, { provider, force
     try { message = JSON.parse(detail).error || message } catch { /* non-JSON body */ }
     throw new Error(message || `Summary request failed (${resp.status})`);
   }
+  invalidateEntryQueries(archiveId, entryUid);
   return resp.json();
 }
 
@@ -126,6 +144,7 @@ export async function saveEntrySummary(archiveId, entryUid, { tldr, summary, tag
     try { message = JSON.parse(detail).error || message } catch { /* non-JSON body */ }
     throw new Error(message || `Summary save failed (${resp.status})`);
   }
+  invalidateEntryQueries(archiveId, entryUid);
   return resp.json();
 }
 
@@ -145,8 +164,12 @@ export async function fetchArtifactText(src, { signal } = {}) {
   return response.text();
 }
 
-export async function fetchEntryChildren(archiveId, entryUid) {
-  return getJson(`/api/archives/${archiveId}/entries/${entryUid}/children`);
+export async function fetchEntryChildren(archiveId, entryUid, { force = false } = {}) {
+  return cachedJson(
+    queryKeys.entryChildren(archiveId, entryUid),
+    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}/children`),
+    { force },
+  );
 }
 
 // Persists a new sibling order for a parent's direct children. `childUids`
@@ -167,6 +190,7 @@ export async function reorderEntryChildren(archiveId, parentEntryUid, childUids)
     err.status = res.status;
     throw err;
   }
+  invalidateEntryQueries(archiveId, parentEntryUid);
 }
 
 // Fetch multiple artifact JSON payloads for an entry in parallel.
@@ -200,6 +224,7 @@ export async function updateEntryTitle(archiveId, entryUid, title) {
     body: JSON.stringify({ title: title ?? null }),
   });
   if (!res.ok) throw new Error(await res.text());
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
 // Names an X thread with a cheap model on the server and saves it as the title.
@@ -221,11 +246,16 @@ export async function generateThreadTitle(archiveId, entryUid, { provider }) {
     }
     throw new Error(message || `Title generation failed (${res.status})`);
   }
+  invalidateEntryQueries(archiveId, entryUid);
   return res.json();
 }
 
-export async function fetchEntryTags(archiveId, entryUid) {
-  return getJson(`/api/archives/${archiveId}/entries/${entryUid}/tags`);
+export async function fetchEntryTags(archiveId, entryUid, { force = false } = {}) {
+  return cachedJson(
+    queryKeys.entryTags(archiveId, entryUid),
+    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}/tags`),
+    { force },
+  );
 }
 
 export async function assignTag(archiveId, entryUid, tagPath) {
@@ -238,6 +268,7 @@ export async function assignTag(archiveId, entryUid, tagPath) {
     }
   );
   if (!resp.ok) throw new Error(`Failed to add tag (${resp.status})`);
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
 export async function removeTag(archiveId, entryUid, tagUid) {
@@ -246,6 +277,7 @@ export async function removeTag(archiveId, entryUid, tagUid) {
     { method: "DELETE" }
   );
   if (!resp.ok) throw new Error(`Remove failed (${resp.status})`);
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
 export async function deleteEntry(archiveId, entryUid) {
@@ -254,6 +286,7 @@ export async function deleteEntry(archiveId, entryUid) {
     { method: 'DELETE' }
   );
   if (!resp.ok) throw new Error(`Delete failed (${resp.status})`);
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
 export async function renameTag(archiveId, tagUid, name) {
@@ -266,6 +299,7 @@ export async function renameTag(archiveId, tagUid, name) {
     }
   );
   if (!res.ok) throw new Error(await res.text());
+  invalidateArchiveQueries(archiveId);
   return res.json(); // returns the updated Tag: { tag_uid, name, slug, full_path }
 }
 
@@ -275,6 +309,7 @@ export async function deleteTag(archiveId, tagUid) {
     { method: 'DELETE' }
   );
   if (!res.ok) throw new Error(await res.text());
+  invalidateArchiveQueries(archiveId);
 }
 
 export async function createTag(archiveId, path) {
@@ -284,6 +319,7 @@ export async function createTag(archiveId, path) {
     body: JSON.stringify({ path }),
   });
   if (!res.ok) throw new Error(await res.text());
+  invalidateArchiveQueries(archiveId);
   return res.json();
 }
 
@@ -294,6 +330,7 @@ export async function moveTag(archiveId, tagUid, parentUid) {
     body: JSON.stringify({ parent_uid: parentUid ?? null }),
   });
   if (!res.ok) throw new Error(await res.text());
+  invalidateArchiveQueries(archiveId);
   return res.json();
 }
 
@@ -307,6 +344,7 @@ export async function updateEntryNote(archiveId, entryUid, note) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `HTTP ${res.status}`);
   }
+  invalidateEntryQueries(archiveId, entryUid);
   return res.json();
 }
 
@@ -739,8 +777,12 @@ export async function createRole(slug, name) {
 
 // ── Collection helpers ─────────────────────────────────────────────────────
 
-export async function listCollections(archiveId) {
-  return getJson(`/api/archives/${archiveId}/collections`);
+export async function listCollections(archiveId, { force = false } = {}) {
+  return cachedJson(
+    queryKeys.archiveCollections(archiveId),
+    () => getJson(`/api/archives/${archiveId}/collections`),
+    { force },
+  );
 }
 
 export async function createCollection(archiveId, name, slug, defaultVisibilityBits = 2, requiresAuth = true) {
@@ -753,6 +795,7 @@ export async function createCollection(archiveId, name, slug, defaultVisibilityB
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);
   }
+  invalidateArchiveQueries(archiveId);
   return res.json();
 }
 
@@ -770,6 +813,7 @@ export async function addEntryToCollection(archiveId, collUid, entryUid, visibil
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);
   }
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
 export async function removeEntryFromCollection(archiveId, collUid, entryUid) {
@@ -780,6 +824,7 @@ export async function removeEntryFromCollection(archiveId, collUid, entryUid) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);
   }
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
 export async function updateEntryVisibility(archiveId, collUid, entryUid, visibilityBits) {
@@ -792,10 +837,15 @@ export async function updateEntryVisibility(archiveId, collUid, entryUid, visibi
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);
   }
+  invalidateEntryQueries(archiveId, entryUid);
 }
 
-export async function listEntryCollections(archiveId, entryUid) {
-  return getJson(`/api/archives/${archiveId}/entries/${entryUid}/collections`);
+export async function listEntryCollections(archiveId, entryUid, { force = false } = {}) {
+  return cachedJson(
+    queryKeys.entryCollections(archiveId, entryUid),
+    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}/collections`),
+    { force },
+  );
 }
 
 export async function updateCollection(archiveId, collUid, patch) {
@@ -805,11 +855,13 @@ export async function updateCollection(archiveId, collUid, patch) {
     body: JSON.stringify(patch),
   })
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error ?? res.statusText) }
+  invalidateArchiveQueries(archiveId);
 }
 
 export async function deleteCollection(archiveId, collUid) {
   const res = await fetch(`/api/archives/${archiveId}/collections/${collUid}`, { method: 'DELETE' })
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error ?? res.statusText) }
+  invalidateArchiveQueries(archiveId);
 }
 
 // ── Blob / orphan cleanup ─────────────────────────────────────────────────────
@@ -991,6 +1043,7 @@ export async function rearchiveEntry(archiveId, entryUid) {
     const body = await res.json().catch(() => ({}))
     throw new Error(body.message || `rearchive failed: ${res.status}`)
   }
+  invalidateEntryQueries(archiveId, entryUid);
   return res.json() // { job_uid, status: 'pending' }
 }
 

@@ -4,6 +4,7 @@ import {
   fetchTranscriptionEngines,
   requestEntryTranscription,
 } from './api'
+import { createPoller } from './crawl'
 
 export const TRANSCRIBE_ENGINE_STORAGE_KEY = 'archivr:summary:transcribe-engine'
 const TRANSCRIPTION_POLL_MS = 1500
@@ -62,7 +63,7 @@ export function useEntryTranscription({
   }, [isPublicSession])
 
   useLayoutEffect(() => {
-    clearInterval(pollRef.current)
+    pollRef.current?.stop?.()
     pollRef.current = null
     pollAbortRef.current?.abort()
     pollAbortRef.current = null
@@ -84,7 +85,7 @@ export function useEntryTranscription({
 
   const attemptStatus = attempt?.status
   useEffect(() => {
-    clearInterval(pollRef.current)
+    pollRef.current?.stop?.()
     pollRef.current = null
     if (attemptStatus !== 'pending' && attemptStatus !== 'running') return
     if (!archiveId || !entryUid || isPublicSession) return
@@ -93,36 +94,38 @@ export function useEntryTranscription({
 
     const controller = new AbortController()
     pollAbortRef.current = controller
-    const poll = async () => {
-      try {
-        const res = await fetchEntryTranscription(archiveId, entryUid, { signal: controller.signal })
-        if (controller.signal.aborted || selectionRef.current !== key) return
-        setAttempt(res.attempt ?? null)
-        setLatestTranscription(res.transcription ?? null)
-        if (Array.isArray(res.tracks)) setTracks(res.tracks)
-        const st = res.attempt?.status
-        if (st !== 'pending' && st !== 'running') {
-          clearInterval(intervalId)
-          if (pollRef.current === intervalId) pollRef.current = null
-          setBusy(false)
-          if (selectionRef.current === key) onDetailRefresh?.()
+    const poller = createPoller({
+      baseMs: TRANSCRIPTION_POLL_MS,
+      tick: async () => {
+        try {
+          const res = await fetchEntryTranscription(archiveId, entryUid, { signal: controller.signal })
+          if (controller.signal.aborted || selectionRef.current !== key) return false
+          setAttempt(res.attempt ?? null)
+          setLatestTranscription(res.transcription ?? null)
+          if (Array.isArray(res.tracks)) setTracks(res.tracks)
+          const st = res.attempt?.status
+          if (st !== 'pending' && st !== 'running') {
+            setBusy(false)
+            if (selectionRef.current === key) onDetailRefresh?.()
+            return false
+          }
+        } catch {
+          // Transient poll error; next tick retries.
         }
-      } catch {
-        // Transient poll error; next tick retries.
-      }
-    }
-    const intervalId = setInterval(poll, TRANSCRIPTION_POLL_MS)
-    pollRef.current = intervalId
+        return undefined
+      },
+    })
+    pollRef.current = poller
     return () => {
-      clearInterval(intervalId)
-      if (pollRef.current === intervalId) pollRef.current = null
+      poller.stop()
+      if (pollRef.current === poller) pollRef.current = null
       controller.abort()
       if (pollAbortRef.current === controller) pollAbortRef.current = null
     }
   }, [attemptStatus, archiveId, entryUid, isPublicSession, onDetailRefresh])
 
   useEffect(() => () => {
-    clearInterval(pollRef.current)
+    pollRef.current?.stop?.()
     pollAbortRef.current?.abort()
     startAbortRef.current?.abort()
   }, [])

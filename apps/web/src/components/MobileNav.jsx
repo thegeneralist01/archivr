@@ -20,12 +20,14 @@ function Icon({ name }) {
 // Views reached through More; the tab is marked active while one is shown.
 export const MORE_VIEWS = ['runs', 'admin', 'settings']
 
-export default function MobileNav({ view, onViewChange, onCaptureClick, onMoreClick, moreOpen }) {
+export default function MobileNav({ view, onViewChange, onCaptureClick, onMoreClick, moreOpen, onPreloadView, onPreloadCapture }) {
   const tab = (name, label) => (
     <button
       type="button"
       className={`mobile-nav-item${view === name ? ' is-active' : ''}`}
       aria-current={view === name ? 'page' : undefined}
+      onPointerEnter={() => onPreloadView?.(name)}
+      onFocus={() => onPreloadView?.(name)}
       onClick={() => onViewChange(name)}
     >
       <Icon name={name} />
@@ -36,7 +38,10 @@ export default function MobileNav({ view, onViewChange, onCaptureClick, onMoreCl
     <nav className="mobile-nav" aria-label="Primary">
       {tab('archive', 'Archive')}
       {tab('tags', 'Tags')}
-      <button type="button" className="mobile-nav-item mobile-nav-capture" onClick={onCaptureClick}>
+      <button type="button" className="mobile-nav-item mobile-nav-capture"
+        onPointerEnter={onPreloadCapture}
+        onFocus={onPreloadCapture}
+        onClick={onCaptureClick}>
         <span className="mobile-nav-capture-disc"><Icon name="capture" /></span>
         <span>Capture</span>
       </button>
@@ -46,6 +51,8 @@ export default function MobileNav({ view, onViewChange, onCaptureClick, onMoreCl
         className={`mobile-nav-item${MORE_VIEWS.includes(view) ? ' is-active' : ''}`}
         aria-haspopup="menu"
         aria-expanded={moreOpen}
+        onPointerEnter={() => { for (const name of MORE_VIEWS) onPreloadView?.(name) }}
+        onFocus={() => { for (const name of MORE_VIEWS) onPreloadView?.(name) }}
         onClick={onMoreClick}
       >
         <Icon name="more" />

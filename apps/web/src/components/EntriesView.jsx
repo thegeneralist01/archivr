@@ -1,11 +1,11 @@
-import { useRef } from 'react';
+import { memo, useRef } from 'react';
 import SkeletonEntryRow from './SkeletonEntryRow';
 import { usePointerIntent } from '../pointerIntent';
 import { useLongPress } from '../longPress';
 
 import EntryRow from './EntryRow';
 
-export default function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onViewCapture, onEntryIntent, onRowContextMenu }) {
+export default memo(function EntriesView({ entries, selectedUids, onRowClick, archiveId, pendingCaptures = [], foreignCaptures = [], deletedUids, renamedTitles, isPublicSession, canReorder = false, onChildReorderError, onStopCapture, onViewCapture, onEntryIntent, onRowContextMenu }) {
   const bodyRef = useRef(null);
   usePointerIntent(bodyRef, uid => onEntryIntent?.(uid));
   useLongPress(bodyRef);
@@ -49,4 +49,4 @@ export default function EntriesView({ entries, selectedUids, onRowClick, archive
       </div>
     </section>
   );
-}
+});

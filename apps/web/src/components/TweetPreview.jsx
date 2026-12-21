@@ -1,16 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { fetchEntryArtifacts, resolveTcoUrls } from '../api';
 import { buildTweetForest, buildTweetThread, linkedStatusIds, resolveEntityBounds, statusIdFromUrl } from './tweetThread';
 
 // ── Date helper ────────────────────────────────────────────────────────────────
 
+const DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
 function fmtDate(secs) {
   if (!secs) return '';
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(secs * 1000));
+  return DATE_FORMAT.format(new Date(secs * 1000));
 }
 
 function focusedTweetIdFromHash() {
@@ -944,7 +946,7 @@ function ArticleRenderer({ article, tweetAuthor, artifactMap, fullPage, onXArtic
           style={{ display: 'block', cursor: 'zoom-in' }}
           onClick={e => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); setLightboxSrc(coverSrc); } }}
         >
-          <img src={coverSrc} style={st.aCover} alt="Article cover" />
+          <img src={coverSrc} style={st.aCover} alt="Article cover" loading="lazy" decoding="async" />
         </a>
       )}
       <div style={st.aMeta}>
@@ -953,7 +955,7 @@ function ArticleRenderer({ article, tweetAuthor, artifactMap, fullPage, onXArtic
         )}
         <div style={st.aAuthorRow}>
           {avatarSrc
-            ? <img src={avatarSrc} style={st.aAvatar} alt={author.name || ''} />
+            ? <img src={avatarSrc} style={st.aAvatar} alt={author.name || ''} loading="lazy" decoding="async" />
             : <div style={st.aAvatarPh} />
           }
           <div>
@@ -1194,7 +1196,7 @@ function TweetCard({ tweet, isInThread, artifactMap, byId, mainIds, extraIds, em
       <div style={rowStyle} className={embedded ? 'tw-embedded-post' : undefined}>
         <div style={S.leftCol}>
           {avatarSrc
-            ? <img src={avatarSrc} style={S.avatar} alt={author.name || ''} />
+            ? <img src={avatarSrc} style={S.avatar} alt={author.name || ''} loading="lazy" decoding="async" />
             : <div style={S.avatarPh} />
           }
         </div>
@@ -1353,6 +1355,18 @@ export default function TweetPreview({ archiveId, entryUid, artifacts, entityKin
   const [tweets, setTweets] = useState([]);
   const [focusedTweetId, setFocusedTweetId] = useState(focusedTweetIdFromHash);
   const isConversation = entityKind === 'tweet_thread' || entityKind === 'tweet_trace';
+  const artifactMap = useMemo(
+    () => buildArtifactMap(archiveId, entryUid, artifacts),
+    [archiveId, entryUid, artifacts],
+  );
+  const traceData = useMemo(
+    () => (entityKind === 'tweet_trace' ? buildTweetForest(tweets, statusIdFromUrl(originalUrl)) : null),
+    [entityKind, tweets, originalUrl],
+  );
+  const threadData = useMemo(
+    () => (entityKind === 'tweet_thread' ? buildTweetThread(tweets, statusIdFromUrl(originalUrl)) : null),
+    [entityKind, tweets, originalUrl],
+  );
 
   useEffect(() => {
     if (!isConversation) return;
@@ -1480,9 +1494,6 @@ export default function TweetPreview({ archiveId, entryUid, artifacts, entityKin
   if (error) return <div style={S.error}>Error: {error}</div>;
   if (tweets.length === 0) return null;
 
-  // Build relpath → artifact URL map once for this entry
-  const artifactMap = buildArtifactMap(archiveId, entryUid, artifacts);
-
   const jumpToArchivedPost = event => {
     const link = event.target instanceof Element ? event.target.closest('a[href^="#tweet-"]') : null;
     if (!link || !event.currentTarget.contains(link)) return;
@@ -1497,8 +1508,7 @@ export default function TweetPreview({ archiveId, entryUid, artifacts, entityKin
   };
 
   if (entityKind === 'tweet_trace') {
-    const requestedId = statusIdFromUrl(originalUrl);
-    const { trees, rows, byId, mainIds, extraIds } = buildTweetForest(tweets, requestedId);
+    const { trees, rows, byId, mainIds, extraIds } = traceData;
     const authorCount = new Set(
       rows
         .map(({ tweet }) => tweet.author?.id)
@@ -1529,8 +1539,7 @@ export default function TweetPreview({ archiveId, entryUid, artifacts, entityKin
   }
 
   if (entityKind === 'tweet_thread') {
-    const requestedId = statusIdFromUrl(originalUrl);
-    const { tree, rows, byId, mainIds, extra, extraIds } = buildTweetThread(tweets, requestedId);
+    const { tree, rows, byId, mainIds, extra, extraIds } = threadData;
     return (
       <div className="tw-conversation" onClickCapture={jumpToArchivedPost}>
         <div className="tw-conversation__intro">Conversation · {rows.length} {rows.length === 1 ? 'post' : 'posts'}</div>

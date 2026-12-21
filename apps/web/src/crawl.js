@@ -203,17 +203,33 @@ export function nextPollDelay(delay, baseMs) {
 // Runs `tick` after `baseMs`, then again after each settled run (never two at
 // once). `tick` resolves to false to stop, to a number to change the base
 // delay, or to anything else to keep it. onError(err, { fatal, delay }) reports
-// each failure; onRecover() the first success after one.
-export function createPoller({ tick, baseMs, onError = () => {}, onRecover = () => {}, immediate = false, timers = globalThis }) {
+// each failure; onRecover() the first success after one. Hidden tabs pause
+// without ticking and resume immediately when visible.
+export function createPoller({
+  tick, baseMs, onError = () => {}, onRecover = () => {}, immediate = false,
+  timers = globalThis, visibility = globalThis.document,
+}) {
   let timer = null
   let stopped = false
   let failing = false
+  let running = false
   let base = baseMs
   let delay = baseMs
 
+  const hidden = () => !!visibility?.hidden
+  const clear = () => {
+    if (timer != null) timers.clearTimeout(timer)
+    timer = null
+  }
+  const schedule = (ms) => {
+    if (stopped || hidden()) return
+    timer = timers.setTimeout(run, ms)
+  }
+
   async function run() {
     timer = null
-    if (stopped) return
+    if (stopped || hidden()) return
+    running = true
     try {
       const next = await tick()
       if (stopped) return
@@ -237,21 +253,28 @@ export function createPoller({ tick, baseMs, onError = () => {}, onRecover = () 
       delay = nextPollDelay(failing ? delay : base, base)
       failing = true
       onError(err, { fatal: false, delay })
+    } finally {
+      running = false
     }
-    if (!stopped) timer = timers.setTimeout(run, delay)
+    if (!stopped) schedule(delay)
   }
 
-  timer = timers.setTimeout(run, immediate ? 0 : baseMs)
+  const onVisibilityChange = () => {
+    if (hidden()) clear()
+    else if (!stopped && !running && timer == null) schedule(0)
+  }
+  visibility?.addEventListener?.('visibilitychange', onVisibilityChange)
+  schedule(immediate ? 0 : baseMs)
   return {
     stop() {
       stopped = true
-      if (timer != null) timers.clearTimeout(timer)
-      timer = null
+      clear()
+      visibility?.removeEventListener?.('visibilitychange', onVisibilityChange)
     },
     // Run now instead of after the pending delay; a run in flight is left alone.
     poke() {
-      if (stopped || timer == null) return
-      timers.clearTimeout(timer)
+      if (stopped || hidden() || running) return
+      clear()
       timer = timers.setTimeout(run, 0)
     },
     get stopped() { return stopped },

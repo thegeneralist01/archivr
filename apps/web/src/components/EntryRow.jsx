@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { memo, useState, useRef, useEffect } from 'react';
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg } from '../utils';
 import { fetchEntryChildren, reorderEntryChildren } from '../api';
 import { Highlight } from './Highlight';
@@ -27,7 +27,7 @@ function TitleLine({ wrap, children }) {
   return wrap ? <div className="entry-title-line">{children}</div> : children;
 }
 
-function ChildRow({
+const ChildRow = memo(function ChildRow({
   entry, index, onRowClick, onRowContextMenu, selectedUids,
   isFirst, isLast, reorderDisabled, onMove, canReorder,
   isDragging, dropEdge, onHandleDragStart, onHandleDragEnd, onRowDragOver, onRowDrop,
@@ -111,9 +111,23 @@ function ChildRow({
       <div className="url-cell col-url">{valueText(entry.original_url)}</div>
     </div>
   );
+});
+
+function entryRowPropsEqual(prev, next) {
+  if (prev.entry !== next.entry || prev.rowIndex !== next.rowIndex) return false;
+  if (prev.archiveId !== next.archiveId || prev.isSelected !== next.isSelected || prev.isMultiSelected !== next.isMultiSelected) return false;
+  if (prev.isPublicSession !== next.isPublicSession || prev.canReorder !== next.canReorder) return false;
+  if (prev.onRowClick !== next.onRowClick || prev.onRowContextMenu !== next.onRowContextMenu || prev.onReorderError !== next.onReorderError) return false;
+  // Only rows with expandable children read the bulk selection/rename/delete maps.
+  if (prev.entry.child_count > 0 && !prev.isPublicSession) {
+    return prev.selectedUids === next.selectedUids
+      && prev.deletedUids === next.deletedUids
+      && prev.renamedTitles === next.renamedTitles;
+  }
+  return true;
 }
 
-export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMultiSelected, onRowClick, onRowContextMenu, selectedUids, deletedUids, renamedTitles, isPublicSession, canReorder = false, onReorderError }) {
+export default memo(function EntryRow({ entry, archiveId, rowIndex, isSelected, isMultiSelected, onRowClick, onRowContextMenu, selectedUids, deletedUids, renamedTitles, isPublicSession, canReorder = false, onReorderError }) {
   const [favFailed, setFavFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [children, setChildren] = useState(null);
@@ -137,6 +151,8 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
       width="16"
       height="16"
       alt=""
+      loading="lazy"
+      decoding="async"
       onError={() => setFavFailed(true)}
       style={{ objectFit: 'contain' }}
     />
@@ -345,4 +361,4 @@ export default function EntryRow({ entry, archiveId, rowIndex, isSelected, isMul
       )}
     </div>
   );
-}
+}, entryRowPropsEqual);
