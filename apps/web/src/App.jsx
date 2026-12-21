@@ -34,7 +34,7 @@ export const AuthContext = createContext(null);
 
 const CrawlMonitor = lazy(() => import('./components/crawl/CrawlMonitor.jsx'))
 const VIEWS = ['archive','tags','collections','runs','admin','settings']
-const SETTINGS_TABS = ['profile','tokens','sessions','instance','cookies','extensions','storage']
+const SETTINGS_TABS = ['profile','tokens','sessions','instance','cookies','extensions','storage','transfer']
 
 // Detect /preview/:archiveId/:entryUid at load time (static — no navigation)
 const PREVIEW_ROUTE = (() => {
@@ -385,6 +385,14 @@ export default function App() {
       setSearchBusy(false)
     }
   }, [])
+
+  const refreshAfterStoreImport = useCallback(() => {
+    if (!archiveId) return
+    loadEntries(archiveId, searchQuery, tagFilter, selectedCollectionUid)
+    fetchRuns(archiveId).then(setRuns).catch(() => {})
+    fetchTags(archiveId).then(setTagNodes).catch(() => {})
+    listCollections(archiveId).then(setCollections).catch(() => {})
+  }, [archiveId, searchQuery, tagFilter, selectedCollectionUid, loadEntries])
 
   // Load archives once authenticated. Public-session auth also pre-sets archiveId in the auth
   // useEffect; this effect handles the normal authenticated path and page refreshes.
@@ -1522,7 +1530,7 @@ export default function App() {
               <CollectionsView archiveId={archiveId} />
             )}
             {view === 'settings' && (
-              <SettingsView tab={settingsTab} onTabChange={setSettingsTab} archiveId={archiveId} />
+              <SettingsView tab={settingsTab} onTabChange={setSettingsTab} archiveId={archiveId} onStoreImported={refreshAfterStoreImport} />
             )}
           </div>
           <ContextRail

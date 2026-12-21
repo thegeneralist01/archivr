@@ -1120,6 +1120,67 @@ export async function downloadEntryExport(archiveId, { entryUids, format, layout
 }
 
 
+
+// ── Store transfer ────────────────────────────────────────────────────────────
+
+function parseApiError(text, fallback) {
+  let message = (text || '').trim()
+  try { message = JSON.parse(text).error || message } catch { /* non-JSON body */ }
+  return message || fallback
+}
+
+export function storeExportUrl(archiveId) {
+  return `/api/archives/${encodeURIComponent(archiveId)}/store/export`
+}
+
+// Uploads a bundle with progress. Returns { promise, abort } like uploadFile.
+export function uploadStoreImport(archiveId, file, options, onProgress) {
+  let xhr
+  const promise = new Promise((resolve, reject) => {
+    const formData = new FormData()
+    formData.append('options', JSON.stringify(options || {}))
+    formData.append('file', file)
+    xhr = new XMLHttpRequest()
+    xhr.open('POST', `/api/archives/${encodeURIComponent(archiveId)}/store/import`)
+    xhr.upload.addEventListener('progress', e => {
+      if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100))
+    })
+    xhr.addEventListener('load', () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText)) }
+        catch { reject(new Error('Invalid server response')) }
+      } else {
+        reject(new Error(parseApiError(xhr.responseText, `Import failed (${xhr.status})`)))
+      }
+    })
+    xhr.addEventListener('error', () => reject(new Error('Network error during upload')))
+    xhr.addEventListener('abort', () => reject(new Error('Upload cancelled')))
+    xhr.send(formData)
+  })
+  return { promise, abort: () => xhr?.abort() }
+}
+
+export async function importStoreRemote(archiveId, payload) {
+  const res = await fetch(`/api/archives/${encodeURIComponent(archiveId)}/store/import/remote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    throw new Error(parseApiError(await res.text(), `Import failed (${res.status})`))
+  }
+  return res.json()
+}
+
+export async function getStoreImportJob(archiveId, jobUid) {
+  return getJson(`/api/archives/${encodeURIComponent(archiveId)}/store/import_jobs/${encodeURIComponent(jobUid)}`)
+}
+
+export async function listStoreImportJobs(archiveId, limit = 20) {
+  return getJson(`/api/archives/${encodeURIComponent(archiveId)}/store/import_jobs?limit=${limit}`)
+}
+
+
 // ── 401 interceptor ───────────────────────────────────────────────────────────
 const _origFetch = window.fetch;
 window.fetch = async (...args) => {

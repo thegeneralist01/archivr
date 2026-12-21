@@ -75,8 +75,8 @@ If Claude Desktop cannot find `bun` on its PATH, use the absolute path to the bu
 | `ARCHIVR_MCP_MAX_OUTPUT_CHARS` | `40000` | Cap on the text returned from one tool call. Longer output is truncated |
 | `ARCHIVR_MCP_TIMEOUT_MS` | `30000` | Per-request HTTP timeout to the Archivr server |
 | `ARCHIVR_MCP_UPLOAD_ROOTS` | none | Path-delimiter-separated directories that `capture_file` may read. `~` is expanded. Empty disables uploads |
-| `ARCHIVR_MCP_MAX_UPLOAD_BYTES` | `2147483648` (2 GiB) | Largest file `capture_file` will upload, in bytes. Positive integer. Archivr itself accepts up to 10 GiB per upload |
-| `ARCHIVR_MCP_DOWNLOAD_DIR` | `$TMPDIR/archivr-mcp-downloads` | Directory `download_artifact` and `export_entries` write into |
+| `ARCHIVR_MCP_MAX_UPLOAD_BYTES` | `2147483648` (2 GiB) | Largest file `capture_file` or `import_store` will upload, in bytes. Positive integer. Archivr itself accepts larger store uploads |
+| `ARCHIVR_MCP_DOWNLOAD_DIR` | `$TMPDIR/archivr-mcp-downloads` | Directory `download_artifact`, `export_entries` and `export_store` write into |
 | `ARCHIVR_MCP_LOG` | `warn` | `off`, `error`, `warn`, `info` or `debug`. Stderr only |
 
 ## Toolsets and roles
@@ -94,7 +94,7 @@ Two further restrictions apply:
 
 ## Tool catalogue
 
-There are 80 tools in total. 74 are registered by default and the 6 `credentials` tools are opt-in.
+There are 84 tools in total. 77 are registered by default and the 7 `credentials` tools are opt-in.
 
 Columns: **Role** is the minimum role for the tool to be shown. The server still enforces it. **Class** is `read`, `write` or `destructive`. `open-world` means the tool makes outbound requests to arbitrary URLs or to a configured LLM provider. Destructive tools require a literal `confirm: true` argument and refuse the call without it.
 
@@ -176,7 +176,7 @@ The optional `note` field records the **purpose** of a capture — why something
 | `revoke_session` | user | destructive | Sign out one of your browser sessions by `session_handle`. |
 | `revoke_other_sessions` | user | destructive | Sign out all of your browser sessions except the current one. |
 
-### Admin (18 tools, default on)
+### Admin (21 tools, default on)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
@@ -198,8 +198,11 @@ The optional `note` field records the **purpose** of a capture — why something
 | `blob_cleanup_run` | admin | destructive | Remove local orphans and queue remote deletions; accepts the scan's grace/remote options (run the scan first). |
 | `storage_status` | admin | read | Summarize storage policy, encryption/key availability, disk usage, backend health, sync/delete backlog and last backup/scrub. |
 | `storage_run` | admin | destructive | Queue `sync`, `backup`, `scrub` or `reconcile`; requires `confirm: true` and returns a numeric storage `job_id`. |
+| `export_store` | admin | write | Stream the whole archive as an archivr-store ZIP into the local download directory. |
+| `import_store` | admin | write | Upload and import an archivr-store ZIP from an allowed upload root; options control dates, collections, tags, visibility and entry IDs. |
+| `store_import_status` | admin | read | Read or wait on a store import job; returns status, stage, error and report. |
 
-### Credentials (6 tools, opt-in: add `credentials` to `ARCHIVR_MCP_TOOLSETS`)
+### Credentials (7 tools, opt-in: add `credentials` to `ARCHIVR_MCP_TOOLSETS`)
 
 | Tool | Role | Class | Description |
 | --- | --- | --- | --- |
@@ -209,6 +212,16 @@ The optional `note` field records the **purpose** of a capture — why something
 | `reset_user_password` | admin | write | Set another user's password; signs them out everywhere, optionally revoking their tokens. |
 | `create_cookie_rule` | admin | write | Add a download cookie rule; cookie values are stored server-side and never echoed back. |
 | `update_cookie_rule` | admin | write | Change a cookie rule; passing `cookies` replaces the whole cookie set. |
+| `import_store_remote` | admin | write, open-world | Pull an archivr-store bundle from another Archivr instance and import it; the source API token is used once and never stored. |
+
+### Store transfer
+
+`export_store`, `import_store` and `store_import_status` are admin tools; `import_store_remote` is opt-in under
+`credentials` because it takes a source API token. See [Moving an archive between instances](../../docs/guide/transfer.md).
+`export_store` streams the bundle into `ARCHIVR_MCP_DOWNLOAD_DIR`; `import_store` streams a bundle from
+`ARCHIVR_MCP_UPLOAD_ROOTS` and is capped by `ARCHIVR_MCP_MAX_UPLOAD_BYTES`. Import tools return a store import
+`job_uid` (not a capture job): pass `wait: true` or poll with `store_import_status`. The source token for
+`import_store_remote` is held in memory by the destination server and never stored in the job record.
 
 ### Remote storage
 
@@ -286,7 +299,7 @@ A staged upload is deleted if the capture fails.
 - **Redaction.** The token, including escaped variants, is removed from every returned string and log line. `Bearer` values are replaced, and sensitive keys in JSON output are scrubbed.
 - **Logging.** Log lines are fixed messages written to stderr. Stdout is never used for logs.
 - **Destructive operations.** The 15 destructive tools require `confirm: true`.
-- **Secrets in model context.** The `credentials` toolset is off by default for this reason. `create_api_token` returns the raw token once, and that value enters the model's context and transcript. `change_password`, `create_user`, `reset_user_password`, `create_cookie_rule` and `update_cookie_rule` also pass passwords or cookie values through the model's context. Cookie values are never echoed back by the server.
+- **Secrets in model context.** The `credentials` toolset is off by default for this reason. `create_api_token` returns the raw token once, and that value enters the model's context and transcript. `change_password`, `create_user`, `reset_user_password`, `create_cookie_rule`, `update_cookie_rule` and `import_store_remote` also pass passwords, cookie values or a source API token through the model's context. Cookie values and source tokens are never echoed back by the server.
 - **Untrusted archived content.** Archived pages, posts and text can contain instructions aimed at the model. Archived content is prefixed with an untrusted-content notice.
 - **Output limits.** List tools return 25 rows by default and at most 100. Text output is capped at `ARCHIVR_MCP_MAX_OUTPUT_CHARS`.
 

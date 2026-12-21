@@ -85,6 +85,18 @@ Errors carry `{"error", "code"}`; 409 codes `stale_policy_version`, `stale_class
 `ArchivrApiError` and appends it to error text. `nodes/:id` and `session` have no MCP tool: node sources and context
 snippets stay in the web UI, and a browser session cannot come from an agent.
 
+## Store transfer (design 2026-12-21)
+
+Whole-store export/import endpoints follow [store transfer](../../../docs/design/2026-12-21-store-transfer.md).
+All are ADMIN on the destination (and source for export). `GET /api/archives/:id/store/export` streams an
+`archivr-store` ZIP (`application/zip`); `POST /api/archives/:id/store/import` is multipart with `options` JSON and
+`file` ZIP; `POST /api/archives/:id/store/import/remote` takes `{source_url, source_archive_id, source_token?,
+options}` and pulls from another instance; `GET /api/archives/:id/store/import_jobs[/{job_uid}]` returns
+`{job_uid, kind, status, stage, error, report, created_at, updated_at, finished_at}`. Imports return `202
+{job_uid}` (a store import job, not a capture job). The MCP exposes `export_store`, `import_store` and
+`store_import_status` in the admin toolset; `import_store_remote` is in the opt-in `credentials` toolset because it
+takes a source API token.
+
 ## Entry exports (Archivr PR #42)
 
 `GET /api/archives/:id/export` accepts comma-separated `entries` (1–100 entry UIDs), `format=html|markdown`, `layout=together|separate` (default `together`), and `credit=true|false` (default `true`). It requires an authenticated user and works with a read-scope token. The response is always `application/zip`, including a single Markdown entry: the ZIP holds the document and accompanying assets. The MCP tool calls the `together` layout `combined` and saves the response locally, so its MCP annotation is `write` even though its HTTP request is GET.

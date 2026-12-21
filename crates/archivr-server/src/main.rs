@@ -15,6 +15,7 @@ mod storage_hub;
 mod storage_routes;
 #[cfg(test)]
 mod storage_serve_tests;
+mod store_transfer;
 #[cfg(test)]
 mod test_support;
 mod token_scope;
@@ -205,6 +206,17 @@ async fn main() -> Result<()> {
                 ),
                 Err(e) => eprintln!(
                     "warn: stalled transcription cleanup failed for '{}': {e:#}",
+                    archive.id
+                ),
+                _ => {}
+            }
+            match archivr_core::database::store_transfer::fail_stalled_jobs(&conn) {
+                Ok(n) if n > 0 => eprintln!(
+                    "info: marked {n} stalled store transfer job(s) as failed in '{}'",
+                    archive.id
+                ),
+                Err(e) => eprintln!(
+                    "warn: stalled store transfer cleanup failed for '{}': {e:#}",
                     archive.id
                 ),
                 _ => {}

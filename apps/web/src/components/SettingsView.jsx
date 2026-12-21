@@ -2,6 +2,7 @@ import { useState, useEffect, useContext, useCallback, useRef } from 'react'
 import { AuthContext } from '../App.jsx'
 import AutoThreadTitleSettings from './AutoThreadTitleSettings.jsx'
 import StorageSettings from './StorageSettings.jsx'
+import StoreTransferSettings from './StoreTransferSettings.jsx'
 import CrawlClassifierSettings, {
   buildCrawlSettingsPayload,
   crawlSettingsFromResponse,
@@ -22,13 +23,13 @@ import { normalizeCookiesInput, pasteCookies } from '../cookieImport.js'
 const ROLE_ADMIN = 4
 const ROLE_OWNER = 8
 
-export default function SettingsView({ tab, onTabChange, archiveId }) {
+export default function SettingsView({ tab, onTabChange, archiveId, onStoreImported }) {
   const { currentUser, setCurrentUser } = useContext(AuthContext) ?? {}
   const isAdmin = currentUser && ((currentUser.role_bits & ROLE_ADMIN) !== 0)
   const isOwner = !!currentUser && (currentUser.role_bits & ROLE_OWNER) !== 0
 
-  const tabs = ['profile', 'tokens', 'sessions', ...(isAdmin ? ['instance', 'cookies', 'extensions', 'storage'] : [])]
-  const tabLabels = { profile: 'Profile', tokens: 'API Tokens', sessions: 'Sessions', instance: 'Instance', cookies: 'Cookies', extensions: 'Extensions', storage: 'Storage' }
+  const tabs = ['profile', 'tokens', 'sessions', ...(isAdmin ? ['instance', 'cookies', 'extensions', 'storage', 'transfer'] : [])]
+  const tabLabels = { profile: 'Profile', tokens: 'API Tokens', sessions: 'Sessions', instance: 'Instance', cookies: 'Cookies', extensions: 'Extensions', storage: 'Storage', transfer: 'Transfer' }
 
   return (
     <section className="admin-view">
@@ -56,6 +57,9 @@ export default function SettingsView({ tab, onTabChange, archiveId }) {
       {tab === 'cookies' && isAdmin && <CookiesTab />}
       {tab === 'extensions' && isAdmin && <ExtensionsTab />}
       {tab === 'storage' && isAdmin && <StorageSettings archiveId={archiveId} isOwner={isOwner} />}
+      {tab === 'transfer' && isAdmin && (
+        <StoreTransferSettings archiveId={archiveId} onImported={onStoreImported} />
+      )}
     </section>
   )
 }

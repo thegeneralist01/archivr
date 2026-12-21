@@ -483,6 +483,7 @@ pub fn app_with_state(state: AppState) -> Router {
         .merge(crate::exports::routes())
         .merge(crate::effective_config::routes())
         .merge(crate::storage_routes::routes())
+        .merge(crate::store_transfer::routes())
         .fallback_service(
             ServeDir::new(&static_dir)
                 .not_found_service(ServeFile::new(static_dir.join("index.html"))),

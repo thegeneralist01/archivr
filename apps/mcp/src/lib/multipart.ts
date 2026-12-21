@@ -33,6 +33,8 @@ export interface MultipartFileOptions {
   fileName?: string;
   /** Part Content-Type (default `application/octet-stream`). */
   contentType?: string;
+  /** Extra plain-text form fields sent before the file part. */
+  fields?: Record<string, string>;
   /** Test hook. Must not occur in the file. Default: random. */
   boundary?: string;
   /** Read granularity (default 1 MiB). */
@@ -107,8 +109,17 @@ export async function openMultipartFile(options: MultipartFileOptions): Promise<
     throw error;
   }
 
+  const fieldsHead = Object.entries(options.fields ?? {})
+    .map(
+      ([name, value]) =>
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${escapeDispositionValue(name)}"\r\n\r\n` +
+        `${value}\r\n`,
+    )
+    .join("");
   const head = encoder.encode(
-    `--${boundary}\r\n` +
+    fieldsHead +
+      `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="${fieldName}"; filename="${wireFileName(options.fileName ?? path)}"\r\n` +
       `Content-Type: ${partType}\r\n\r\n`,
   );

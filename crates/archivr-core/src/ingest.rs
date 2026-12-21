@@ -57,6 +57,28 @@ fn ingest_file_inner(
     publish_ingest_file(conn, store_path, prepared)
 }
 
+/// Ingests a staged file whose digest is already known, rejecting a mismatch
+/// before anything is moved into the store. `extension` overrides the source
+/// file name's suffix so store-transfer imports keep their manifest metadata.
+pub fn ingest_file_verified(
+    conn: &Connection,
+    store_path: &Path,
+    source: &Path,
+    extension: Option<&str>,
+    mime: Option<&str>,
+    expected_sha256: &str,
+) -> Result<IngestedBlob> {
+    if let Some(ext) = extension
+        && (ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()))
+    {
+        bail!("invalid blob extension");
+    }
+    check_connection_free_space(conn, store_path)?;
+    let prepared =
+        prepare_ingest_file_with(store_path, source, mime, extension, Some(expected_sha256))?;
+    publish_ingest_file(conn, store_path, prepared)
+}
+
 struct PreparedIngest {
     blob: BlobRecord,
     staged: tempfile::TempPath,
@@ -67,12 +89,29 @@ fn prepare_ingest_file(
     source: &Path,
     mime: Option<&str>,
 ) -> Result<PreparedIngest> {
+    prepare_ingest_file_with(store_path, source, mime, None, None)
+}
+
+fn prepare_ingest_file_with(
+    store_path: &Path,
+    source: &Path,
+    mime: Option<&str>,
+    extension: Option<&str>,
+    expected_sha256: Option<&str>,
+) -> Result<PreparedIngest> {
     let sha256 = hash::hash_file(source)?;
+    if let Some(expected) = expected_sha256
+        && sha256 != expected
+    {
+        bail!("blob digest mismatch: expected {expected}, got {sha256}");
+    }
     let byte_size =
         i64::try_from(fs::metadata(source)?.len()).context("blob exceeds SQLite size limit")?;
-    let extension = source
-        .extension()
-        .map(|ext| ext.to_string_lossy().into_owned());
+    let extension = extension.map(str::to_string).or_else(|| {
+        source
+            .extension()
+            .map(|ext| ext.to_string_lossy().into_owned())
+    });
     let suffix = extension
         .as_ref()
         .map_or_else(String::new, |ext| format!(".{ext}"));

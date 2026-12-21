@@ -159,6 +159,8 @@ CI runs `cargo fmt --check`, clippy with `-D warnings` and `cargo test --workspa
 - `crates/archivr-core/src/downloader/deno_install.rs` — Deno release lookup, per-platform asset, staged + `--version`-verified atomic install into `<state_dir>/deno/deno`.
 - `.github/workflows/update-ytdlp.yml` — weekly (`0 6 * * 1`) + manual auto-bump of the `flake.nix` yt-dlp pin.
 - `crates/archivr-core/src/database.rs` — single source of truth for all SQLite schema and queries (both archive and auth DBs).
+- `crates/archivr-core/src/store_transfer/` — whole-store `archivr-store` ZIP export/import, import policies (dates, collections, tags, visibility, entry IDs), and the shared bundle model. Import jobs and import-only SQL helpers live in `database/store_transfer.rs`.
+- `crates/archivr-server/src/store_transfer.rs` — admin-only store export download, multipart import, direct remote pull, and import job status/list routes. Jobs are durable in `store_transfer_jobs` and recovered as failed at startup.
 
 ## Runtime and tooling
 

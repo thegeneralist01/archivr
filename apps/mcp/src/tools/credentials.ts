@@ -5,6 +5,7 @@ import { CookieRuleSchema, PasswordResetResultSchema, TokenCreatedSchema, UserCr
 import { jsonResult } from "../lib/output";
 import { redactString } from "../lib/redact";
 import { describeCookieRule } from "./admin-settings";
+import { importStoreRemote } from "./transfer";
 import { defineTool, WRITE, type ToolModule } from "./registry";
 
 const password = (describe: string) => z.string().min(8).max(1024).describe(describe);
@@ -207,4 +208,5 @@ export const credentialsTools: ToolModule = () => [
   resetUserPassword,
   createCookieRule,
   updateCookieRule,
+  importStoreRemote,
 ];

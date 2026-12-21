@@ -21,10 +21,11 @@ const ADMIN_ONLY_TOOLS = [
   "create_user", "delete_cookie_rule", "delete_user", "remove_role", "rename_role", "reset_user_password",
   "revoke_user_sessions", "revoke_user_token", "server_info", "set_user_status", "update_cookie_rule",
   "update_instance_settings", "update_ytdlp", "storage_status", "storage_run",
+  "export_store", "import_store", "import_store_remote", "store_import_status",
 ];
 const OWNER_ONLY_TOOLS = ["delete_role"];
 const CREDENTIAL_TOOLS = [
-  "change_password", "create_api_token", "create_cookie_rule", "create_user", "reset_user_password", "update_cookie_rule",
+  "change_password", "create_api_token", "create_cookie_rule", "create_user", "import_store_remote", "reset_user_password", "update_cookie_rule",
 ];
 const ALL_TOOLSETS = "core,capture,organize,account,admin,credentials";
 
