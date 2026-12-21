@@ -24,6 +24,9 @@ archive_path = "/srv/archivr/work/.archivr"
 
 See [the annotated config](../../deploy/docker/config.example.toml) for a complete example.
 
+Keep the default loopback bind behind a TLS reverse proxy for remote access; see
+[Deployment](deployment.md#reverse-proxy-tls-and-http2http3) for HTTP/2/HTTP/3, buffering and client-IP behavior.
+
 Per-archive storage policy, backends, encryption and backup settings live in `.archivr/storage.toml`, not this
 server registry. See [Storage and recovery](storage.md), including the `ARCHIVR_STORAGE_*` environment variables
 and secret references.

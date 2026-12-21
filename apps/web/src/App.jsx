@@ -213,6 +213,13 @@ export default function App() {
   const [selectedCollectionUid, setSelectedCollectionUid] = useState(() => parseLocation().collection)
   const [collections, setCollections] = useState([])
   const [entries, setEntries] = useState([])
+  const [visibleEntries, setVisibleEntries] = useState([])
+  const visibleEntriesRef = useRef([])
+  const entriesViewRef = useRef(null)
+  const handleVisibleEntriesChange = useCallback((items) => {
+    visibleEntriesRef.current = items
+    setVisibleEntries(items)
+  }, [])
   const initialEntriesRef = useRef(null)
   const entriesRequestRef = useRef(0)
   const [deletedUids, setDeletedUids] = useState(() => new Set())
@@ -332,19 +339,18 @@ export default function App() {
   const prevSelectedIndexRef = useRef(-1)
   useEffect(() => {
     if (view !== 'archive' || !archiveId || !selectedEntryUid) return
-    const nodes = [...document.querySelectorAll('#entries-body [data-entry-uid]')]
-    const index = nodes.findIndex(n => n.dataset.entryUid === selectedEntryUid)
+    const items = visibleEntriesRef.current
+    const index = items.findIndex(item => item.entry.entry_uid === selectedEntryUid)
     if (index === -1) return
     const prev = prevSelectedIndexRef.current
     prevSelectedIndexRef.current = index
     for (const offset of neighborOffsets(prev === -1 ? 1 : index - prev)) {
-      const node = nodes[index + offset]
-      if (!node) continue
-      const uid = node.dataset.entryUid
-      const entry = entries.find(e => e.entry_uid === uid) ?? entryCacheRef.current.get(uid)
-      prefetchEntry(archiveId, uid, { signedIn: !!currentUser, hasChildren: !!entry?.child_count })
+      const item = items[index + offset]
+      if (!item) continue
+      const uid = item.entry.entry_uid
+      prefetchEntry(archiveId, uid, { signedIn: !!currentUser, hasChildren: !!item.entry.child_count })
     }
-  }, [selectedEntryUid, entries, archiveId, view, !currentUser])
+  }, [selectedEntryUid, visibleEntries, archiveId, view, !currentUser])
 
   // Rows the pointer rests on or heads towards (EntriesView → pointerIntent.js).
   // The selected row is skipped: its data is already shown.
@@ -352,7 +358,9 @@ export default function App() {
   useEffect(() => { selectedEntryUidRef.current = selectedEntryUid }, [selectedEntryUid])
   const handleEntryIntent = useCallback((uid) => {
     if (!archiveId || uid === selectedEntryUidRef.current) return
-    const entry = entries.find(e => e.entry_uid === uid) ?? entryCacheRef.current.get(uid)
+    const entry = visibleEntriesRef.current.find(item => item.entry.entry_uid === uid)?.entry
+      ?? entryCacheRef.current.get(uid)
+      ?? entries.find(e => e.entry_uid === uid)
     prefetchEntry(archiveId, uid, { signedIn: !!currentUser, hasChildren: !!entry?.child_count })
   }, [archiveId, entries, !currentUser])
 
@@ -626,11 +634,13 @@ export default function App() {
 
     if (e.shiftKey && lastAnchorIndexRef.current !== null) {
       e.preventDefault()
-      // Use DOM order so child rows (not in the `entries` array) participate
-      // in range selection. Every rendered row has data-entry-uid.
-      const allNodes = [...document.querySelectorAll('#entries-body [data-entry-uid]')]
-      const anchorIdx = allNodes.findIndex(n => n.dataset.entryUid === lastAnchorIndexRef.current)
-      const clickIdx  = allNodes.findIndex(n => n.dataset.entryUid === entry.entry_uid)
+      // Use the flattened visible order so child rows (not in the root
+      // `entries` array) participate even when the list is virtualized.
+      const allUids = (visibleEntriesRef.current.length
+        ? visibleEntriesRef.current
+        : entries.map(entry => ({ entry }))).map(item => item.entry.entry_uid)
+      const anchorIdx = allUids.indexOf(lastAnchorIndexRef.current)
+      const clickIdx = allUids.indexOf(entry.entry_uid)
       if (anchorIdx === -1 || clickIdx === -1) {
         lastAnchorIndexRef.current = entry.entry_uid
         setSelectedUids(new Set([entry.entry_uid]))
@@ -639,7 +649,7 @@ export default function App() {
       }
       const lo = Math.min(anchorIdx, clickIdx)
       const hi = Math.max(anchorIdx, clickIdx)
-      const uids = new Set(allNodes.slice(lo, hi + 1).map(n => n.dataset.entryUid))
+      const uids = new Set(allUids.slice(lo, hi + 1))
       setSelectedUids(uids)
       if (uids.size === 1) selectEntry(entry)
     } else if (e.ctrlKey || e.metaKey) {
@@ -732,10 +742,15 @@ export default function App() {
 
   // Selected entries in list order, resolved to entry objects where known.
   function orderedSelectedEntries() {
-    return entryNodes()
-      .map(n => n.dataset.entryUid)
-      .filter(uid => selectedUids.has(uid))
-      .map(uid => entryCacheRef.current.get(uid) ?? entries.find(x => x.entry_uid === uid) ?? { entry_uid: uid })
+    const items = visibleEntriesRef.current.length
+      ? visibleEntriesRef.current
+      : entries.map(entry => ({ entry, parentUid: null }))
+    return items
+      .map(item => item.entry)
+      .filter(entry => selectedUids.has(entry.entry_uid))
+      .map(entry => entryCacheRef.current.get(entry.entry_uid)
+        ?? entries.find(x => x.entry_uid === entry.entry_uid)
+        ?? entry)
   }
 
   async function copyWithToast(text, headline, locator = text) {
@@ -916,10 +931,10 @@ export default function App() {
     }
   }, [selectedUids])
 
-  const selectedEntries = useMemo(
-    () => entries.filter(e => selectedUids.has(e.entry_uid)),
-    [entries, selectedUids]
-  )
+  const selectedEntries = useMemo(() => {
+    const list = visibleEntries.length ? visibleEntries.map(item => item.entry) : entries
+    return list.filter(entry => selectedUids.has(entry.entry_uid))
+  }, [visibleEntries, entries, selectedUids])
 
   // Restore selectedEntry object from selectedEntryUid when entries load.
   // Handles page refresh and back/forward navigation where only the UID is known.
@@ -1135,34 +1150,20 @@ export default function App() {
     }
   }
 
-  function entryNodes() {
-    return [...document.querySelectorAll('#entries-body [data-entry-uid]')]
-  }
-
-  // The row j/k moves from: the range cursor while it is selected, else the single selection.
-  function cursorNode(nodes) {
-    const cursor = cursorUidRef.current
-    const uid = cursor && selectedUids.has(cursor) ? cursor
-      : selectedUids.size === 1 ? [...selectedUids][0] : null
-    return uid ? nodes.find(n => n.dataset.entryUid === uid) ?? null : null
-  }
-
-  function revealRow(node) {
-    (node.querySelector(':scope > .entry-row-main') ?? node).scrollIntoView({ block: 'nearest' })
-  }
-
-  // Resolve the entry object: cache, then root entries, then the server.
+  // Resolve the entry object: visible flattened list, cache, then server.
   function showEntry(uid, tok) {
-    const cached = entryCacheRef.current.get(uid) ?? entries.find(x => x.entry_uid === uid) ?? null
+    const cached = visibleEntriesRef.current.find(item => item.entry.entry_uid === uid)?.entry
+      ?? entryCacheRef.current.get(uid)
+      ?? entries.find(x => x.entry_uid === uid)
+      ?? null
     if (cached) selectEntry(cached)
     else showUncachedEntry(uid, tok)
   }
 
-  function selectEntryNode(node) {
-    const uid = node.dataset.entryUid
+  function selectEntryUid(uid) {
     lastAnchorIndexRef.current = uid
     cursorUidRef.current = uid
-    revealRow(node)
+    entriesViewRef.current?.scrollToUid(uid)
     if (selectedUids.size === 1 && selectedUids.has(uid)) return
     const tok = ++jkSeqRef.current
     setSelectedUids(new Set([uid]))
@@ -1173,75 +1174,82 @@ export default function App() {
     const el = document.querySelector(`.context-rail [data-shortcut="${name}"]`)
     if (!el) return false
     el.click()
+    return true
   }
 
   // Returns false when the key did nothing, so its default action is kept.
   function runEntryShortcut(action, scope) {
-    const nodes = entryNodes()
-    const current = cursorNode(nodes)
-    const index = current ? nodes.indexOf(current) : -1
+    const items = visibleEntriesRef.current.length
+      ? visibleEntriesRef.current
+      : entries.map(entry => ({ entry, parentUid: null }))
+    const uids = items.map(item => item.entry.entry_uid)
+    const cursor = cursorUidRef.current
+    const currentUid = cursor && selectedUids.has(cursor) ? cursor
+      : selectedUids.size === 1 ? [...selectedUids][0] : null
+    const index = currentUid ? uids.indexOf(currentUid) : -1
+    const currentItem = index >= 0 ? items[index] : null
     switch (action) {
       case 'down':
       case 'up': {
-        const next = nodes[stepIndex(nodes.length, index, action === 'down' ? 1 : -1)]
-        if (!next) return false
-        if (next === current && selectedUids.size === 1) return
+        const nextUid = uids[stepIndex(uids.length, index, action === 'down' ? 1 : -1)]
+        if (!nextUid) return false
+        if (nextUid === currentUid && selectedUids.size === 1) return
         if (scope === 'preview') keepPreviewRef.current = true
-        selectEntryNode(next)
-        return
+        selectEntryUid(nextUid)
+        return true
       }
       case 'first':
       case 'last': {
-        const next = action === 'first' ? nodes[0] : nodes[nodes.length - 1]
-        if (!next) return false
-        selectEntryNode(next)
-        return
+        const nextUid = action === 'first' ? uids[0] : uids[uids.length - 1]
+        if (!nextUid) return false
+        selectEntryUid(nextUid)
+        return true
       }
       case 'extend:down':
       case 'extend:up': {
         const delta = action === 'extend:down' ? 1 : -1
-        if (!current) return runEntryShortcut(delta > 0 ? 'down' : 'up', scope)
-        const next = nodes[stepIndex(nodes.length, index, delta)]
-        let anchor = nodes.findIndex(n => n.dataset.entryUid === lastAnchorIndexRef.current)
+        if (!currentUid) return runEntryShortcut(delta > 0 ? 'down' : 'up', scope)
+        const nextUid = uids[stepIndex(uids.length, index, delta)]
+        if (!nextUid) return false
+        let anchor = uids.indexOf(lastAnchorIndexRef.current)
         if (anchor === -1) {
           anchor = index
-          lastAnchorIndexRef.current = current.dataset.entryUid
+          lastAnchorIndexRef.current = currentUid
         }
-        const to = nodes.indexOf(next)
-        cursorUidRef.current = next.dataset.entryUid
-        const uids = new Set(nodes.slice(Math.min(anchor, to), Math.max(anchor, to) + 1).map(n => n.dataset.entryUid))
+        const to = uids.indexOf(nextUid)
+        cursorUidRef.current = nextUid
+        const selected = new Set(uids.slice(Math.min(anchor, to), Math.max(anchor, to) + 1))
         const tok = ++jkSeqRef.current
-        setSelectedUids(uids)
-        if (uids.size === 1) showEntry(next.dataset.entryUid, tok)
-        revealRow(next)
-        return
+        setSelectedUids(selected)
+        if (selected.size === 1) showEntry(nextUid, tok)
+        entriesViewRef.current?.scrollToUid(nextUid)
+        return true
       }
       case 'expand':
       case 'collapse': {
-        if (!current) return false
-        if (current.classList.contains('child-entry-row')) {
+        if (!currentUid || !currentItem) return false
+        if (currentItem.parentUid) {
           // Children have no children of their own; h returns to the parent row.
-          const parent = current.parentElement?.closest('[data-entry-uid]')
-          if (action === 'expand' || !parent) return false
-          selectEntryNode(parent)
-          return
+          if (action === 'expand') return false
+          selectEntryUid(currentItem.parentUid)
+          return true
         }
-        const toggle = current.querySelector(':scope > .entry-row-main .entry-expand-btn')
-        if (!toggle) return false
-        const expanded = toggle.getAttribute('aria-expanded') === 'true'
+        const entry = currentItem.entry
+        if (!entry.child_count) return false
+        const expanded = entriesViewRef.current?.isExpanded(currentUid) ?? false
         if (action === 'collapse') {
           if (!expanded) return false
-          toggle.click()
-          return
+          entriesViewRef.current?.collapse(currentUid)
+          return true
         }
         if (!expanded) {
-          toggle.click()
-          return
+          entriesViewRef.current?.expand(currentUid)
+          return true
         }
-        const child = current.querySelector('.child-entry-row')
+        const child = items.slice(index + 1).find(item => item.parentUid === currentUid)
         if (!child) return false
-        selectEntryNode(child)
-        return
+        selectEntryUid(child.entry.entry_uid)
+        return true
       }
       case 'open':
       case 'original':
@@ -1251,7 +1259,7 @@ export default function App() {
         const input = document.querySelector('.context-rail [data-shortcut="tag"]')
         if (!input) return false
         input.focus()
-        return
+        return true
       }
     }
     return false
@@ -1378,8 +1386,8 @@ export default function App() {
         if (inSearch) e.preventDefault() // keep the query; type=search clears it on Esc
         e.target.blur()
         if (inSearch && e.key === 'Enter' && selectedUids.size === 0) {
-          const first = entryNodes()[0]
-          if (first) selectEntryNode(first)
+          const first = visibleEntriesRef.current[0]?.entry.entry_uid
+          if (first) selectEntryUid(first)
         }
       }
       return
@@ -1489,6 +1497,7 @@ export default function App() {
             )}
             {view === 'archive' && (
             <EntriesView
+                ref={entriesViewRef}
                 entries={entries}
                 selectedUids={selectedUids}
                 onRowClick={handleRowClick}
@@ -1504,6 +1513,8 @@ export default function App() {
                 onChildReorderError={handleChildReorderError}
                 onEntryIntent={handleEntryIntent}
                 onRowContextMenu={handleRowContextMenu}
+                onVisibleEntriesChange={handleVisibleEntriesChange}
+                compact={compact}
               />
             )}
             {view === 'archive' && entryMenu && (

@@ -20,7 +20,7 @@ function truncateLocator(locator) {
   return locator.length > 80 ? `${locator.slice(0, 79)}…` : locator;
 }
 
-export default function SkeletonEntryRow({ locator = '', crawl = null, reconnecting = false, onStop, onView }) {
+export default function SkeletonEntryRow({ locator = '', crawl = null, reconnecting = false, onStop, onView, style, rowRef }) {
   const locatorText = String(locator);
   const isCollection = isCollectionLocator(locatorText);
   // Crawls that review outside links can be opened in the crawl monitor.
@@ -29,7 +29,7 @@ export default function SkeletonEntryRow({ locator = '', crawl = null, reconnect
   const pending = reviewed && crawl.pending_review > 0 ? crawl.pending_review : 0;
 
   return (
-    <div className="in-progress-entry-row" role="status" aria-live="polite">
+    <div className="in-progress-entry-row" role="status" aria-live="polite" style={style} ref={rowRef}>
       <span className={`cap-spinner in-progress-entry-row__spinner${awaiting ? ' is-waiting' : ''}`} aria-hidden="true" />
       <span className="in-progress-entry-row__locator" title={locatorText}>
         {truncateLocator(locatorText)}

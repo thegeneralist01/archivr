@@ -9,6 +9,7 @@ mod effective_config;
 mod entry_access;
 mod exports;
 mod guards;
+mod http_cache;
 mod jobs;
 mod registry;
 mod routes;

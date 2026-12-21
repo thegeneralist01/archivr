@@ -243,3 +243,46 @@ describe('crawl review API', () => {
     expect(body.crawl_max_pages_per_external_host).toBeUndefined()
   })
 })
+
+describe('conditional GET caching', () => {
+  test('hot list reads revalidate with ETag and keep the cached body on 304', async () => {
+    api.clearEtagCache()
+    const seen = []
+    let first = true
+    globalThis.fetch = async (url, options = {}) => {
+      seen.push({ url, ifNoneMatch: options.headers?.['If-None-Match'] ?? null })
+      if (first) {
+        first = false
+        return new Response(JSON.stringify([{ entry_uid: 'e1' }]), {
+          status: 200,
+          headers: { ETag: '"v1"' },
+        })
+      }
+      return new Response(null, { status: 304 })
+    }
+    const a = await api.fetchEntries('personal')
+    const b = await api.fetchEntries('personal')
+    expect(b).toBe(a)
+    expect(seen).toEqual([
+      { url: '/api/archives/personal/entries', ifNoneMatch: null },
+      { url: '/api/archives/personal/entries', ifNoneMatch: '"v1"' },
+    ])
+  })
+
+  test('a changed ETag replaces the cached body and coalesces concurrent reads', async () => {
+    api.clearEtagCache()
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      await new Promise(resolve => setTimeout(resolve, 5))
+      return new Response(JSON.stringify([{ entry_uid: `e${calls}` }]), {
+        status: 200,
+        headers: { ETag: `"v${calls}"` },
+      })
+    }
+    const [a, b] = await Promise.all([api.fetchTags('personal'), api.fetchTags('personal')])
+    expect(calls).toBe(1)
+    expect(a).toBe(b)
+    expect(await api.fetchTags('personal')).toEqual([{ entry_uid: 'e2' }])
+  })
+})
