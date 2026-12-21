@@ -20,11 +20,14 @@ export async function fetchArchives() {
   return getJson("/api/archives");
 }
 
-export async function fetchEntries(archiveId, collectionUid = null) {
-  const url = collectionUid
-    ? `/api/archives/${archiveId}/entries?collection=${encodeURIComponent(collectionUid)}`
-    : `/api/archives/${archiveId}/entries`
-  return getJson(url)
+export async function fetchEntries(archiveId, collectionUid = null, { limit, offset } = {}) {
+  const params = new URLSearchParams();
+  if (collectionUid) params.set("collection", collectionUid);
+  if (limit != null) params.set("limit", String(limit));
+  if (offset != null) params.set("offset", String(offset));
+  const qs = params.toString();
+  const url = `/api/archives/${archiveId}/entries${qs ? `?${qs}` : ""}`;
+  return getJsonCached(url);
 }
 
 export async function searchEntries(archiveId, q, tag, collectionUid = null) {
@@ -38,7 +41,7 @@ export async function searchEntries(archiveId, q, tag, collectionUid = null) {
 export async function fetchEntryDetail(archiveId, entryUid, { force = false } = {}) {
   return cachedJson(
     queryKeys.entryDetail(archiveId, entryUid),
-    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}`),
+    () => getJsonCached(`/api/archives/${archiveId}/entries/${entryUid}`),
     { force },
   );
 }
@@ -167,7 +170,7 @@ export async function fetchArtifactText(src, { signal } = {}) {
 export async function fetchEntryChildren(archiveId, entryUid, { force = false } = {}) {
   return cachedJson(
     queryKeys.entryChildren(archiveId, entryUid),
-    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}/children`),
+    () => getJsonCached(`/api/archives/${archiveId}/entries/${entryUid}/children`),
     { force },
   );
 }
@@ -253,7 +256,7 @@ export async function generateThreadTitle(archiveId, entryUid, { provider }) {
 export async function fetchEntryTags(archiveId, entryUid, { force = false } = {}) {
   return cachedJson(
     queryKeys.entryTags(archiveId, entryUid),
-    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}/tags`),
+    () => getJsonCached(`/api/archives/${archiveId}/entries/${entryUid}/tags`),
     { force },
   );
 }
@@ -349,11 +352,11 @@ export async function updateEntryNote(archiveId, entryUid, note) {
 }
 
 export async function fetchRuns(archiveId) {
-  return getJson(`/api/archives/${archiveId}/runs`);
+  return getJsonCached(`/api/archives/${archiveId}/runs`);
 }
 
 export async function fetchTags(archiveId) {
-  return getJson(`/api/archives/${archiveId}/tags`);
+  return getJsonCached(`/api/archives/${archiveId}/tags`);
 }
 
 export async function submitCapture(archiveId, locator, quality = null, extensions = null) {
@@ -479,26 +482,54 @@ export async function listActiveCaptureJobs(archiveId) {
 // Crawl reads answer with revision ETags. A conditional GET that comes back 304
 // returns the cached body itself, so an unchanged view keeps its identity and
 // React skips the re-render.
-const ETAG_CACHE_MAX = 200;
+const ETAG_CACHE_MAX = 400;
 const etagCache = new Map(); // url → { etag, body }, oldest first
+const etagInFlight = new Map(); // url → Promise<body> for signal-free GETs
+
+export function clearEtagCache() {
+  etagCache.clear();
+  etagInFlight.clear();
+}
+
+export function invalidateEtagWhere(predicate) {
+  for (const url of [...etagCache.keys()]) {
+    if (predicate(url)) etagCache.delete(url);
+  }
+}
 
 export async function getJsonCached(url, { signal } = {}) {
-  const cached = etagCache.get(url);
-  const res = await fetch(url, { signal, headers: cached ? { 'If-None-Match': cached.etag } : undefined });
-  if (res.status === 304 && cached) {
+  if (!signal && etagInFlight.has(url)) return etagInFlight.get(url);
+  const run = (async () => {
+    const cached = etagCache.get(url);
+    const res = await fetch(url, {
+      signal,
+      headers: cached ? { 'If-None-Match': cached.etag } : undefined,
+    });
+    if (res.status === 304 && cached) {
+      etagCache.delete(url);
+      etagCache.set(url, cached);
+      return cached.body;
+    }
+    if (!res.ok) {
+      etagCache.delete(url);
+      throw await responseError(res);
+    }
+    const body = await res.json();
+    const etag = res.headers?.get?.('ETag');
     etagCache.delete(url);
-    etagCache.set(url, cached);
-    return cached.body;
+    if (etag) {
+      etagCache.set(url, { etag, body });
+      if (etagCache.size > ETAG_CACHE_MAX) etagCache.delete(etagCache.keys().next().value);
+    }
+    return body;
+  })();
+  if (!signal) {
+    etagInFlight.set(url, run);
+    run.finally(() => {
+      if (etagInFlight.get(url) === run) etagInFlight.delete(url);
+    }).catch(() => {});
   }
-  if (!res.ok) throw await responseError(res);
-  const body = await res.json();
-  const etag = res.headers?.get?.('ETag');
-  etagCache.delete(url);
-  if (etag) {
-    etagCache.set(url, { etag, body });
-    if (etagCache.size > ETAG_CACHE_MAX) etagCache.delete(etagCache.keys().next().value);
-  }
-  return body;
+  return run;
 }
 
 const crawlUrl = (archiveId, jobUid, path = '') =>
@@ -780,7 +811,7 @@ export async function createRole(slug, name) {
 export async function listCollections(archiveId, { force = false } = {}) {
   return cachedJson(
     queryKeys.archiveCollections(archiveId),
-    () => getJson(`/api/archives/${archiveId}/collections`),
+    () => getJsonCached(`/api/archives/${archiveId}/collections`),
     { force },
   );
 }
@@ -843,7 +874,7 @@ export async function updateEntryVisibility(archiveId, collUid, entryUid, visibi
 export async function listEntryCollections(archiveId, entryUid, { force = false } = {}) {
   return cachedJson(
     queryKeys.entryCollections(archiveId, entryUid),
-    () => getJson(`/api/archives/${archiveId}/entries/${entryUid}/collections`),
+    () => getJsonCached(`/api/archives/${archiveId}/entries/${entryUid}/collections`),
     { force },
   );
 }

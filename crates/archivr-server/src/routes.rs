@@ -497,6 +497,9 @@ pub fn app_with_state(state: AppState) -> Router {
         .merge(crate::storage_routes::routes())
         .merge(crate::store_transfer::routes())
         .fallback_service(static_files(static_dir))
+        .layer(axum::middleware::from_fn(
+            crate::http_cache::conditional_json_etag,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::token_scope::enforce_read_scope,
@@ -611,6 +614,8 @@ async fn list_archives(
 #[derive(Debug, serde::Deserialize, Default)]
 struct EntriesFilter {
     collection: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
 }
 
 async fn list_entries(
@@ -618,7 +623,11 @@ async fn list_entries(
     auth: AuthUser,
     Path(archive_id): Path<String>,
     Query(filter): Query<EntriesFilter>,
-) -> Result<Json<Vec<archive::EntrySummary>>, ApiError> {
+) -> Result<Response, ApiError> {
+    let limit = jobs::parse_int_param("limit", filter.limit.as_deref())?.map(|n| n.max(0) as usize);
+    let offset = jobs::parse_int_param("offset", filter.offset.as_deref())?
+        .unwrap_or(0)
+        .max(0) as usize;
     let mounted = mounted_archive(&state, &archive_id)?;
     state
         .databases
@@ -633,11 +642,24 @@ async fn list_entries(
             if coll.requires_auth {
                 auth.require_auth()?;
             }
-            Ok(Json(archive::list_entries_for_collection(
-                conn,
-                coll.id,
-                auth_to_caller_bits(&auth),
-            )?))
+            let all =
+                archive::list_entries_for_collection(conn, coll.id, auth_to_caller_bits(&auth))?;
+            let total = all.len();
+            let page: Vec<_> = if limit.is_some() || offset > 0 {
+                all.into_iter()
+                    .skip(offset)
+                    .take(limit.unwrap_or(usize::MAX))
+                    .collect()
+            } else {
+                all
+            };
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                "x-total-count",
+                axum::http::HeaderValue::from_str(&total.to_string())
+                    .expect("decimal total count is a valid header"),
+            );
+            Ok((headers, Json(page)).into_response())
         })
         .await
 }
@@ -9164,7 +9186,11 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert!(!response.headers().contains_key("content-encoding"));
-            assert!(!response.headers().contains_key("cache-control"));
+            // API JSON uses private revalidation, never the static immutable policy.
+            assert_eq!(
+                response.headers().get("cache-control").unwrap(),
+                "private, no-cache"
+            );
         }
     }
 
@@ -10039,6 +10065,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn list_entries_paginates_sets_total_and_honors_if_none_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, archive_path, auth_path) = make_test_registry(&dir);
+        for _ in 0..3 {
+            make_test_entry(&archive_path);
+        }
+        let session_cookie = make_test_session(&auth_path);
+        let router = app(registry, auth_path);
+
+        let full = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(full.headers()["x-total-count"], "3");
+        let etag = full.headers()[axum::http::header::ETAG]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let full_body = body_json(full).await;
+        assert_eq!(full_body.as_array().unwrap().len(), 3);
+
+        let not_modified = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries")
+                    .header("cookie", &session_cookie)
+                    .header(axum::http::header::IF_NONE_MATCH, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(not_modified.headers()[axum::http::header::ETAG], etag);
+
+        let page = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries?limit=2&offset=1")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()["x-total-count"], "3");
+        let page_body = body_json(page).await;
+        assert_eq!(page_body.as_array().unwrap().len(), 2);
+        assert_eq!(page_body[0], full_body[1]);
+        assert_eq!(page_body[1], full_body[2]);
+
+        let bad = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/archives/test/entries?limit=bad")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

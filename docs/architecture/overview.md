@@ -510,7 +510,9 @@ fetch is in flight (`has_pending_subtitle_fetches`). Every one of these calls is
 | Shared server test helpers | `crates/archivr-server/src/test_support.rs` |
 | Mounted archive config model | `crates/archivr-server/src/registry.rs` |
 | Frontend root state + routing | `apps/web/src/App.jsx` |
-| Frontend API client | `apps/web/src/api.js` |
+| Virtualized entry list | `apps/web/src/components/EntriesView.jsx` |
+| JSON GET ETags / conditional GETs | `crates/archivr-server/src/http_cache.rs` |
+| Frontend API client + ETag cache | `apps/web/src/api.js`, `apps/web/src/queryCache.js`, `apps/web/src/entryPrefetch.js` |
 | Frontend components | `apps/web/src/components/` |
 | Summary UI (provider selector, transcription engine, generate, polling, thread Generate title) | `apps/web/src/components/ContextRail.jsx` |
 | Text/Markdown entry preview | `apps/web/src/components/TextPreview.jsx` |
@@ -535,6 +537,8 @@ If a browser feature needs new data, the usual order is:
 ## Server Capabilities
 
 The server both reads and writes archive data. Capture jobs are asynchronous: `POST /api/archives/:id/captures` inserts a job row, spawns a blocking task, and returns immediately; the frontend polls until the job completes or fails. Heavy work stays synchronous inside `archivr-core`.
+
+**Read path performance.** Archive and auth databases use `PRAGMA user_version` migration gating and bounded server connection pools (`db_pool.rs`); migrations run once per database. JSON GET responses receive strong ETags from `http_cache.rs` (hashed representation, `Cache-Control: private, no-cache`, `Vary: Cookie, Authorization`, `If-None-Match` → 304). `GET /api/archives/:id/entries` accepts optional `limit` and `offset` query parameters and always reports `X-Total-Count`; without them it still returns the full array for older clients. The web UI revalidates hot GETs through `api.js`'s ETag cache, keeps small reads in `queryCache.js`, keeps prefetched rows hot, lazy-loads heavy views, and virtualizes `EntriesView` while driving keyboard navigation from the flattened visible order.
 
 **Auth model.** A separate `archivr-auth.sqlite` (path derived from the server config directory) holds users, sessions, and API tokens. Role bits are `u32` flags (`GUEST`, `USER`, `ADMIN`, `OWNER`) so a single bitmask value covers assignment, checks, and visibility. The middleware stack is `setup_guard` → `login_rate_limit` → `security_headers`; route families are classified `READ / ADMIN / WRITE / STATIC` in `routes.rs`. Configurable per-action permissions are `u32` role masks on the auth `instance_settings` singleton (currently `reorder_children_role_bits`). Handlers read them per request and allow when `caller_bits & mask != 0`, so changes take effect without re-login. Only the Owner may change them, and masks may contain only existing non-guest role bits (`database::grantable_role_bits`).
 

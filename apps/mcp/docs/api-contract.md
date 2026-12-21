@@ -14,6 +14,8 @@
 
 Errors `{"error": msg}`; 401 unauth, 403 role/ownership, 404 missing, 409 state conflict, 400 validation.
 
+**Conditional reads and entry pagination:** hot JSON `GET` responses carry a strong `ETag`, `Cache-Control: private, no-cache` and `Vary: Cookie, Authorization`; send `If-None-Match` to get `304 Not Modified` with no body. `GET /api/archives/:id/entries` accepts optional `limit` and `offset` query parameters and always returns `X-Total-Count`; without `limit`/`offset` it still returns the full JSON array for older clients. Pagination applies after visibility filtering.
+
 **Shared guards** (new `archivr-server/src/guards.rs`):
 - `ensure_can_manage`: OWNER bit required if target has OWNER **or ADMIN** (strict rule).
 - `ensure_not_self`.

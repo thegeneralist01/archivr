@@ -1,4 +1,4 @@
-import { memo, useState, useRef, useEffect } from 'react';
+import { memo, useState, useRef, useEffect, useMemo } from 'react';
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg } from '../utils';
 import { fetchEntryChildren, reorderEntryChildren } from '../api';
 import { Highlight } from './Highlight';
@@ -117,6 +117,7 @@ function entryRowPropsEqual(prev, next) {
   if (prev.entry !== next.entry || prev.rowIndex !== next.rowIndex) return false;
   if (prev.archiveId !== next.archiveId || prev.isSelected !== next.isSelected || prev.isMultiSelected !== next.isMultiSelected) return false;
   if (prev.isPublicSession !== next.isPublicSession || prev.canReorder !== next.canReorder) return false;
+  if (prev.expanded !== next.expanded || prev.style?.top !== next.style?.top) return false;
   if (prev.onRowClick !== next.onRowClick || prev.onRowContextMenu !== next.onRowContextMenu || prev.onReorderError !== next.onReorderError) return false;
   // Only rows with expandable children read the bulk selection/rename/delete maps.
   if (prev.entry.child_count > 0 && !prev.isPublicSession) {
@@ -127,9 +128,11 @@ function entryRowPropsEqual(prev, next) {
   return true;
 }
 
-export default memo(function EntryRow({ entry, archiveId, rowIndex, isSelected, isMultiSelected, onRowClick, onRowContextMenu, selectedUids, deletedUids, renamedTitles, isPublicSession, canReorder = false, onReorderError }) {
+export default memo(function EntryRow({ entry, archiveId, rowIndex, isSelected, isMultiSelected, onRowClick, onRowContextMenu, selectedUids, deletedUids, renamedTitles, isPublicSession, canReorder = false, onReorderError, style, rowRef, expanded: expandedProp, onExpandedChange, onChildrenChange }) {
   const [favFailed, setFavFailed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const expanded = expandedProp ?? internalExpanded;
+  const setExpanded = (next) => { setInternalExpanded(next); onExpandedChange?.(next); };
   const [children, setChildren] = useState(null);
   const [childrenLoading, setChildrenLoading] = useState(false);
   const [reorderSaving, setReorderSaving] = useState(false);
@@ -168,32 +171,36 @@ export default memo(function EntryRow({ entry, archiveId, rowIndex, isSelected, 
     onRowClick(entry, { ctrlKey: true, metaKey: false, shiftKey: false, preventDefault() {} });
   }
 
-  async function handleExpandClick(e) {
+  function handleExpandClick(e) {
     e.stopPropagation();
-    if (expanded) {
-      setExpanded(false);
-      return;
-    }
-    setExpanded(true);
-    if (children === null && !childrenLoading) {
-      setChildrenLoading(true);
-      try {
-        const result = await fetchEntryChildren(archiveId, entry.entry_uid);
-        setChildren(result);
-      } catch (_) {
-        setChildren([]);
-      } finally {
-        setChildrenLoading(false);
-      }
-    }
+    setExpanded(!expanded);
   }
+
+  // Load children whenever the row is expanded, including when the parent
+  // controls expansion (virtualized list / keyboard shortcuts).
+  useEffect(() => {
+    if (!expanded || children !== null) return;
+    let cancelled = false;
+    setChildrenLoading(true);
+    fetchEntryChildren(archiveId, entry.entry_uid)
+      .then(result => { if (!cancelled) setChildren(result); })
+      .catch(() => { if (!cancelled) setChildren([]); })
+      .finally(() => { if (!cancelled) setChildrenLoading(false); });
+    return () => { cancelled = true; };
+  }, [expanded, children, archiveId, entry.entry_uid]);
 
   // Deleted children are hidden locally and already gone server-side, so the
   // filtered list is exactly the set the server expects. Renames are applied on
   // top of the fetched list, since that list is only fetched once per expansion.
-  const visibleChildren = (children ?? [])
+  const visibleChildren = useMemo(() => (children ?? [])
     .filter(c => !deletedUids?.has(c.entry_uid))
-    .map(c => (renamedTitles?.has(c.entry_uid) ? { ...c, title: renamedTitles.get(c.entry_uid) } : c));
+    .map(c => (renamedTitles?.has(c.entry_uid) ? { ...c, title: renamedTitles.get(c.entry_uid) } : c)),
+  [children, deletedUids, renamedTitles]);
+
+  useEffect(() => {
+    if (!expanded && children === null) return;
+    onChildrenChange?.(entry.entry_uid, visibleChildren);
+  }, [entry.entry_uid, expanded, children, visibleChildren, onChildrenChange]);
 
   async function commitChildOrder(next) {
     const prev = children;
@@ -273,7 +280,7 @@ export default memo(function EntryRow({ entry, archiveId, rowIndex, isSelected, 
   ].filter(Boolean).join(' ');
 
   return (
-    <div className={outerClass} data-entry-uid={entry.entry_uid}>
+    <div className={outerClass} data-entry-uid={entry.entry_uid} style={style} ref={rowRef}>
       <div
         className="entry-row-main"
         tabIndex={0}

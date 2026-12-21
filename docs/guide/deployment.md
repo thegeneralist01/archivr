@@ -98,6 +98,77 @@ For remote backends, encryption keys, systemd credentials and custom writable st
 [storage deployment](storage.md#environment-and-deployment). Backend settings belong to each archive's
 `.archivr/storage.toml`; they are not generated from the server registry.
 
+## Reverse proxy, TLS and HTTP/2/HTTP/3
+
+`archivr-server` speaks plain HTTP/1.1 on its loopback bind address. Terminate TLS at a reverse proxy on the same
+host and keep the proxy → server hop on HTTP/1.1:
+
+- **Browser ↔ proxy:** TLS with ALPN gives browsers HTTP/2 automatically; HTTP/3/QUIC is optional. HTTPS also
+  provides the secure context needed for the installable app/service worker (see [Mobile and the app](mobile.md)).
+- **Proxy → Archivr:** plain `http://127.0.0.1:8080` with HTTP/1.1 keep-alive. Avoid h2c between the proxy and
+  Archivr: HTTP/2 flow control can slow large video/ZIP range responses.
+- **Buffering:** disable proxy buffering (`proxy_buffering off` in Nginx, `flush_interval -1` in Caddy) so uploads,
+  exports, range requests and SSE-like streams pass through promptly.
+- **Client IPs:** `login_rate_limit` trusts the last `X-Forwarded-For` entry only when the socket peer is loopback.
+  Direct non-loopback peers use their socket address and ignore `X-Forwarded-For`. Never expose the loopback-bound
+  server directly to an untrusted network.
+
+### Caddy
+
+Caddy enables TLS, ALPN and HTTP/2 automatically, and HTTP/3 on UDP 443:
+
+```nix
+services.caddy = {
+  enable = true;
+  virtualHosts."archivr.example.com".extraConfig = ''
+    reverse_proxy 127.0.0.1:8080 {
+      flush_interval -1
+    }
+  '';
+};
+# QUIC/HTTP/3 (optional): allow UDP 443 on the firewall.
+networking.firewall.allowedUDPPorts = [ 443 ];
+```
+
+### Nginx
+
+Nginx 1.25+ uses the separate `http2 on;`/`http3 on;` directives and a QUIC listener on UDP 443:
+
+```nginx
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    listen 443 quic;
+    listen [::]:443 quic;
+    http2 on;
+    http3 on;
+    add_header Alt-Svc 'h3=":443"; ma=86400' always;
+
+    ssl_certificate     /path/fullchain.pem;
+    ssl_certificate_key /path/key.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+```
+
+On NixOS, `services.nginx.virtualHosts.<name>.quic = true;` emits the QUIC listener and `http3 on;`; set
+`services.nginx.enableQuicBPF = true;` and allow UDP 443 on the relevant interface. Other virtual hosts using the
+same address/port share the HTTP/2 listener, so enable HTTP/2 consistently.
+
+Plain `http://<lan-ip>:8080` access stays HTTP/1.1 and has no service-worker/PWA support. For LAN-only installs, a
+proxy with a locally trusted certificate (Caddy `tls internal`, a private CA, or Tailscale HTTPS) gives HTTP/2 and a
+secure context without exposing the instance publicly.
+
 ## Hosting with Docker
 
 ```sh
