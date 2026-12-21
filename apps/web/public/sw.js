@@ -2,7 +2,7 @@
 // offline. Archive data is never cached here; /api/* and cross-origin requests
 // pass straight to the network. See docs/design/2026-12-20-mobile-pwa.md.
 
-const VERSION = 'v1'
+const VERSION = 'v2'
 const SHELL_CACHE = `archivr-shell-${VERSION}`
 const ASSET_CACHE = `archivr-assets-${VERSION}`
 const STATIC_CACHE = `archivr-static-${VERSION}`
@@ -40,7 +40,9 @@ async function trim(cacheName, max) {
 // all of them. Network first: a deploy is picked up on the next navigation.
 async function navigate(request) {
   try {
-    const response = await fetch(request)
+    // Always revalidate the shell: the server marks it no-cache, and older
+    // browsers may still hold an index.html pointing at pruned asset hashes.
+    const response = await fetch(request, { cache: 'no-cache' })
     if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
       const copy = response.clone()
       caches.open(SHELL_CACHE).then(cache => cache.put('/', copy))

@@ -44,9 +44,15 @@ The menu component becomes generic (`ContextMenu.jsx`) with a `popover` and a `s
 - `/capture` opens the Capture dialog (manifest shortcut).
 - Service worker (`public/sw.js`), registered in production builds only:
   - `/api/*` and cross-origin requests are never intercepted;
-  - navigations are network-first with the cached shell as the offline fallback;
+  - navigations are network-first with the cached shell as the offline fallback and bypass the HTTP cache
+    (`cache: 'no-cache'`);
   - hashed `/assets/*` are cache-first, trimmed to the newest 80;
-  - other static files are stale-while-revalidate.
+  - other static files are stale-while-revalidate;
+  - bump `VERSION` when the shell or cache strategy changes so old caches are deleted on activation.
+- The server serves `index.html`, `sw.js`, the manifest and other unhashed static files with
+  `Cache-Control: no-cache`; only content-addressed `/assets/*` is immutable. Nix store files have an epoch
+  mtime, so without an explicit policy browsers apply heuristic freshness and can keep an old shell that points at
+  asset hashes a new deploy no longer has.
 - An offline banner explains that archive data needs a connection.
 
 ## Constraints
