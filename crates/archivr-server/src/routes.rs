@@ -567,11 +567,27 @@ fn static_files(dir: PathBuf) -> Router {
                 response
             },
         ));
+    // Everything else is unhashed: index.html, sw.js, manifest, theme-init.js,
+    // icons and fonts. Nix store files have an epoch mtime, so without an
+    // explicit policy browsers apply heuristic freshness and can keep serving an
+    // old shell that points at asset hashes a new deploy no longer has.
+    let shell = Router::new()
+        .fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))))
+        .layer(axum::middleware::from_fn(
+            |req: Request, next: Next| async move {
+                let mut response = next.run(req).await;
+                if response.status().is_success() {
+                    response.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-cache"),
+                    );
+                }
+                response
+            },
+        ));
     Router::new()
         .nest_service("/assets", assets)
-        .fallback_service(
-            ServeDir::new(&dir).not_found_service(ServeFile::new(dir.join("index.html"))),
-        )
+        .fallback_service(shell)
         // Only this static-file service is compressed, never APIs or ZIP exports.
         .layer(CompressionLayer::new())
 }
@@ -9162,11 +9178,23 @@ mod tests {
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert!(!missing.headers().contains_key("cache-control"));
         let shell = files
+            .clone()
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(shell.status(), StatusCode::OK);
-        assert!(!shell.headers().contains_key("cache-control"));
+        assert_eq!(shell.headers()["cache-control"], "no-cache");
+        let spa = files
+            .oneshot(
+                Request::builder()
+                    .uri("/entries")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa.status(), StatusCode::OK);
+        assert_eq!(spa.headers()["cache-control"], "no-cache");
     }
 
     #[tokio::test]

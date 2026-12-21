@@ -22,8 +22,9 @@ unnecessary JavaScript, and serve remote clients over modern HTTP without moving
   `X-Total-Count`. Without them it returns the full array, keeping older clients working; pagination is applied
   after visibility filtering.
 - **Static delivery.** Static assets use gzip/Brotli compression; hashed `/assets/*` responses are immutable and
-  missing assets are real 404s. Local WOFF2 fonts replace the blocking Google Fonts import; `/fonts/` is exempt
-  from the setup guard.
+  missing assets are real 404s. Unhashed files (`index.html`, `sw.js`, manifest, icons, fonts) are `no-cache` so
+  browser HTTP caches and the service worker cannot pin an old shell to pruned asset hashes. Local WOFF2 fonts
+  replace the blocking Google Fonts import; `/fonts/` is exempt from the setup guard.
 - **Release and CI.** Release binaries use thin LTO, one codegen unit and debuginfo stripping. CI excludes markdown
   from code path filters where safe, caches Bun and Playwright, and reuses debug binaries from the Rust job in MCP
   e2e tests.

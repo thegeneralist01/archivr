@@ -44,4 +44,5 @@ then opens Capture. iOS does not let web apps receive shares.
 
 The service worker keeps the app shell (HTML, scripts, styles, icons), so the installed app opens without a
 connection and says that it is offline. Entries, previews and every `/api` request always go to the server and are never
-cached on the device. A new deploy is picked up on the next launch.
+cached on the device. The shell is revalidated on navigation, so a new deploy is picked up on the next launch
+(a hard refresh clears a stale pre-fix shell).
