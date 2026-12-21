@@ -14,6 +14,7 @@ import { assertUniqueNames, type ToolDef, type ToolModule } from "./registry";
 import { summariesTools } from "./summaries";
 import { storageTools } from "./storage";
 import { tagsTools } from "./tags";
+import { transferTools } from "./transfer";
 
 /**
  * Every tool module, one file each. Adding a tool means editing only its module; this
@@ -34,6 +35,7 @@ export const toolModules: Readonly<Record<string, ToolModule>> = {
   "admin-settings": adminSettingsTools,
   maintenance: maintenanceTools,
   storage: storageTools,
+  transfer: transferTools,
   credentials: credentialsTools,
 };
 

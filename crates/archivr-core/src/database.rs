@@ -2,6 +2,7 @@ pub(crate) mod crawl_store;
 pub mod placement;
 pub mod storage_admin;
 pub mod storage_ops;
+pub mod store_transfer;
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -668,6 +669,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
     // have the column by the time it is created.
     let _ = conn.execute("ALTER TABLE capture_jobs ADD COLUMN created_by TEXT", []);
     crawl_store::initialize_crawl_schema(conn)?;
+    store_transfer::initialize_schema(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_capture_jobs_created_by ON capture_jobs(created_by);",
     )?;
@@ -4092,7 +4094,7 @@ pub fn move_tag(
     get_tag_by_uid(conn, tag_uid)
 }
 
-fn refresh_run_counters(conn: &Connection, run_id: i64) -> Result<()> {
+pub(crate) fn refresh_run_counters(conn: &Connection, run_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE archive_runs
          SET discovered_count = (SELECT COUNT(*) FROM archive_run_items WHERE run_id = ?1),
@@ -4517,7 +4519,7 @@ fn identity_key(
     format!("{source_kind}:{entity_kind}:{stable_locator}")
 }
 
-fn validate_visibility(visibility: &str) -> Result<()> {
+pub(crate) fn validate_visibility(visibility: &str) -> Result<()> {
     match visibility {
         "private" | "unlisted" | "public" => Ok(()),
         _ => bail!("invalid archived entry visibility: {visibility}"),

@@ -711,6 +711,42 @@ export const EffectiveConfigSchema = looseObject({
   extensions: z.record(z.string(), looseObject({ available: z.boolean() })),
 });
 
+// ── Store transfer ──────────────────────────────────────────────────────────
+
+export const StoreImportReportSchema = looseObject({
+  source_archive_uid: z.string(),
+  source_archive_name: z.string(),
+  exported_at: z.string(),
+  entries_imported: z.number(),
+  entries_skipped: z.number(),
+  artifacts_imported: z.number(),
+  blobs_imported: z.number(),
+  blobs_reused: z.number(),
+  files_imported: z.number(),
+  bytes_imported: z.number(),
+  tags_assigned: z.number(),
+  collections_created: z.number(),
+  collections_merged: z.number(),
+  summaries_imported: z.number(),
+  transcriptions_imported: z.number(),
+  runs_imported: z.number(),
+  warnings: z.array(z.string()),
+});
+
+export const StoreImportJobSchema = looseObject({
+  job_uid: z.string(),
+  kind: z.string(),
+  status: z.enum(["pending", "running", "completed", "failed"]),
+  stage: nullableString,
+  error: nullableString,
+  report: StoreImportReportSchema.nullable().optional(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  finished_at: nullableString,
+});
+
+export const StoreImportAcceptedSchema = looseObject({ job_uid: z.string() });
+
 // ── Maintenance ─────────────────────────────────────────────────────────────
 
 export const BlobCleanupScanSchema = looseObject({

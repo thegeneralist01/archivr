@@ -5034,6 +5034,30 @@ body.has-audio-bar { padding-bottom: 56px; }
   }
 }
 
+/* ── Settings › Transfer ────────────────────────────────────────────────── */
+.store-transfer { max-width: 860px; }
+.store-transfer h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 20px 0 8px;
+}
+.store-transfer-block { margin-bottom: 20px; }
+.store-transfer-mode { display: flex; gap: 8px; margin: 8px 0 14px; flex-wrap: wrap; }
+.store-transfer-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+  margin-bottom: 8px;
+}
+.store-transfer-options .form-field { margin-bottom: 14px; }
+.store-export-link { text-decoration: none; display: inline-block; }
+.store-transfer-report { margin-top: 10px; }
+.store-transfer-warnings { margin: 6px 0 0; padding-left: 18px; }
+@media (max-width: 640px) {
+  .store-transfer-options { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ── Settings › Storage ─────────────────────────────────────────────────── */
 .storage-settings { max-width: 860px; }
 .storage-settings .form-section { max-width: 860px; }

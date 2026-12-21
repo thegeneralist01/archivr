@@ -19,6 +19,7 @@ pub(crate) mod process;
 pub mod search_index;
 pub mod spool;
 pub mod storage_config;
+pub mod store_transfer;
 pub mod subtitles;
 pub mod summarizer;
 pub mod text_title;

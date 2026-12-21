@@ -7,6 +7,7 @@ import { adminSettingsTools } from "../../src/tools/admin-settings";
 import { adminUsersTools } from "../../src/tools/admin-users";
 import { credentialsTools } from "../../src/tools/credentials";
 import { maintenanceTools } from "../../src/tools/maintenance";
+import { transferTools } from "../../src/tools/transfer";
 import { connectInMemory, toolNames, type Connected } from "../helpers/inMemory";
 import { ME, testConfig } from "../helpers/mockFetch";
 
@@ -21,9 +22,10 @@ const ADMIN = [
   "admin_list", "server_info", "set_user_status", "assign_role", "remove_role", "create_role", "rename_role",
   "delete_user", "revoke_user_sessions", "revoke_user_token", "update_instance_settings", "update_ytdlp",
   "delete_cookie_rule", "blob_cleanup_scan", "blob_cleanup_run",
+  "export_store", "import_store", "store_import_status",
 ];
 const OWNER_ONLY = ["delete_role"];
-const CREDENTIALS = ["create_api_token", "change_password", "create_user", "reset_user_password", "create_cookie_rule", "update_cookie_rule"];
+const CREDENTIALS = ["create_api_token", "change_password", "create_user", "reset_user_password", "create_cookie_rule", "update_cookie_rule", "import_store_remote"];
 
 async function visible(me: (typeof ME)[keyof typeof ME], toolsets?: Set<(typeof TOOLSETS)[number]>) {
   connected = await connectInMemory({ me, ...(toolsets ? { config: testConfig({ toolsets }) } : {}) });
@@ -36,7 +38,7 @@ async function visible(me: (typeof ME)[keyof typeof ME], toolsets?: Set<(typeof 
 
 describe("M4 tool visibility", () => {
   test("module contents", () => {
-    const all = [accountTools, adminUsersTools, adminRolesTools, adminSettingsTools, maintenanceTools, credentialsTools].flatMap((m) => m());
+    const all = [accountTools, adminUsersTools, adminRolesTools, adminSettingsTools, maintenanceTools, transferTools, credentialsTools].flatMap((m) => m());
     expect(all.map((t) => t.name).sort()).toEqual([...ACCOUNT, ...ADMIN, ...OWNER_ONLY, ...CREDENTIALS].sort());
   });
 
@@ -69,14 +71,14 @@ describe("M4 tool visibility", () => {
     const user = await visible(ME.user, new Set(TOOLSETS));
     expect(user.has("create_api_token")).toBe(true);
     expect(user.has("change_password")).toBe(true);
-    for (const n of ["create_user", "reset_user_password", "create_cookie_rule", "update_cookie_rule"]) expect(user.has(n)).toBe(false);
+    for (const n of ["create_user", "reset_user_password", "create_cookie_rule", "update_cookie_rule", "import_store_remote"]) expect(user.has(n)).toBe(false);
   });
 
   test("password-like argument names are covered by redaction", () => {
     const found = collectSecretArgs({
-      password: "pw-aaaa", new_password: "pw-bbbb", current_password: "pw-cccc", cookies_json: "{}x12", raw_token: "tok-dddd",
+      password: "pw-aaaa", new_password: "pw-bbbb", current_password: "pw-cccc", cookies_json: "{}x12", raw_token: "tok-dddd", source_token: "tok-eeee",
     });
-    expect(found).toEqual(["pw-aaaa", "pw-bbbb", "pw-cccc", "{}x12", "tok-dddd"]);
+    expect(found).toEqual(["pw-aaaa", "pw-bbbb", "pw-cccc", "{}x12", "tok-dddd", "tok-eeee"]);
   });
 
   test("destructive tools require confirm over MCP", async () => {

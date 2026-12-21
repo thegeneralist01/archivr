@@ -5,6 +5,9 @@ use archivr_core::{
     crawl::{self, CrawlOptions, CrawlScope},
     downloader::ytdlp_tools::{ToolCandidate, tools_status, update_tools},
     export::{self, ExportFormat, ExportLayout, ExportOptions},
+    store_transfer::{
+        self, CollectionPolicy, DatePolicy, IdPolicy, ImportOptions, TagPolicy, VisibilityPolicy,
+    },
     thread_title,
 };
 use clap::{Parser, Subcommand};
@@ -121,6 +124,11 @@ enum Command {
         #[arg(short, long, default_value = ".")]
         output_dir: String,
     },
+    /// Export or import the whole archive store as an archivr-store ZIP
+    Transfer {
+        #[command(subcommand)]
+        subcmd: TransferCmd,
+    },
     /// Inspect or update the yt-dlp binary and the JavaScript runtime (Deno) archivr runs
     #[command(name = "yt-dlp")]
     YtDlp {
@@ -157,6 +165,111 @@ impl From<ExportFormatArg> for ExportFormat {
         match a {
             ExportFormatArg::Html => ExportFormat::Html,
             ExportFormatArg::Markdown => ExportFormat::Markdown,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum TransferCmd {
+    /// Export the whole archive to an archivr-store ZIP
+    Export {
+        /// Directory to write the bundle into
+        #[arg(short, long, default_value = ".")]
+        output_dir: String,
+    },
+    /// Import an archivr-store ZIP into this archive
+    Import {
+        /// Bundle ZIP path
+        bundle: String,
+        /// Keep original entry/collection dates or stamp the import time
+        #[arg(long, value_enum, default_value_t = DatePolicyArg::Preserve)]
+        dates: DatePolicyArg,
+        /// Recreate source collections or merge them by slug
+        #[arg(long, value_enum, default_value_t = CollectionPolicyArg::New)]
+        collections: CollectionPolicyArg,
+        /// Merge tags by path or skip tags
+        #[arg(long, value_enum, default_value_t = TagPolicyArg::Merge)]
+        tags: TagPolicyArg,
+        /// Preserve source visibility or force imported entries private
+        #[arg(long, value_enum, default_value_t = VisibilityPolicyArg::Preserve)]
+        visibility: VisibilityPolicyArg,
+        /// Preserve source entry UIDs (skipping existing) or assign new ones
+        #[arg(long, value_enum, default_value_t = IdPolicyArg::Preserve)]
+        ids: IdPolicyArg,
+    },
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum DatePolicyArg {
+    Preserve,
+    Now,
+}
+
+impl From<DatePolicyArg> for DatePolicy {
+    fn from(value: DatePolicyArg) -> Self {
+        match value {
+            DatePolicyArg::Preserve => Self::Preserve,
+            DatePolicyArg::Now => Self::Now,
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum CollectionPolicyArg {
+    New,
+    Merge,
+}
+
+impl From<CollectionPolicyArg> for CollectionPolicy {
+    fn from(value: CollectionPolicyArg) -> Self {
+        match value {
+            CollectionPolicyArg::New => Self::New,
+            CollectionPolicyArg::Merge => Self::Merge,
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum TagPolicyArg {
+    Merge,
+    Skip,
+}
+
+impl From<TagPolicyArg> for TagPolicy {
+    fn from(value: TagPolicyArg) -> Self {
+        match value {
+            TagPolicyArg::Merge => Self::Merge,
+            TagPolicyArg::Skip => Self::Skip,
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum VisibilityPolicyArg {
+    Preserve,
+    Private,
+}
+
+impl From<VisibilityPolicyArg> for VisibilityPolicy {
+    fn from(value: VisibilityPolicyArg) -> Self {
+        match value {
+            VisibilityPolicyArg::Preserve => Self::Preserve,
+            VisibilityPolicyArg::Private => Self::Private,
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum IdPolicyArg {
+    Preserve,
+    New,
+}
+
+impl From<IdPolicyArg> for IdPolicy {
+    fn from(value: IdPolicyArg) -> Self {
+        match value {
+            IdPolicyArg::Preserve => Self::Preserve,
+            IdPolicyArg::New => Self::New,
         }
     }
 }
@@ -312,6 +425,50 @@ fn main() -> Result<()> {
             println!("Exported: {}", dest_path.display());
             Ok(())
         }
+
+        Command::Transfer { subcmd } => match subcmd {
+            TransferCmd::Export { output_dir } => {
+                let archive_path = find_cli_archive(args.archive.as_deref())?;
+                let paths = archive::read_archive_paths(&archive_path)?;
+                let reader = blob_reader(&paths)?;
+                let export_file = store_transfer::export_store(&paths, reader.as_ref())?;
+                let dest_path = export_file.persist_into(Path::new(&output_dir))?;
+                println!("Exported store: {}", dest_path.display());
+                Ok(())
+            }
+            TransferCmd::Import {
+                bundle,
+                dates,
+                collections,
+                tags,
+                visibility,
+                ids,
+            } => {
+                let archive_path = find_cli_archive(args.archive.as_deref())?;
+                let paths = archive::read_archive_paths(&archive_path)?;
+                let options = ImportOptions {
+                    dates: dates.into(),
+                    collections: collections.into(),
+                    tags: tags.into(),
+                    visibility: visibility.into(),
+                    ids: ids.into(),
+                };
+                let report = store_transfer::import_store(&paths, Path::new(&bundle), &options)?;
+                println!(
+                    "Imported {} entries ({} skipped), {} artifacts, {} blobs ({} reused), {} summaries",
+                    report.entries_imported,
+                    report.entries_skipped,
+                    report.artifacts_imported,
+                    report.blobs_imported,
+                    report.blobs_reused,
+                    report.summaries_imported
+                );
+                for warning in &report.warnings {
+                    eprintln!("warn: {warning}");
+                }
+                Ok(())
+            }
+        },
 
         Command::YtDlp { subcmd } => match subcmd {
             YtDlpCmd::Update { version } => yt_dlp_update(version.as_deref()),

@@ -10,6 +10,7 @@ Repository-wide documentation. Each module also documents itself in its own `REA
 | [Capturing content](guide/capturing.md) | Supported inputs, playlists and channels, quality, subtitles, local transcription, text notes, deep links |
 | [Configuration](guide/configuration.md) | Server TOML config and every `ARCHIVR_*` environment variable, including LLM providers |
 | [Storage and recovery](guide/storage.md) | Local/remote/tiered storage, directory/SFTP/S3 backends, encryption, backups and fresh-machine restore |
+| [Moving an archive between instances](guide/transfer.md) | Whole-store export/import bundles, direct instance-to-instance transfer, date/collection/tag/visibility/ID options |
 | [yt-dlp and Deno](guide/yt-dlp.md) | Keeping yt-dlp and its JS runtime current, troubleshooting |
 | [Deployment](guide/deployment.md) | Security, NixOS module, Docker |
 | [Search](guide/search.md) | What search matches (contents, transcripts, summaries), filters, highlights |
