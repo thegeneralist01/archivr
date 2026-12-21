@@ -48,7 +48,7 @@ and secret references.
 | `ARCHIVR_TWEET_SCRAPER` | `vendor/twitter/scrape_user_tweet_contents.py` | Tweet scraper script path |
 | `ARCHIVR_TWEET_PYTHON` | `python3` | Python executable for the tweet scraper |
 | `ARCHIVR_TWEET_TRACE_MAX_POSTS` | `300` | Maximum number of posts collected by an X tweet trace (`x:trace:ID`) |
-| `ARCHIVR_TWEET_TRACE_MAX_HOPS` | — | Optional maximum cross-author quote depth for an X tweet trace (unlimited when unset) |
+| `ARCHIVR_TWEET_TRACE_MAX_HOPS` | — | Optional maximum cross-author quote/repost depth for an X tweet trace (unlimited when unset) |
 | `ARCHIVR_TWEET_TRACE_MAX_REQUESTS` | `600` | Maximum `TweetDetail` worker requests per X tweet trace |
 
 The Nix wrapper and Docker image set `ARCHIVR_STATIC_DIR`, `ARCHIVR_SINGLE_FILE`, `ARCHIVR_SINGLE_FILE_GUARD`,

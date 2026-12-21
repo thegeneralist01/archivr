@@ -266,7 +266,7 @@ describe('shared CaptureDialog', () => {
     expect(tweetMarkup).toContain('Thread')
     expect(tweetMarkup).toContain('the reply chain this post belongs to')
     expect(tweetMarkup).toContain('Trace')
-    expect(tweetMarkup).toContain('everything this author linked to it by replies and quotes, plus quoted authors')
+    expect(tweetMarkup).toContain('the whole reply chain, plus self-replies, quotes and reposts from each included author')
     expect(tweetMarkup).not.toContain('Applies to')
 
     const multiMarkup = renderToStaticMarkup(
@@ -292,7 +292,7 @@ describe('shared CaptureDialog', () => {
       />
     )
     expect(webMarkup).not.toContain('the reply chain this post belongs to')
-    expect(webMarkup).not.toContain('everything this author linked to it by replies and quotes, plus quoted authors')
+    expect(webMarkup).not.toContain('the whole reply chain, plus self-replies, quotes and reposts from each included author')
 
     const threadMarkup = renderToStaticMarkup(
       <CaptureDialog

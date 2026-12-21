@@ -1310,7 +1310,7 @@ def scrape_tweets_recursive(
 # per line on stdin and answers with one JSON line on the protocol stream:
 #   {"op": "node", "id": ID}
 #       Saves tweet-ID.json (with media and avatar) and answers
-#       {"node": {"id", "author_id", "reply_to", "quoted_id"}}, or
+#       {"node": {"id", "author_id", "reply_to", "quoted_id", "retweeted_id"}}, or
 #       {"missing": true} when the post is deleted, private or unavailable.
 #   {"op": "replies", "id": ID, "author_id": AUTHOR}
 #       Answers {"ids": [...]}: posts by AUTHOR that reply directly to ID, read
@@ -1419,12 +1419,14 @@ def run_trace_worker(
                 tweet_data["article"], tweet_id, media_dir, output_dir, session=session
             )
         dump_json_file(os.path.join(output_dir, f"tweet-{tweet_id}.json"), tweet_data)
+        retweeted = tweet_data.get("retweeted_status") or {}
         return {
             "node": {
                 "id": tweet_id,
                 "author_id": author.get("id") or "",
                 "reply_to": tweet_data.get("in_reply_to_status_id"),
                 "quoted_id": tweet_data.get("quoted_status_id"),
+                "retweeted_id": retweeted.get("id"),
             }
         }
 

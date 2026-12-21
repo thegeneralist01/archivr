@@ -1037,7 +1037,7 @@ export default function CaptureDialog({ open, archiveId, onClose, onCaptured, on
               />
               <span className="capture-tweet-mode-text">
                 <span className="capture-browser-session-label">Trace</span>
-                <span className="capture-tweet-mode-hint">everything this author linked to it by replies and quotes, plus quoted authors</span>
+                <span className="capture-tweet-mode-hint">the whole reply chain, plus self-replies, quotes and reposts from each included author</span>
               </span>
             </label>
             {tweetTrace && (
