@@ -217,8 +217,9 @@ fn run_scraper_staged(
             }
         };
 
-        // Ingest only JSON files belonging to included trace nodes (rejected reply parents
-        // by other authors may have been written to staging_tweets_dir during inspection).
+        // Ingest only JSON files belonging to included trace nodes (rejected linked posts,
+        // e.g. wrong-author downward replies or hop-limited quotes/reposts, may have been
+        // written to staging_tweets_dir during inspection).
         let mut jsons = Vec::with_capacity(graph.nodes.len());
         for node in &graph.nodes {
             let path = staging_tweets_dir.join(format!("tweet-{}.json", node.id));
@@ -986,23 +987,31 @@ while IFS= read -r line; do
     case "$id" in
       10)
         printf '{"id":"10","author":{"id":"a1"},"in_reply_to_status_id":"900","quoted_status_id":"20"}' > "$out/tweet-10.json"
-        printf '{"node":{"id":"10","author_id":"a1","reply_to":"900","quoted_id":"20"}}\n'
+        printf '{"node":{"id":"10","author_id":"a1","reply_to":"900","quoted_id":"20","retweeted_id":null}}\n'
         ;;
       900)
-        # Rejected wrong-author parent: worker writes its JSON, Rust must NOT ingest it.
         printf '{"id":"900","author":{"id":"other"}}' > "$out/tweet-900.json"
-        printf '{"node":{"id":"900","author_id":"other","reply_to":null,"quoted_id":null}}\n'
+        printf '{"node":{"id":"900","author_id":"other","reply_to":null,"quoted_id":null,"retweeted_id":null}}\n'
+        ;;
+      30)
+        # Wrong-author downward reply: worker writes its JSON, Rust must NOT ingest it.
+        printf '{"id":"30","author":{"id":"other"}}' > "$out/tweet-30.json"
+        printf '{"node":{"id":"30","author_id":"other","reply_to":null,"quoted_id":null,"retweeted_id":null}}\n'
         ;;
       20)
         printf '{"id":"20","author":{"id":"a2"},"in_reply_to_status_id":null,"quoted_status_id":null}' > "$out/tweet-20.json"
-        printf '{"node":{"id":"20","author_id":"a2","reply_to":null,"quoted_id":null}}\n'
+        printf '{"node":{"id":"20","author_id":"a2","reply_to":null,"quoted_id":null,"retweeted_id":null}}\n'
         ;;
       *)
         printf '{"missing":true}\n'
         ;;
     esac
   elif [ "$op" = "replies" ]; then
-    printf '{"ids":[]}\n'
+    if [ "$id" = "10" ]; then
+      printf '{"ids":["30"]}\n'
+    else
+      printf '{"ids":[]}\n'
+    fi
   fi
 done
 "#,
@@ -1030,11 +1039,11 @@ done
         .unwrap();
 
         let summary = out.trace.expect("trace summary present");
-        assert_eq!(summary.posts, 2);
-        assert_eq!(summary.authors, 2);
+        assert_eq!(summary.posts, 3);
+        assert_eq!(summary.authors, 3);
         assert!(!summary.truncated);
         assert!(summary.missing.is_empty());
-        assert_eq!(out.relpaths.len(), 2);
+        assert_eq!(out.relpaths.len(), 3);
 
         let all_contents: Vec<String> = out
             .relpaths
@@ -1043,7 +1052,8 @@ done
             .collect();
         assert!(all_contents.iter().any(|c| c.contains(r#""id":"10""#)));
         assert!(all_contents.iter().any(|c| c.contains(r#""id":"20""#)));
-        assert!(!all_contents.iter().any(|c| c.contains(r#""id":"900""#)));
+        assert!(all_contents.iter().any(|c| c.contains(r#""id":"900""#)));
+        assert!(!all_contents.iter().any(|c| c.contains(r#""id":"30""#)));
 
         remove_test_env("ARCHIVR_TWITTER_CREDENTIALS_FILE");
         remove_test_env("ARCHIVR_TWEET_SCRAPER");

@@ -6,6 +6,7 @@ No public release has been published yet. Version 0.1.8 is the current unpacked 
 
 - Crawl captures forward the **External links** mode (off, ask me, approve all), **Pages per external site** and **Suggest which links to keep** options from the shared Capture dialog.
 - A crawl waiting for you to review outside links (or paused after a server restart) shows one **Crawl waiting for review · N links** notice in its tab and in the popup's recent captures. **Open in Archivr** opens that crawl's monitor. While crawls only wait, background polling slows to every two minutes.
+- **Trace** captures now follow the whole reply chain across authors and include reposted sources, making Trace a superset of **Thread**.
 
 ## 0.1.7 — development build
 

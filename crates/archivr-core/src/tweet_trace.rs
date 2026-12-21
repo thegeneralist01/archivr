@@ -13,6 +13,8 @@ pub struct TraceNode {
     pub author_id: String,
     pub reply_to: Option<String>,
     pub quoted_id: Option<String>,
+    #[serde(default)]
+    pub retweeted_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +136,7 @@ pub fn expand(
 
     let mut current_hop = 0usize;
     let mut queue: VecDeque<String> = VecDeque::from([seed_node.id]);
-    let mut deferred_quotes: VecDeque<(TraceNode, usize)> = VecDeque::new();
+    let mut deferred_links: VecDeque<(TraceNode, usize)> = VecDeque::new();
 
     loop {
         while let Some(id) = queue.pop_front() {
@@ -143,7 +145,7 @@ pub fn expand(
             };
             let hop = node_hops[&id];
 
-            // 1) Upward reply parent, only when written by the same author.
+            // 1) Upward reply parent: the whole reply lineage, regardless of author.
             if let Some(parent_id) = node.reply_to.as_deref().filter(|s| !s.is_empty())
                 && !included.contains_key(parent_id)
                 && !missing_set.contains(parent_id)
@@ -154,12 +156,10 @@ pub fn expand(
                 }
                 match fetch_cached_node(parent_id, source, &mut fetched, &mut requests, limits)? {
                     FetchOutcome::Found(parent) => {
-                        if parent.author_id == node.author_id {
-                            let pid = parent.id.clone();
-                            included.insert(pid.clone(), parent);
-                            node_hops.insert(pid.clone(), hop);
-                            queue.push_back(pid);
-                        }
+                        let pid = parent.id.clone();
+                        included.insert(pid.clone(), parent);
+                        node_hops.insert(pid.clone(), hop);
+                        queue.push_back(pid);
                     }
                     FetchOutcome::Missing => {
                         if missing_set.insert(parent_id.to_string()) {
@@ -173,7 +173,7 @@ pub fn expand(
                 }
             }
 
-            // 2) Downward replies written by the same author.
+            // 2) Downward self-replies written by the same author.
             if !node.author_id.is_empty() {
                 if requests >= limits.max_requests {
                     truncated = true;
@@ -215,17 +215,21 @@ pub fn expand(
                 }
             }
 
-            // 3) Quoted post: same-author quotes expand at the current hop;
-            // cross-author quotes start a new author component at hop + 1.
-            if let Some(quoted_id) = node.quoted_id.as_deref().filter(|s| !s.is_empty())
-                && !included.contains_key(quoted_id)
-                && !missing_set.contains(quoted_id)
-            {
+            // 3) Quoted and retweeted posts: same-author links expand at the
+            // current hop; cross-author links start a new author component at
+            // hop + 1.
+            for linked_id in [node.quoted_id.as_deref(), node.retweeted_id.as_deref()] {
+                let Some(linked_id) = linked_id.filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if included.contains_key(linked_id) || missing_set.contains(linked_id) {
+                    continue;
+                }
                 if included.len() >= limits.max_posts {
                     truncated = true;
                     break;
                 }
-                match fetch_cached_node(quoted_id, source, &mut fetched, &mut requests, limits)? {
+                match fetch_cached_node(linked_id, source, &mut fetched, &mut requests, limits)? {
                     FetchOutcome::Found(qnode) => {
                         if qnode.author_id == node.author_id {
                             if included.len() >= limits.max_posts {
@@ -237,12 +241,12 @@ pub fn expand(
                             node_hops.insert(qid.clone(), hop);
                             queue.push_back(qid);
                         } else if limits.max_author_hops.is_none_or(|max| hop < max) {
-                            deferred_quotes.push_back((qnode, hop + 1));
+                            deferred_links.push_back((qnode, hop + 1));
                         }
                     }
                     FetchOutcome::Missing => {
-                        if missing_set.insert(quoted_id.to_string()) {
-                            missing.push(quoted_id.to_string());
+                        if missing_set.insert(linked_id.to_string()) {
+                            missing.push(linked_id.to_string());
                         }
                     }
                     FetchOutcome::BudgetExhausted => {
@@ -251,14 +255,17 @@ pub fn expand(
                     }
                 }
             }
+            if truncated {
+                break;
+            }
         }
 
-        if truncated || deferred_quotes.is_empty() {
+        if truncated || deferred_links.is_empty() {
             break;
         }
 
         current_hop += 1;
-        while let Some((qnode, qhop)) = deferred_quotes.pop_front() {
+        while let Some((qnode, qhop)) = deferred_links.pop_front() {
             debug_assert_eq!(qhop, current_hop);
             if included.contains_key(&qnode.id) {
                 continue;
@@ -429,6 +436,17 @@ mod tests {
         }
 
         fn add(&mut self, id: &str, author: &str, reply_to: Option<&str>, quoted: Option<&str>) {
+            self.add_linked(id, author, reply_to, quoted, None);
+        }
+
+        fn add_linked(
+            &mut self,
+            id: &str,
+            author: &str,
+            reply_to: Option<&str>,
+            quoted: Option<&str>,
+            retweeted: Option<&str>,
+        ) {
             self.nodes.insert(
                 id.to_string(),
                 TraceNode {
@@ -436,6 +454,7 @@ mod tests {
                     author_id: author.to_string(),
                     reply_to: reply_to.map(str::to_string),
                     quoted_id: quoted.map(str::to_string),
+                    retweeted_id: retweeted.map(str::to_string),
                 },
             );
             if let Some(parent) = reply_to {
@@ -464,12 +483,12 @@ mod tests {
     }
 
     #[test]
-    fn sketch_graph_expands_same_author_links_and_cross_author_quotes() {
+    fn sketch_graph_expands_reply_chain_quotes_and_cross_author_parents() {
         // Mirrors the user's sketch:
         // - Column 1 (author A): 1 (root) -> 2 (reply to 1) -> 3 (target seed)
         // - Column 3 (author A): 7 (top, quotes B's 201) -> 8 (reply to 7) -> 9 (reply to 8) -> 10
         // - Cross links: 8 replies/splits to 2; 9 quotes 5 (same author A)
-        // - Column 2 (author A): 4 -> 5 -> 6 (4 replies to an unrelated author's 900, excluded)
+        // - Column 2 (author A): 4 -> 5 -> 6 (4 replies to another author's 900, included)
         // - Author B: 200 -> 201 -> 202 (entered via 7's QT to 201)
         let mut src = MockTraceSource::new();
         src.add("900", "other", None, None);
@@ -496,19 +515,65 @@ mod tests {
         let graph = expand("3", &mut src, TraceLimits::default()).unwrap();
         let ids: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
         for expected in [
-            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "200", "201", "202",
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "200", "201", "202", "900",
         ] {
             assert!(ids.contains(expected), "missing node {expected}");
         }
-        assert!(
-            !ids.contains("900"),
-            "other-author reply parent must not be included"
+        assert_eq!(
+            graph.authors,
+            vec!["a1".to_string(), "other".to_string(), "a2".to_string()]
         );
-        assert_eq!(graph.authors, vec!["a1".to_string(), "a2".to_string()]);
         assert!(!graph.truncated);
         assert!(graph.missing.is_empty());
         // Seed component starts with root "1" before "3".
         assert_eq!(graph.nodes[0].id, "1");
+    }
+
+    #[test]
+    fn includes_cross_author_reply_chain_and_expands_each_included_author() {
+        // Alternating authors in one reply chain, like @ItsCraftTastic's post
+        // replying to @ReallyPhant: every ancestor is included and each
+        // included author's own self-replies expand too.
+        let mut src = MockTraceSource::new();
+        src.add("1", "phant", None, None);
+        src.add("2", "craft", Some("1"), None);
+        src.add("3", "phant", Some("2"), None);
+        src.add("4", "craft", Some("3"), None); // seed
+        src.add("5", "phant", Some("3"), None);
+
+        let graph = expand("4", &mut src, TraceLimits::default()).unwrap();
+        let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2", "3", "4", "5"]);
+        assert_eq!(
+            graph.authors,
+            vec!["phant".to_string(), "craft".to_string()]
+        );
+    }
+
+    #[test]
+    fn includes_cross_author_parent_of_quoted_post() {
+        let mut src = MockTraceSource::new();
+        src.add("1", "a", None, Some("2"));
+        src.add("2", "b", Some("3"), None);
+        src.add("3", "c", Some("4"), None);
+        src.add("4", "d", None, None);
+
+        let graph = expand("1", &mut src, TraceLimits::default()).unwrap();
+        let ids: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, HashSet::from(["1", "2", "3", "4"]));
+    }
+
+    #[test]
+    fn includes_retweeted_source_and_its_links() {
+        let mut src = MockTraceSource::new();
+        src.add_linked("1", "a", None, None, Some("2"));
+        src.add_linked("2", "b", None, Some("3"), None);
+        src.add_linked("3", "c", Some("4"), None, None);
+        src.add_linked("4", "d", None, None, None);
+
+        let graph = expand("1", &mut src, TraceLimits::default()).unwrap();
+        let ids: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, HashSet::from(["1", "2", "3", "4"]));
     }
 
     #[test]
