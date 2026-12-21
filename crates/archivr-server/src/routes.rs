@@ -119,6 +119,7 @@ async fn setup_guard(State(state): State<AppState>, req: Request, next: Next) ->
         || path == "/manifest.webmanifest"
         || path == "/sw.js"
         || path.starts_with("/icons/")
+        || path.starts_with("/fonts/")
         || path == "/health";
     if !exempt
         && matches!(
@@ -7917,6 +7918,7 @@ mod tests {
             "/manifest.webmanifest",
             "/sw.js",
             "/icons/icon-192.png",
+            "/fonts/spectral-500.woff2",
         ] {
             let (test_app, _dir) = make_setup_test_app();
             let response = test_app

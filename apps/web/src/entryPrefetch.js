@@ -7,9 +7,23 @@
 // and bulk mutations call `invalidate`, which bounds staleness for rows that were
 // changed without being selected.
 
-import { fetchEntryDetail, fetchEntryTags, listEntryCollections } from './api'
+import { fetchEntryDetail, fetchEntryTags, listEntryCollections, fetchEntryChildren } from './api'
+import {
+  queryKeys,
+  invalidateArchiveQueries,
+  invalidateEntryQueries,
+  onQueryInvalidated,
+} from './queryCache'
 
 export const PREFETCH_TTL_MS = 30_000
+
+const cacheKeyFor = (kind, archiveId, uid) => {
+  if (kind === 'detail') return queryKeys.entryDetail(archiveId, uid)
+  if (kind === 'tags') return queryKeys.entryTags(archiveId, uid)
+  if (kind === 'collections') return queryKeys.entryCollections(archiveId, uid)
+  if (kind === 'children') return queryKeys.entryChildren(archiveId, uid)
+  return null
+}
 // Rows prefetched on each side of the selection.
 export const NEIGHBOR_RADIUS = 2
 
@@ -94,23 +108,29 @@ export function createPrefetcher({
       return
     }
     if (existing) drop(key)
-    records.set(key, { kind, archiveId, uid, state: 'queued', at: now(), value: undefined, promise: null })
+    records.set(key, {
+      kind, archiveId, uid, cacheKey: cacheKeyFor(kind, archiveId, uid),
+      state: 'queued', at: now(), value: undefined, promise: null,
+    })
     queue.push(key)
     while (queue.length > maxQueued) records.delete(queue.shift())
     while (records.size > maxRecords) drop(records.keys().next().value)
     schedulePump()
   }
 
-  // Hands out a prefetched result once. Returns null when nothing fresh is
-  // cached; otherwise `{ state: 'done', value }` for a settled result or
-  // `{ state: 'loading', promise }` for one still in flight. A queued request
-  // starts immediately, outside the concurrency cap.
+  // Hands out a prefetched result while it stays fresh. Keeping the record
+  // hot makes A → B → A free; mutations and expiry still invalidate it.
+  // Returns null when nothing fresh is cached; otherwise `{ state: 'done',
+  // value }` for a settled result or `{ state: 'loading', promise }` for one
+  // still in flight. A queued request starts immediately, outside the cap.
   function take(kind, archiveId, uid) {
     const key = keyOf(kind, archiveId, uid)
     const rec = records.get(key)
     if (!rec) return null
-    drop(key)
-    if (!fresh(rec)) return null
+    if (!fresh(rec)) {
+      drop(key)
+      return null
+    }
     if (rec.state === 'queued') start(key, rec)
     return rec
   }
@@ -119,7 +139,10 @@ export function createPrefetcher({
   function prime(kind, archiveId, uid, value) {
     const key = keyOf(kind, archiveId, uid)
     drop(key)
-    records.set(key, { kind, archiveId, uid, state: 'done', at: now(), value, promise: Promise.resolve(value) })
+    records.set(key, {
+      kind, archiveId, uid, cacheKey: cacheKeyFor(kind, archiveId, uid),
+      state: 'done', at: now(), value, promise: Promise.resolve(value),
+    })
     while (records.size > maxRecords) drop(records.keys().next().value)
   }
 
@@ -128,9 +151,21 @@ export function createPrefetcher({
     for (const [key, rec] of [...records]) {
       if (rec.archiveId === archiveId && (!uids || uids.has(rec.uid))) drop(key)
     }
+    if (uids) {
+      for (const uid of uids) invalidateEntryQueries(archiveId, uid)
+    } else {
+      invalidateArchiveQueries(archiveId)
+    }
   }
 
-  return { prefetch, take, prime, invalidate }
+  function forgetCacheKey(cacheKey) {
+    if (!cacheKey) return
+    for (const [key, rec] of [...records]) {
+      if (rec.cacheKey === cacheKey) drop(key)
+    }
+  }
+
+  return { prefetch, take, prime, invalidate, forgetCacheKey }
 }
 
 export const entryPrefetch = createPrefetcher({
@@ -138,12 +173,20 @@ export const entryPrefetch = createPrefetcher({
     detail: (archiveId, uid) => fetchEntryDetail(archiveId, uid),
     tags: (archiveId, uid) => fetchEntryTags(archiveId, uid),
     collections: (archiveId, uid) => listEntryCollections(archiveId, uid),
+    children: (archiveId, uid) => fetchEntryChildren(archiveId, uid),
   },
 })
 
+// Mutations invalidate the shared query cache; mirror that into the hot
+// prefetch records so a later selection never sees a stale value.
+onQueryInvalidated((cacheKey) => entryPrefetch.forgetCacheKey(cacheKey))
+
 // Tags and collections need a signed-in session; guests only get detail.
-// Detail is queued last so it starts first.
-export function prefetchEntry(archiveId, uid, { signedIn }, prefetcher = entryPrefetch) {
+// Children are only worth fetching for a container row. Detail is queued last
+// so it starts first.
+export function prefetchEntry(archiveId, uid, { signedIn, hasChildren = false }, prefetcher = entryPrefetch) {
+  if (typeof navigator !== 'undefined' && navigator.connection?.saveData) return
+  if (hasChildren) prefetcher.prefetch('children', archiveId, uid)
   if (signedIn) {
     prefetcher.prefetch('collections', archiveId, uid)
     prefetcher.prefetch('tags', archiveId, uid)

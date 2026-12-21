@@ -1,23 +1,14 @@
-import { useState, useEffect, useCallback, useRef, useMemo, createContext, lazy, Suspense } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, useDeferredValue, startTransition, createContext, lazy, Suspense } from 'react'
 import { fetchArchives, fetchEntries, searchEntries, fetchRuns, fetchTags, checkSetup, fetchMe, fetchEntryDetail, listCollections, listActiveCaptureJobs, cancelCaptureJob, logout as apiLogout } from './api'
 import { NAV_VIEWS, SEQUENCE_TIMEOUT_MS, cycle, isEditableTarget, resolveShortcut, stepIndex } from './keyboard'
 import { entryPrefetch, prefetchEntry, neighborOffsets } from './entryPrefetch'
-import ShortcutHelp from './components/ShortcutHelp.jsx'
 import LoginPage from './components/LoginPage.jsx'
 import SetupPage from './components/SetupPage.jsx'
 
 import Topbar from './components/Topbar'
-import CaptureDialog from './components/CaptureDialog'
 import EntriesView from './components/EntriesView'
-import RunsView from './components/RunsView'
-import AdminView from './components/AdminView'
-import TagsView from './components/TagsView'
-import CollectionsView from './components/CollectionsView'
-import SettingsView from './components/SettingsView'
 import ContextRail from './components/ContextRail'
-import PreviewModal from './components/PreviewModal'
 import AudioBar from './components/AudioBar'
-import PreviewPage from './components/PreviewPage'
 import ContextMenu from './components/ContextMenu'
 import MobileNav from './components/MobileNav'
 import { COMPACT_QUERY, useMediaQuery, useOnline } from './layout'
@@ -33,7 +24,26 @@ import { parseCaptureLink, parseShareTarget, resolveCaptureLink, makeCaptureLink
 
 export const AuthContext = createContext(null);
 
+const viewLoaders = {
+  runs: () => import('./components/RunsView.jsx'),
+  admin: () => import('./components/AdminView.jsx'),
+  tags: () => import('./components/TagsView.jsx'),
+  collections: () => import('./components/CollectionsView.jsx'),
+  settings: () => import('./components/SettingsView.jsx'),
+}
+const RunsView = lazy(viewLoaders.runs)
+const AdminView = lazy(viewLoaders.admin)
+const TagsView = lazy(viewLoaders.tags)
+const CollectionsView = lazy(viewLoaders.collections)
+const SettingsView = lazy(viewLoaders.settings)
+const PreviewModal = lazy(() => import('./components/PreviewModal.jsx'))
+const PreviewPage = lazy(() => import('./components/PreviewPage.jsx'))
+const CaptureDialog = lazy(() => import('./components/CaptureDialog.jsx'))
+const ShortcutHelp = lazy(() => import('./components/ShortcutHelp.jsx'))
 const CrawlMonitor = lazy(() => import('./components/crawl/CrawlMonitor.jsx'))
+const preloadView = (name) => { viewLoaders[name]?.() }
+const preloadCapture = () => { import('./components/CaptureDialog.jsx') }
+const VIEW_FALLBACK = <div role="status" aria-live="polite" style={{ padding: '24px', color: 'var(--muted)' }}>Loading…</div>
 const VIEWS = ['archive','tags','collections','runs','admin','settings']
 const SETTINGS_TABS = ['profile','tokens','sessions','instance','cookies','extensions','storage','transfer']
 
@@ -220,6 +230,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState(() => parseLocation().settingsTab)
   const [searchQuery, setSearchQuery] = useState(() => parseLocation().q)
   const highlightTerms = useMemo(() => searchTerms(searchQuery), [searchQuery])
+  const deferredHighlightTerms = useDeferredValue(highlightTerms)
   const lastSearchQueryRef = useRef(searchQuery)
   const [resultCount, setResultCount] = useState('')
   const [searchBusy, setSearchBusy] = useState(false)
@@ -251,6 +262,13 @@ export default function App() {
   const [foreignCaptures, setForeignCaptures] = useState([])
   const pendingCapturesRef = useRef(pendingCaptures)
   useEffect(() => { pendingCapturesRef.current = pendingCaptures }, [pendingCaptures])
+  // Keep the capture dialog mounted once opened so in-flight job pollers
+  // survive closing it; before first use it is a lazy chunk, not boot cost.
+  const [captureMounted, setCaptureMounted] = useState(() =>
+    captureDialogOpen || !!captureRequest || pendingCaptures.length > 0)
+  useEffect(() => {
+    if (captureDialogOpen || captureRequest || pendingCaptures.length > 0) setCaptureMounted(true)
+  }, [captureDialogOpen, captureRequest, pendingCaptures.length])
   const handleCapturedRef = useRef(null)
 
   useEffect(() => {
@@ -321,7 +339,10 @@ export default function App() {
     prevSelectedIndexRef.current = index
     for (const offset of neighborOffsets(prev === -1 ? 1 : index - prev)) {
       const node = nodes[index + offset]
-      if (node) prefetchEntry(archiveId, node.dataset.entryUid, { signedIn: !!currentUser })
+      if (!node) continue
+      const uid = node.dataset.entryUid
+      const entry = entries.find(e => e.entry_uid === uid) ?? entryCacheRef.current.get(uid)
+      prefetchEntry(archiveId, uid, { signedIn: !!currentUser, hasChildren: !!entry?.child_count })
     }
   }, [selectedEntryUid, entries, archiveId, view, !currentUser])
 
@@ -331,8 +352,9 @@ export default function App() {
   useEffect(() => { selectedEntryUidRef.current = selectedEntryUid }, [selectedEntryUid])
   const handleEntryIntent = useCallback((uid) => {
     if (!archiveId || uid === selectedEntryUidRef.current) return
-    prefetchEntry(archiveId, uid, { signedIn: !!currentUser })
-  }, [archiveId, !currentUser])
+    const entry = entries.find(e => e.entry_uid === uid) ?? entryCacheRef.current.get(uid)
+    prefetchEntry(archiveId, uid, { signedIn: !!currentUser, hasChildren: !!entry?.child_count })
+  }, [archiveId, entries, !currentUser])
 
   // Persist captureDialogOpen to sessionStorage
   useEffect(() => {
@@ -357,7 +379,7 @@ export default function App() {
       if (request !== entriesRequestRef.current) return
       // A reload follows captures and child deletes; drop warmed rows with it.
       entryPrefetch.invalidate(aid)
-      setEntries(results)
+      startTransition(() => setEntries(results))
       // Prune multi-selection to only entries still visible after load.
       // Single-select (size 1) survives naturally; bulk-select is clipped to visible rows.
       setSelectedUids(prev => {
@@ -381,7 +403,7 @@ export default function App() {
     loadEntries(archiveId, searchQuery, tagFilter, selectedCollectionUid)
     fetchRuns(archiveId).then(setRuns).catch(() => {})
     fetchTags(archiveId).then(setTagNodes).catch(() => {})
-    listCollections(archiveId).then(setCollections).catch(() => {})
+    listCollections(archiveId, { force: true }).then(setCollections).catch(() => {})
   }, [archiveId, searchQuery, tagFilter, selectedCollectionUid, loadEntries])
 
   // Load archives once authenticated. Public-session auth also pre-sets archiveId in the auth
@@ -489,7 +511,7 @@ export default function App() {
 
   const handleViewChange = useCallback((name) => {
     setCrawlJobUid(null)
-    setView(name)
+    startTransition(() => setView(name))
     if (name === 'tags' && archiveId) {
       fetchTags(archiveId).then(setTagNodes)
     }
@@ -848,8 +870,9 @@ export default function App() {
   const handleDetailRefresh = useCallback(() => {
     if (!archiveId || !selectedEntry) return
     const seq = ++detailSeqRef.current
-    fetchEntryDetail(archiveId, selectedEntry.entry_uid).then(det => {
+    fetchEntryDetail(archiveId, selectedEntry.entry_uid, { force: true }).then(det => {
       if (seq !== detailSeqRef.current) return
+      entryPrefetch.prime('detail', archiveId, selectedEntry.entry_uid, det)
       setEntryDetail(det)
     }).catch(() => {})
   }, [archiveId, selectedEntry])
@@ -1386,7 +1409,7 @@ export default function App() {
     return () => document.body.classList.remove('has-audio-bar')
   }, [currentAudio])
 
-  if (PREVIEW_ROUTE)           return <PreviewPage archiveId={PREVIEW_ROUTE.archiveId} entryUid={PREVIEW_ROUTE.entryUid} />;
+  if (PREVIEW_ROUTE)           return <Suspense fallback={VIEW_FALLBACK}><PreviewPage archiveId={PREVIEW_ROUTE.archiveId} entryUid={PREVIEW_ROUTE.entryUid} /></Suspense>;
   if (authState === 'loading') return <div className="auth-loading">Loading…</div>;
   if (authState === 'unreachable') return (
     <div className="auth-loading auth-unreachable" role="alert">
@@ -1404,7 +1427,7 @@ export default function App() {
 
   return (
     <AuthContext.Provider value={{ currentUser, setCurrentUser }}>
-      <HighlightTermsContext.Provider value={highlightTerms}>
+      <HighlightTermsContext.Provider value={deferredHighlightTerms}>
         <Topbar
           archives={archives}
           archiveId={archiveId}
@@ -1417,6 +1440,8 @@ export default function App() {
           onCollectionChange={handleCollectionChange}
           isPublicSession={!currentUser}
           onSignInClick={() => setAuthState('login')}
+          onPreloadView={preloadView}
+          onPreloadCapture={preloadCapture}
         />
         {!online && (
           <div className="offline-banner" role="status">
@@ -1502,26 +1527,30 @@ export default function App() {
                 onClose={closeEntryMenu}
               />
             )}
-            {view === 'runs' && <RunsView runs={runs} />}
-            {view === 'admin' && <AdminView archives={archives} />}
+            {view === 'runs' && <Suspense fallback={VIEW_FALLBACK}><RunsView runs={runs} /></Suspense>}
+            {view === 'admin' && <Suspense fallback={VIEW_FALLBACK}><AdminView archives={archives} /></Suspense>}
             {view === 'tags' && (
-              <TagsView
-                archiveId={archiveId}
-                tagNodes={tagNodes}
-                tagFilter={tagFilter}
-                onTagFilterSet={handleTagFilterSet}
-                onViewChange={handleViewChange}
-                onTagRenamed={handleTagRenamed}
-                onTagDeleted={handleTagDeleted}
-                onTagsRefresh={handleTagsRefresh}
-                humanizeTags={humanizeTags}
-              />
+              <Suspense fallback={VIEW_FALLBACK}>
+                <TagsView
+                  archiveId={archiveId}
+                  tagNodes={tagNodes}
+                  tagFilter={tagFilter}
+                  onTagFilterSet={handleTagFilterSet}
+                  onViewChange={handleViewChange}
+                  onTagRenamed={handleTagRenamed}
+                  onTagDeleted={handleTagDeleted}
+                  onTagsRefresh={handleTagsRefresh}
+                  humanizeTags={humanizeTags}
+                />
+              </Suspense>
             )}
             {view === 'collections' && (
-              <CollectionsView archiveId={archiveId} />
+              <Suspense fallback={VIEW_FALLBACK}><CollectionsView archiveId={archiveId} /></Suspense>
             )}
             {view === 'settings' && (
-              <SettingsView tab={settingsTab} onTabChange={setSettingsTab} archiveId={archiveId} onStoreImported={refreshAfterStoreImport} />
+              <Suspense fallback={VIEW_FALLBACK}>
+                <SettingsView tab={settingsTab} onTabChange={setSettingsTab} archiveId={archiveId} onStoreImported={refreshAfterStoreImport} />
+              </Suspense>
             )}
           </div>
           <ContextRail
@@ -1566,6 +1595,8 @@ export default function App() {
             onCaptureClick={handleCaptureClick}
             onMoreClick={() => setMoreOpen(open => !open)}
             moreOpen={moreOpen}
+            onPreloadView={preloadView}
+            onPreloadCapture={preloadCapture}
           />
         )}
         {compact && moreOpen && (
@@ -1579,15 +1610,17 @@ export default function App() {
           />
         )}
         {previewEntryUid && selectedEntry && selectedEntry.entry_uid === previewEntryUid && (
-          <PreviewModal
-            archiveId={archiveId}
-            entry={selectedEntry}
-            detail={entryDetail}
-            onClose={handleClosePreview}
-            onDetailRefresh={handleDetailRefresh}
-            initialSeek={previewSeek}
-            isPublicSession={!currentUser}
-          />
+          <Suspense fallback={null}>
+            <PreviewModal
+              archiveId={archiveId}
+              entry={selectedEntry}
+              detail={entryDetail}
+              onClose={handleClosePreview}
+              onDetailRefresh={handleDetailRefresh}
+              initialSeek={previewSeek}
+              isPublicSession={!currentUser}
+            />
+          </Suspense>
         )}
         {currentAudio && (
           <AudioBar
@@ -1599,36 +1632,44 @@ export default function App() {
             onClose={handleCloseAudio}
           />
         )}
-        <CaptureDialog
-          open={captureDialogOpen}
-          archiveId={archiveId}
-          onClose={handleCaptureClose}
-          onCaptured={handleCaptured}
-          onToast={handleToast}
-          activeJobs={pendingCaptures}
-          onJobStarted={handleJobStarted}
-          onJobProgress={handleJobProgress}
-          onJobReconnecting={(id, reconnecting) => setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, reconnecting } : cap))}
-          onOpenCrawl={handleOpenCrawl}
-          onJobSettled={handleJobSettled}
-        />
-        {captureRequest && <CaptureDialog
-          open={captureRequest.open}
-          archiveId={captureRequest.archiveId}
-          initialItems={captureRequest.initialItems}
-          persistenceKey="captureItems:deeplink"
-          requestKey={captureRequest.requestKey}
-          onClose={() => setCaptureRequest(prev => prev ? { ...prev, open: false } : null)}
-          onCaptured={handleCaptured}
-          onToast={handleToast}
-          onJobStarted={handleJobStarted}
-          onJobProgress={handleJobProgress}
-          onJobReconnecting={(id, reconnecting) => setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, reconnecting } : cap))}
-          onOpenCrawl={handleOpenCrawl}
-          onJobSettled={handleJobSettled}
-        />}
+        {captureMounted && (
+          <Suspense fallback={null}>
+            <CaptureDialog
+              open={captureDialogOpen}
+              archiveId={archiveId}
+              onClose={handleCaptureClose}
+              onCaptured={handleCaptured}
+              onToast={handleToast}
+              activeJobs={pendingCaptures}
+              onJobStarted={handleJobStarted}
+              onJobProgress={handleJobProgress}
+              onJobReconnecting={(id, reconnecting) => setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, reconnecting } : cap))}
+              onOpenCrawl={handleOpenCrawl}
+              onJobSettled={handleJobSettled}
+            />
+          </Suspense>
+        )}
+        {captureRequest && (
+          <Suspense fallback={null}>
+            <CaptureDialog
+              open={captureRequest.open}
+              archiveId={captureRequest.archiveId}
+              initialItems={captureRequest.initialItems}
+              persistenceKey="captureItems:deeplink"
+              requestKey={captureRequest.requestKey}
+              onClose={() => setCaptureRequest(prev => prev ? { ...prev, open: false } : null)}
+              onCaptured={handleCaptured}
+              onToast={handleToast}
+              onJobStarted={handleJobStarted}
+              onJobProgress={handleJobProgress}
+              onJobReconnecting={(id, reconnecting) => setPendingCaptures(prev => prev.map(cap => cap.id === id ? { ...cap, reconnecting } : cap))}
+              onOpenCrawl={handleOpenCrawl}
+              onJobSettled={handleJobSettled}
+            />
+          </Suspense>
+        )}
         {crawlJobUid && archiveId && <Suspense fallback={<div role="status">Loading crawl monitor…</div>}><CrawlMonitor archiveId={archiveId} jobUid={crawlJobUid} onBack={handleCloseCrawl} /></Suspense>}
-        {helpOpen && <ShortcutHelp signedIn={!!currentUser} onClose={() => setHelpOpen(false)} />}
+        {helpOpen && <Suspense fallback={null}><ShortcutHelp signedIn={!!currentUser} onClose={() => setHelpOpen(false)} /></Suspense>}
         <ToastStack toasts={toasts} onDismiss={handleDismissToast} onIgnoreUblock={handleIgnoreUblock} />
       </HighlightTermsContext.Provider>
     </AuthContext.Provider>

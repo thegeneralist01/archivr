@@ -82,6 +82,40 @@ describe('crawl review polling', () => {
     expect(timers.queue.at(-1).ms).toBe(2000)
   })
 
+  test('hidden tabs pause and resume immediately', async () => {
+    const queue = new Map()
+    let nextId = 0
+    const timers = {
+      setTimeout(fn, ms) { queue.set(++nextId, { fn, ms }); return nextId },
+      clearTimeout(id) { queue.delete(id) },
+    }
+    const listeners = new Set()
+    let hidden = false
+    const visibility = {
+      get hidden() { return hidden },
+      addEventListener: (_, fn) => listeners.add(fn),
+      removeEventListener: (_, fn) => listeners.delete(fn),
+    }
+    const ticks = []
+    const poller = createPoller({
+      baseMs: 2000, timers, visibility,
+      tick: async () => { ticks.push('tick') },
+    })
+    expect(queue.size).toBe(1)
+    hidden = true
+    for (const fn of listeners) fn()
+    expect(queue.size).toBe(0)
+    hidden = false
+    for (const fn of listeners) fn()
+    expect(queue.size).toBe(1)
+    const [[id, pending]] = [...queue]
+    queue.delete(id)
+    await pending.fn()
+    expect(ticks).toEqual(['tick'])
+    poller.stop()
+    expect(queue.size).toBe(0)
+  })
+
   test('401, 403 and 404 stop polling at once', async () => {
     for (const status of [401, 403, 404]) {
       const timers = manualTimers()

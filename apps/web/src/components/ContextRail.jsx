@@ -1,14 +1,16 @@
-import { useState, useEffect, useLayoutEffect, useRef, useContext } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useContext, lazy, Suspense } from 'react'
 import { fetchEntryTags, assignTag, removeTag, listEntryCollections, listCollections, addEntryToCollection, updateEntryTitle, generateThreadTitle, deleteEntry, rearchiveEntry, pollCaptureJob, fetchEntrySummary, requestEntrySummary, saveEntrySummary, patchMe } from '../api'
 import { AuthContext } from '../App.jsx'
 import { entryPrefetch } from '../entryPrefetch'
+import { createPoller } from '../crawl'
 import EntryNote from './EntryNote.jsx'
 import EntryStorageRow from './EntryStorageBadge.jsx'
-import ExportDialog from './ExportDialog'
 import TranscriptView from './TranscriptView.jsx'
 import { Highlight } from './Highlight.jsx'
 import { useEntryTranscription } from '../useEntryTranscription'
 import { formatTimestamp, formatBytes, valueText, sourceIconSvg, displayPath, entryOpenKind, primaryMediaIndex } from '../utils'
+
+const ExportDialog = lazy(() => import('./ExportDialog'))
 
 const VIS_LABEL = { 0: 'Private', 1: 'Public', 2: 'Users only', 3: 'Public' }
 const ROLE_ADMIN = 4
@@ -166,7 +168,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
 
   useEffect(() => {
     const seq = ++selectSeqRef.current
-    if (rearchivePollRef.current) { clearInterval(rearchivePollRef.current); rearchivePollRef.current = null }
+    if (rearchivePollRef.current) { rearchivePollRef.current.stop?.(); rearchivePollRef.current = null }
     setRearchiveState('idle')
     setRearchiveError('')
     if (!selectedEntry || !archiveId) {
@@ -216,14 +218,14 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
 
   useEffect(() => {
     return () => {
-      clearInterval(rearchivePollRef.current)
+      rearchivePollRef.current?.stop?.()
     }
   }, [])
 
   // Seed the summary from the entry detail payload and stop any poll left over
   // from the previously selected entry.
   useLayoutEffect(() => {
-    clearInterval(summaryPollRef.current)
+    summaryPollRef.current?.stop?.()
     summaryPollRef.current = null
     summaryPollAbortRef.current?.abort()
     summaryPollAbortRef.current = null
@@ -245,7 +247,7 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
   // back is picked up again without displacing completed content.
   const summaryAttemptStatus = summaryAttempt?.status
   useEffect(() => {
-    clearInterval(summaryPollRef.current)
+    summaryPollRef.current?.stop?.()
     summaryPollRef.current = null
     if (summaryAttemptStatus !== 'pending' && summaryAttemptStatus !== 'running') return
     if (!archiveId || !detail?.summary?.entry_uid) return
@@ -254,37 +256,39 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
     if (summarySelectionKey !== selectionKey) return
     const controller = new AbortController()
     summaryPollAbortRef.current = controller
-    const poll = async () => {
-      try {
-        const res = await fetchEntrySummary(archiveId, entryUid, { signal: controller.signal })
-        if (controller.signal.aborted || summarySelectionRef.current !== selectionKey) return
-        setSummary(res.summary ?? null)
-        setSummaryAttempt(res.attempt ?? null)
-        const st = res.attempt?.status
-        if (st !== 'pending' && st !== 'running') {
-          clearInterval(intervalId)
-          if (summaryPollRef.current === intervalId) summaryPollRef.current = null
-          setSummaryBusy(false)
-          if (st === 'completed' && summarySelectionRef.current === selectionKey) onDetailRefresh?.()
+    const poller = createPoller({
+      baseMs: SUMMARY_POLL_MS,
+      tick: async () => {
+        try {
+          const res = await fetchEntrySummary(archiveId, entryUid, { signal: controller.signal })
+          if (controller.signal.aborted || summarySelectionRef.current !== selectionKey) return false
+          setSummary(res.summary ?? null)
+          setSummaryAttempt(res.attempt ?? null)
+          const st = res.attempt?.status
+          if (st !== 'pending' && st !== 'running') {
+            setSummaryBusy(false)
+            if (st === 'completed' && summarySelectionRef.current === selectionKey) onDetailRefresh?.()
+            return false
+          }
+        } catch {
+          if (controller.signal.aborted || summarySelectionRef.current !== selectionKey) return false
+          // A transient poll failure is not worth tearing the section down; the
+          // next tick retries, and a real failure lands as status === 'failed'.
         }
-      } catch (e) {
-        if (controller.signal.aborted || summarySelectionRef.current !== selectionKey) return
-        // A transient poll failure is not worth tearing the section down; the
-        // next tick retries, and a real failure lands as status === 'failed'.
-      }
-    }
-    const intervalId = setInterval(poll, SUMMARY_POLL_MS)
-    summaryPollRef.current = intervalId
+        return undefined
+      },
+    })
+    summaryPollRef.current = poller
     return () => {
-      clearInterval(intervalId)
-      if (summaryPollRef.current === intervalId) summaryPollRef.current = null
+      poller.stop()
+      if (summaryPollRef.current === poller) summaryPollRef.current = null
       controller.abort()
       if (summaryPollAbortRef.current === controller) summaryPollAbortRef.current = null
     }
   }, [summaryAttemptStatus, archiveId, selectedEntry?.entry_uid, detail?.summary?.entry_uid, summarySelectionKey])
 
   useEffect(() => () => {
-    clearInterval(summaryPollRef.current)
+    summaryPollRef.current?.stop?.()
     summaryPollAbortRef.current?.abort()
     summaryGenerateAbortRef.current?.abort()
   }, [])
@@ -501,13 +505,16 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
   }
 
   async function handleRemoveTag(tagUid) {
+    if (!selectedEntry) return
+    const previous = tags
+    setTags(prev => prev.filter(tag => tag.tag_uid !== tagUid))
     try {
       await removeTag(archiveId, selectedEntry.entry_uid, tagUid)
       const updated = await fetchEntryTags(archiveId, selectedEntry.entry_uid)
       setTags(updated)
       onTagsRefresh()
     } catch {
-      // silently ignore
+      setTags(previous)
     }
   }
 
@@ -533,33 +540,36 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
       const { job_uid } = await rearchiveEntry(archiveId, entryUid)
       // If selection changed while waiting for the kick-off response, bail.
       if (selectSeqRef.current !== startSeq) return
-      rearchivePollRef.current = setInterval(async () => {
-        try {
-          const job = await pollCaptureJob(archiveId, job_uid)
-          if (job.status === 'completed') {
-            clearInterval(rearchivePollRef.current)
-            rearchivePollRef.current = null
-            if (selectSeqRef.current !== startSeq) return
-            setRearchiveState('done')
-            const updated = await fetchEntryTags(archiveId, entryUid)
-            if (selectSeqRef.current !== startSeq) return
-            setTags(updated)
-            onDetailRefresh?.()
-          } else if (job.status === 'failed') {
-            clearInterval(rearchivePollRef.current)
-            rearchivePollRef.current = null
-            if (selectSeqRef.current !== startSeq) return
+      const poller = createPoller({
+        baseMs: 500,
+        tick: async () => {
+          try {
+            const job = await pollCaptureJob(archiveId, job_uid)
+            if (job.status === 'completed') {
+              if (selectSeqRef.current !== startSeq) return false
+              setRearchiveState('done')
+              const updated = await fetchEntryTags(archiveId, entryUid)
+              if (selectSeqRef.current !== startSeq) return false
+              setTags(updated)
+              onDetailRefresh?.()
+              return false
+            }
+            if (job.status === 'failed') {
+              if (selectSeqRef.current !== startSeq) return false
+              setRearchiveState('error')
+              setRearchiveError(job.error_text || 'Re-archive failed.')
+              return false
+            }
+          } catch {
+            if (selectSeqRef.current !== startSeq) return false
             setRearchiveState('error')
-            setRearchiveError(job.error_text || 'Re-archive failed.')
+            setRearchiveError('Network error while polling.')
+            return false
           }
-        } catch {
-          clearInterval(rearchivePollRef.current)
-          rearchivePollRef.current = null
-          if (selectSeqRef.current !== startSeq) return
-          setRearchiveState('error')
-          setRearchiveError('Network error while polling.')
-        }
-      }, 500)
+          return undefined
+        },
+      })
+      rearchivePollRef.current = poller
     } catch (e) {
       if (selectSeqRef.current !== startSeq) return
       setRearchiveState('error')
@@ -1246,16 +1256,20 @@ export default function ContextRail({ archiveId, selectedEntry, selectedUids, se
           </div>
         </>
       )}
-      <ExportDialog
-        open={exportOpen && !isPublicSession}
-        archiveId={archiveId}
-        entryUids={(() => {
-          if (!isBulk) return detail ? [detail.summary.entry_uid] : []
-          const rows = Array.from(document.querySelectorAll('#entries-body [data-entry-uid]')).map(el => el.dataset.entryUid)
-          return orderedSelection(rows, selectedUids)
-        })()}
-        onClose={() => setExportOpen(false)}
-      />
+      {exportOpen && !isPublicSession && (
+        <Suspense fallback={null}>
+          <ExportDialog
+            open
+            archiveId={archiveId}
+            entryUids={(() => {
+              if (!isBulk) return detail ? [detail.summary.entry_uid] : []
+              const rows = Array.from(document.querySelectorAll('#entries-body [data-entry-uid]')).map(el => el.dataset.entryUid)
+              return orderedSelection(rows, selectedUids)
+            })()}
+            onClose={() => setExportOpen(false)}
+          />
+        </Suspense>
+      )}
     </aside>
   )
 }

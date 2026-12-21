@@ -17,7 +17,7 @@ function controlledLoader() {
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 describe('createPrefetcher', () => {
-  test('hands out a settled prefetch once, then forgets it', async () => {
+  test('keeps a settled prefetch hot for the next take', async () => {
     const { calls, load } = controlledLoader()
     const p = createPrefetcher({ loaders: { detail: load } })
     p.prefetch('detail', 'a', 'e1')
@@ -27,7 +27,9 @@ describe('createPrefetcher', () => {
     const rec = p.take('detail', 'a', 'e1')
     expect(rec.state).toBe('done')
     expect(rec.value).toEqual({ uid: 'e1' })
-    expect(p.take('detail', 'a', 'e1')).toBeNull()
+    const again = p.take('detail', 'a', 'e1')
+    expect(again.value).toEqual({ uid: 'e1' })
+    expect(calls).toHaveLength(1)
   })
 
   test('shares an in-flight request instead of starting another', async () => {
@@ -135,6 +137,16 @@ describe('prefetchEntry', () => {
     for (let i = 0; i < 5; i++) await flush()
     expect(started[0]).toBe('detail:user')
     expect(started.toSorted()).toEqual(['collections:user', 'detail:guest', 'detail:user', 'tags:user'])
+  })
+
+  test('container rows prefetch children too', async () => {
+    const started = []
+    const loaders = Object.fromEntries(['detail', 'tags', 'collections', 'children'].map(kind =>
+      [kind, (_archiveId, uid) => { started.push(`${kind}:${uid}`); return Promise.resolve(null) }]))
+    const p = createPrefetcher({ loaders, maxInFlight: 1 })
+    prefetchEntry('a', 'container', { signedIn: false, hasChildren: true }, p)
+    for (let i = 0; i < 5; i++) await flush()
+    expect(started).toEqual(['detail:container', 'children:container'])
   })
 })
 

@@ -3,7 +3,7 @@ import { AuthContext } from '../App.jsx';
 import { logout as apiLogout } from '../api.js';
 import ThemeToggle from './ThemeToggle.jsx';
 
-export default function Topbar({ archives, archiveId, onArchiveChange, view, onViewChange, onCaptureClick, collections, selectedCollectionUid, onCollectionChange, isPublicSession, onSignInClick }) {
+export default function Topbar({ archives, archiveId, onArchiveChange, view, onViewChange, onCaptureClick, collections, selectedCollectionUid, onCollectionChange, isPublicSession, onSignInClick, onPreloadView, onPreloadCapture }) {
   const { currentUser, setCurrentUser } = useContext(AuthContext) ?? {};
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -61,12 +61,17 @@ export default function Topbar({ archives, archiveId, onArchiveChange, view, onV
           <nav className="nav" aria-label="Primary">
             {['archive', 'tags', 'collections', 'runs', 'admin', 'settings'].map(name => (
               <button key={name} className={`nav-link${view === name ? ' is-active' : ''}`}
+                onPointerEnter={() => onPreloadView?.(name)}
+                onFocus={() => onPreloadView?.(name)}
                 onClick={() => onViewChange(name)}>
                 {name.charAt(0).toUpperCase() + name.slice(1)}
               </button>
             ))}
           </nav>
-          <button className="capture-button" onClick={onCaptureClick}>Capture</button>
+          <button className="capture-button"
+            onPointerEnter={onPreloadCapture}
+            onFocus={onPreloadCapture}
+            onClick={onCaptureClick}>Capture</button>
           <div className="user-menu">
             <ThemeToggle />
             {currentUser && (

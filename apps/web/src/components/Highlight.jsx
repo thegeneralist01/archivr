@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { highlightParts, termsPattern } from '../highlight'
 
 /** Free-text terms of the active search; empty when not searching. */
@@ -12,7 +12,7 @@ export function useHighlightTerms() {
  * Renders `text` with every search-term occurrence wrapped in `<mark>`.
  * Text is rendered as React text nodes, never as HTML.
  */
-export function Highlight({ text, terms }) {
+export const Highlight = memo(function Highlight({ text, terms }) {
   const contextTerms = useHighlightTerms()
   const active = terms ?? contextTerms
   const parts = useMemo(() => highlightParts(text, active), [text, active])
@@ -20,7 +20,7 @@ export function Highlight({ text, terms }) {
   return parts.map((part, i) => (part.match
     ? <mark key={i} className="search-hl">{part.text}</mark>
     : part.text))
-}
+})
 
 // Previews render text through components that cannot take <mark> elements
 // (tweet entities, transcripts, long text), so they are painted with the CSS
